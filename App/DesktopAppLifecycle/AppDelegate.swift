@@ -9,7 +9,7 @@ import SwiftUI
 struct ApplicationEnvironment {
     var bundleURL = Bundle.main.bundleURL
     var permissionService = PermissionService()
-    var makeModules: (@MainActor (@escaping UtilityWindowRegistration) -> [DeskMoteModule])?
+    var makeModules: (@MainActor () -> [DeskMoteModule])?
     var moduleSessionIsActive: @MainActor () -> Bool = {
         let session = CGSessionCopyCurrentDictionary() as? [String: Any]
         return session?["kCGSSessionOnConsoleKey"] as? Bool ?? true
@@ -60,8 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var permissionCoordinator: PermissionRecoveryCoordinator?
     private var hasStartedApp = false
     private lazy var modules: [DeskMoteModule] = {
-        let register: UtilityWindowRegistration = { [weak self] window in self?.runtime.registerUtilityWindow(window) }
-        let result = environment.makeModules?(register) ?? DeskMoteModuleRegistry.production(registerWindow: register)
+        let result = environment.makeModules?() ?? DeskMoteModuleRegistry.production()
         for case let .toggle(toggle) in result {
             toggle.mayStartWithAccessibility = { [weak self] in
                 guard let self else { return false }

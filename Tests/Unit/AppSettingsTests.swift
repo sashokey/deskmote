@@ -305,12 +305,12 @@ final class StatusMenuControllerTests: XCTestCase {
         )
         let controller = makeController(
             item: item, launch: LaunchServiceStub(state: .off),
-            modules: [.toggle(input), .utility(title: "Show Battery Runtime Estimates", show: { shows += 1 })]
+            modules: [.toggle(input), .utility(title: "Test Utility", show: { shows += 1 })]
         )
         let menu = try XCTUnwrap(item.menu)
         XCTAssertEqual(menu.items.map(\.title), [
             "Open at Login", "Hide Status Bar Icon", "", "Input", "Use Shift–Command to Switch Input Sources",
-            "", "Utilities", "Show Battery Runtime Estimates", "", "Quit"
+            "", "Utilities", "Test Utility", "", "Quit"
         ])
         XCTAssertTrue(menu.items[3].isSectionHeader)
         XCTAssertTrue(menu.items[6].isSectionHeader)

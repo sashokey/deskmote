@@ -3,12 +3,9 @@ import Combine
 import Foundation
 
 #if !DESKMOTE_BASE && !DESKMOTE_TEST
-import BatteryRun
 import CommandShift
 import NaturalSwitch
 #endif
-
-typealias UtilityWindowRegistration = @MainActor (NSWindow) -> Void
 
 @MainActor
 enum DeskMoteModule {
@@ -116,11 +113,11 @@ enum DeskMoteModuleRegistry {
         #endif
     }
 
-    static func production(registerWindow: @escaping UtilityWindowRegistration) -> [DeskMoteModule] {
+    static func production() -> [DeskMoteModule] {
         #if DESKMOTE_BASE || DESKMOTE_TEST
         []
         #else
-        [commandShift(), naturalSwitch(), batteryRun(registerWindow: registerWindow)]
+        [commandShift(), naturalSwitch()]
         #endif
     }
 
@@ -153,11 +150,6 @@ enum DeskMoteModuleRegistry {
         )
         service.onInterruption = { [weak toggle] in toggle?.moduleStopped(.unavailable) }
         return .toggle(toggle)
-    }
-
-    private static func batteryRun(registerWindow: @escaping UtilityWindowRegistration) -> DeskMoteModule {
-        let service = BatteryRunModule(windowPresented: registerWindow)
-        return .utility(title: String(localized: "Show Battery Runtime Estimates"), show: service.showWindow)
     }
     #endif
 }

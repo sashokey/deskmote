@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import check_bundle
-from check_release_inputs import ROOT, audit_symbols, check_source, validate_link_map
+from check_release_inputs import FULL, NESTED, ROOT, audit_symbols, check_source, validate_link_map
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,7 +60,7 @@ class ReleaseHygieneTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "differs from its compiled object"):
                 validate_link_map(link, known, {"CommandShift"}, sdk, products)
 
-    def test_input_imports_are_owned_by_the_compiled_target(self):
+    def test_imports_follow_the_compiled_target_policy(self):
         quartz = "                 U _CGEventSourceKeyState\n"
         apps = "addGlobalMonitorForEventsMatchingMask:handler:\n"
         audit_symbols("CommandShift", quartz, "")
@@ -73,6 +73,8 @@ class ReleaseHygieneTests(unittest.TestCase):
             audit_symbols("DeskMote", "", apps)
         with self.assertRaisesRegex(SystemExit, "Input injection"):
             audit_symbols("CommandShift", "                 U _CGEventPost\n", "")
+        with self.assertRaisesRegex(SystemExit, "Unexpected subprocess"):
+            audit_symbols("DeskMote", "                 U _posix_spawn\n", "", linked_targets=FULL - NESTED)
 
     def test_left_button_import_is_limited_to_height_fallback_and_the_linked_app(self):
         source = str(ROOT / "App/DesktopRuntime/WindowHeightFallback.swift")
@@ -91,11 +93,10 @@ class ReleaseHygieneTests(unittest.TestCase):
             with self.subTest(target=target, imports=imports, context=context), self.assertRaisesRegex(SystemExit, "Raw input"):
                 audit_symbols(target, imports, literals, **context)
 
-    def test_source_accepts_exact_masks_and_read_only_history_and_rejects_changed_values(self):
+    def test_source_accepts_exact_input_masks_and_rejects_unapproved_operations(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            names = ("Modules/Apps/AppsPopup.swift", "Modules/CommandShift/KeyboardMonitor.swift",
-                     "Modules/BatteryRun/PowerHistoryLoader.swift", "Modules/BatteryRun/BatteryMonitor.swift")
+            names = ("Modules/Apps/AppsPopup.swift", "Modules/CommandShift/KeyboardMonitor.swift")
             for name in names:
                 destination = root / name
                 destination.parent.mkdir(parents=True, exist_ok=True)
@@ -115,11 +116,6 @@ class ReleaseHygieneTests(unittest.TestCase):
                 (names[0], "= .leftMouseDown", "= .leftMouseUp", "leftMouseDown"),
                 (names[0], "matching: Self.outsideClickMask", "matching: .leftMouseUp", "Local event mask"),
                 (names[1], ".tailAppendEventTap, .listenOnly", ".tailAppendEventTap, .defaultTap", "passive"),
-                (names[2], '"/usr/bin/pmset"', '"/bin/sh"', "journal"),
-                (names[2], '["-g", "log"]', '["-g"]', "journal"),
-                (names[2], 'process.executableURL = executable', 'process.executableURL = URL(fileURLWithPath: "/bin/sh")', "journal"),
-                (names[2], 'process.arguments = arguments', 'process.arguments = ["-g"]', "journal"),
-                (names[3], 'PowerHistoryLoader.run()', 'PowerHistoryLoader.run(arguments: ["-g"])', "fixed"),
                 (fallback, "button: .left", "button: .right", "Raw input"),
                 (fallback, ".combinedSessionState", ".hidSystemState", "Raw input"),
                 (fallback, left_button, f"{left_button}\n             {left_button}", "Raw input"),
@@ -127,6 +123,7 @@ class ReleaseHygieneTests(unittest.TestCase):
                 (fallback, default_read, default_read + "let read = CGEventSource.keyState\n", "Raw input"),
                 (fallback, default_read, default_read + "typealias Source = CGEventSource\n"
                  "let otherRead = Source.buttonState(.combinedSessionState, button: .right)\n", "Raw input"),
+                (fallback, default_read, default_read + "let process = Process()\n", "Unexpected subprocess"),
             ):
                 path = root / name
                 original = path.read_text()

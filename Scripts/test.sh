@@ -27,11 +27,6 @@ python3 Scripts/check_availability_warnings.py "$test_dir/xcodebuild.log"
 
 if [[ "$variant" == full ]]; then
   swift=(xcrun swiftc -swift-version 6 -target arm64-apple-macos27.0 -module-cache-path "$test_dir/module-cache" -parse-as-library)
-  "${swift[@]}" Modules/BatteryRun/*.swift Tests/BatteryRun/*.swift -o "$test_dir/BatteryRunTests"
-  "$test_dir/BatteryRunTests" --without-battery
-  "${swift[@]}" Modules/BatteryRun/BatteryRunModule.swift Tests/BatteryRun/WindowPresentation/WindowPresentationTests.swift \
-    -o "$test_dir/BatteryRunWindowPresentationTests"
-  "$test_dir/BatteryRunWindowPresentationTests"
   "${swift[@]}" Extensions/FinderFileCreator/{FileCreator,FinderSync,NewFileType,FinderFileCreationIPC}.swift \
     Tests/FinderFileCreator/FileCreatorTests.swift \
     -o "$test_dir/FinderFileCreatorTests"

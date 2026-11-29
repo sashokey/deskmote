@@ -9,7 +9,7 @@ source Scripts/lib/release_binary.sh
 variant="${1:-}"
 case "$variant" in
   full) configuration=full; excluded_targets='' ;;
-  base) configuration=base; excluded_targets='CommandShift|NaturalSwitch|BatteryRun|DeskMoteApps|DeskMoteFinder|DeskMoteFinderService' ;;
+  base) configuration=base; excluded_targets='CommandShift|NaturalSwitch|DeskMoteApps|DeskMoteFinder|DeskMoteFinderService' ;;
   no-finder) configuration=no_finder; excluded_targets='DeskMoteFinder|DeskMoteFinderService' ;;
   *) printf 'Usage: bash Scripts/build.sh {full|base|no-finder} [--local vN]\n' >&2; exit 2 ;;
 esac

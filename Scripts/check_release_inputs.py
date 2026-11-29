@@ -26,7 +26,7 @@ DEV_MARKER = re.compile(r"deskmote-dev-(?:test|fill-check)|Dev(?:TestScenario|Te
 IPC = re.compile(r"NSXPC(?:Connection|Listener)|GlobalMachService|MachServiceName|CFSocket|NWListener|DistributedNotificationCenter|NSScriptCommand")
 PROCESS = re.compile(r"OBJC_CLASS_\$_NSTask|Foundation7Process|\b_posix_spawnp?\b|\b_execv[a-z]*\b|\b_system\b")
 NESTED = {"DeskMoteFinder", "DeskMoteFinderService"}
-FULL = {"DeskMote", "DeskMoteApps", "CommandShift", "NaturalSwitch", "BatteryRun", *NESTED}
+FULL = {"DeskMote", "DeskMoteApps", "CommandShift", "NaturalSwitch", *NESTED}
 VARIANT_TARGETS = {"full": FULL, "base": {"DeskMote"}, "no-finder": FULL - NESTED}
 MACHO = {bytes.fromhex(value) for value in ("feedface", "cefaedfe", "feedfacf", "cffaedfe", "cafebabe", "bebafeca", "cafebabf", "bfbafeca")}
 
@@ -55,7 +55,7 @@ def audit_symbols(target, imports, literals, *, linked_targets=None, object_sour
     require("CommandShift" in roles or not RAW_INPUT.search(input_imports + "\n" + literals), f"Raw input in {target}")
     require("DeskMoteApps" in roles or not EVENT_MONITOR.search(symbols), f"Event monitor in {target}")
     require(bool(NESTED & roles) or not IPC.search(symbols), f"Unexpected command IPC in {target}")
-    require("BatteryRun" in roles or not PROCESS.search(imports), f"Unexpected subprocess in {target}")
+    require(not PROCESS.search(imports), f"Unexpected subprocess in {target}")
 
 
 def symbols(path, reader):
@@ -134,12 +134,6 @@ def check_source(root):
     keyboard = (root / "Modules/CommandShift/KeyboardMonitor.swift").read_text()
     require(len(re.findall(r"\.cgSessionEventTap,\s*\.tailAppendEventTap,\s*\.listenOnly\b", keyboard)) == 1,
             "Command Shift must use a passive Quartz session tap")
-    history = (root / "Modules/BatteryRun/PowerHistoryLoader.swift").read_text()
-    require('URL(fileURLWithPath: "/usr/bin/pmset"), arguments: [String] = ["-g", "log"]' in history,
-            "Battery Run must use the read-only pmset journal")
-    for field, value in (("executableURL", "executable"), ("arguments", "arguments")):
-        assignments = re.findall(rf"^\s*process\.{field}\s*=\s*(\S.*)$", history, re.MULTILINE)
-        require(assignments == [value], f"Unexpected pmset journal launch {field}")
     for directory in ("App", "Core", "Modules", "Platform", "UI", "Extensions"):
         for path in (root / directory).rglob("*.swift"):
             source = path.read_text()
@@ -155,11 +149,7 @@ def check_source(root):
                 require(not EVENT_MONITOR.search(source), f"Event monitor outside Apps popup in {relative}")
             if not relative.startswith("Extensions/FinderFileCreator/"):
                 require(not IPC.search(source), f"Command IPC outside the Finder pair in {relative}")
-            if re.search(r"\bProcess\s*\(", source):
-                require(relative == "Modules/BatteryRun/PowerHistoryLoader.swift", f"Unexpected subprocess in {relative}")
-    callers = "\n".join(path.read_text() for path in (root / "Modules/BatteryRun").glob("*.swift"))
-    require(re.findall(r"PowerHistoryLoader\.run\(([^)]*)\)", callers) == [""],
-            "Battery Run must use the fixed system journal call")
+            require(not re.search(r"\bProcess\s*\(", source), f"Unexpected subprocess in {relative}")
 
 
 def validate_link_map(path, known_objects, allowed, sdk, products):

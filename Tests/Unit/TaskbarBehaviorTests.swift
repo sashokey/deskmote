@@ -2341,7 +2341,7 @@ final class ApplicationBehaviorTests: XCTestCase {
                 starts.append($0)
                 return .running
             }, stop: {})
-            environment.makeModules = { _ in [.toggle(toggle)] }
+            environment.makeModules = { [.toggle(toggle)] }
         })
         defer { fixture.stop() }
         fixture.launch()
@@ -2368,7 +2368,7 @@ final class ApplicationBehaviorTests: XCTestCase {
                 let manual = DeskMoteModuleToggle(id: "manual-input", title: "Manual Input", defaults: defaults,
                     requiresAccessibility: true, start: { _ in manualStarts += 1; return .running }, stop: {})
                 manualToggle = manual
-                environment.makeModules = { _ in [.toggle(saved), .toggle(manual)] }
+                environment.makeModules = { [.toggle(saved), .toggle(manual)] }
             })
             defer { fixture.stop() }
             fixture.launch()

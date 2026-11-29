@@ -12,7 +12,7 @@ class AvailabilityWarningsTests(unittest.TestCase):
         sdk = "/SDK/Foundation.swift:9: warning: API is only available in macOS 27.0 or newer"
         with tempfile.TemporaryDirectory() as directory:
             log = pathlib.Path(directory) / "build.log"
-            module = "/repo/Modules/BatteryRun/My File.swift:8:10: warning: API is only available in macOS 28 or newer"
+            module = "/repo/Modules/CommandShift/My File.swift:8:10: warning: API is only available in macOS 28 or newer"
             extension = "/repo/Extensions/FinderFileCreator/FinderSync.swift:8:10: error: API is only available in macOS 28 or newer"
             log.write_text("\n".join([warning, warning, tool, module, extension, sdk, "BUILD SUCCEEDED"]))
             self.assertEqual(availability_warnings([log]), [warning, tool, module, extension])

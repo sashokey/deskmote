@@ -1,6 +1,6 @@
 {
-  "version": "v12",
+  "version": "v13",
   "draft": false,
   "prerelease": false,
-  "notes": "- Reduce CPU work when switching focus between taskbar windows.\n- Reduce CPU work when using Close all windows from a taskbar group.\n- Run window-height correction scans every 200 ms."
+  "notes": "- Remove the runtime estimates utility and its menu entry."
 }

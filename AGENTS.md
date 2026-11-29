@@ -22,8 +22,8 @@ Use default branch `master` for direct commits. A new release request includes r
 ## Architecture to preserve
 
 - DeskMote target owns taskbar, cross-application window operations, menu bar icon and login registration. Use actual `SMAppService.mainApp` status for menu checkmark. Reopen restores same status item.
-- Register optional modules in `DeskMoteModuleRegistry.production(registerWindow:)`. Empty registry also starts core. Keep Apps, Command Shift, Natural Switch and Battery Run separate Swift targets. Enable input modules only after successful start, stop on disable, restore saved selections at launch.
-- Register shown utility windows via shared callback. Read state and execute window actions via AppKit. For visible utility windows, use `NSWindow.isOnActiveSpace` for taskbar visibility despite lagging Space membership reads. Keep last AppKit-confirmed Space for minimized and hidden utility windows until membership read agrees. Exclude DeskMote from external window discovery. Exercise minimization, closure, reopening, display and Space routing with registered and unregistered windows.
+- Register optional modules in `DeskMoteModuleRegistry.production()`. Empty registry also starts core. Keep Apps, Command Shift and Natural Switch separate Swift targets. Enable input modules only after successful start, stop on disable, restore saved selections at launch.
+- Register shown utility windows via `AppRuntime.registerUtilityWindow(_:)`. Read state and execute window actions via AppKit. For visible utility windows, use `NSWindow.isOnActiveSpace` for taskbar visibility despite lagging Space membership reads. Keep last AppKit-confirmed Space for minimized and hidden utility windows until membership read agrees. Exclude DeskMote from external window discovery. Exercise minimization, closure, reopening, display and Space routing with registered and unregistered windows.
 - Use Accessibility as app privacy permission. Core needs it for windows, Command Shift for event tap. Keep core taskbar pointer-driven and Apps search text input in AppKit. No core keyboard handlers, input taps or tests that post or forward key events. Preserve Command Shift shortcut and existing event semantics. Natural Switch follows external mouse presence while enabled and keeps last direction on disable.
 - Embed Finder File Creator and its XPC service in Full. Authenticate both peers against installed code signatures. Keep exclusive file creation, numbered names and valid ZIP contents in service.
 - Command Shift owns direct input-state reads and passive Quartz session tap. While its popup is open, Apps may observe `.leftMouseDown` and must preserve original event delivery. AppKit supplies window-local hover, native control and drag events.
@@ -72,7 +72,7 @@ After `Re-run all jobs`, resume must match verified attempt with successful vali
 
 ### Production evidence
 
-Investigate production issues with system observations, package metadata and injected automated checks. Store verification artifacts outside app. Product binaries must lack DeskMote-owned logging, diagnostics and external command ingress. Read Battery Run history from system journal on demand with `/usr/bin/pmset -g log`. Keep all evidence de-identified and local unless publication authorized.
+Investigate production issues with system observations, package metadata and injected automated checks. Store verification artifacts outside app. Product binaries must lack DeskMote-owned logging, diagnostics and external command ingress. Keep all evidence de-identified and local unless publication authorized.
 
 ## Build and verify
 
@@ -87,7 +87,7 @@ node --test Scripts/check_release_workflow.mjs
 python3 Scripts/check_localization.py
 ```
 
-Full includes Apps, Command Shift, Natural Switch, Battery Run, signed Finder extension and XPC service. Base contains core. `no-finder` retains four optional Swift targets. Keep Debug local XCTest configuration with same product identity and behavior.
+Full includes Apps, Command Shift, Natural Switch, the signed Finder extension and XPC service. Base contains core. `no-finder` includes Apps, Command Shift and Natural Switch. Keep Debug local XCTest configuration with same product identity and behavior.
 
 Verify Release Full and Base packages before release commit. Release builds check source and link-map ownership, package layout, native registration, architecture, versions, nested signatures and entitlements. CI also audits `no-finder`. Keep replay fixtures and test adapters in XCTest. Store test output and package verification outside product bundles.
 
@@ -197,10 +197,6 @@ Animate running-app membership changes with the actual viewport and control fram
 After foreground Quit, restore Search for apps once on the same presentation after the native menu closes, the panel loses key status and the exact target exit and foreground handoff pair within 500 ms. Honor a newer menu, presentation, foreground app or responder. Keep background Quit and other native context actions independent.
 
 Reuse one prepared `AppsMenuView` per panel. Release cache on display disconnect. Cold click shows container before loading catalog. Reset search and transient menu state on reuse. Warm open shows current snapshot. Request refresh when opening animation settles or after present with Reduce Motion. Cancel pending refresh on close. On List, Category or Grid switch, reconcile visible content and hover once at final scroll position. Keep AppKit scroll reflection active. Retain last rendered List bitmap while detached. Refresh on actual window scale or appearance change, or source artwork change. Preserve 190 ms open/close animations and Reduce Motion. Slide prepared view vertically, hit-test visible portion at current position, reverse from there on early close. Cover cold/warm open, in-motion click, close and reopen. Isolate catalog fixtures from shared preferences.
-
-## Battery Run
-
-Keep one registered, movable window with 520 × 756 pt of usable content and the native refresh toolbar. Use dated internal-battery readings for the live gauge and eligible journal or live intervals for measured forecasts. Confirm completion only on AC at 100% with the completion bit. Use Calculating… for unavailable values. Refresh independently on power and window events while open. Close removes observers, sleep and clock rollback retire pending evidence, and reopening starts from a fresh gauge. Run the hardware-free Battery Run and presentation harnesses for layout, session timing, coalescing and placed-window identity.
 
 ## Accessibility startup and runtime
 
@@ -411,8 +407,7 @@ For production failures, record OS, scale, display arrangement, version, source 
 | Scenario | Expected result |
 | --- | --- |
 | Start the base app with Accessibility and use the taskbar | Activate, minimize, restore and close work. Status menu has common commands only. |
-| Open the full status menu | `Open at Login`, `Hide Status Bar Icon`, `Input`, `Utilities` and `Quit` appear in order with specified separators. Section headers ignore clicks. |
-| Open `Show Battery Runtime Estimates` twice | Raise the same fixed-size Battery Run window. Its live gauge and estimates update while open, the taskbar shows one button on its display and Space, and closing removes the observers. |
+| Open the full status menu | `Open at Login`, `Hide Status Bar Icon`, `Input` and `Quit` appear in order with specified separators. The `Input` header ignores clicks. |
 | First launch and deny Accessibility when enabling Command Shift | Both input toggles initially unchecked. Denial keeps Command Shift unchecked and shortcut inactive. No Input Monitoring request. |
 | Grant Accessibility and use `Use Shift–Command to Switch Input Sources` | Start succeeds, checkmark appears, chord switches configured sources. Disable stops action. |
 | Toggle `Auto-Switch Scroll Direction` with an external mouse and trackpad | Enabled module selects direction as devices change. Disable stops updates. |

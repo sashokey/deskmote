@@ -248,14 +248,6 @@
 		E22CDA7A37B0E3CECF9D71AC = {isa = PBXBuildFile; fileRef = BFD27C60C2391E9E159D7271; };
 		DC061AB4570C41954790CBBB = {isa = PBXBuildFile; fileRef = 414B41AC2A1FA2087FC6A3B0; };
 		1748A0E10015F1FC6EAB2688 = {isa = PBXBuildFile; fileRef = DAE1C76EC2C571B2B093AD34; };
-		C19D860C80774DC58FB898A6 = {isa = PBXBuildFile; fileRef = 862DAE4D2927C72AD5C18E55; };
-		CEA61BF626CA0B94D226CA35 = {isa = PBXBuildFile; fileRef = 6873F51EBE77B3E3E11BD473; };
-		2BA778FBB9E35A65635B4AB6 = {isa = PBXBuildFile; fileRef = 249678C5BF7A82CDC2857335; };
-		41CBCEDFA10B11D2B38AB6E4 = {isa = PBXBuildFile; fileRef = BC55CB9E4B70251A88853457; };
-		149F6C1A3F240733267ABA99 = {isa = PBXBuildFile; fileRef = 148FF1A19CF262C41361783D; };
-		BC23BFE41F4D75881093991B = {isa = PBXBuildFile; fileRef = 13CA51A116F605D6968C6A70; };
-		368D5AA70B3BA473A53FF5A3 = {isa = PBXBuildFile; fileRef = 82CA7FFAB8820C1BA618B0B7; };
-		124919921A07034D4088F437 = {isa = PBXBuildFile; fileRef = 0D2DB481A22383E8A6C53E26; };
 		7C03119E9954E36991B186EE = {isa = PBXBuildFile; fileRef = F95B53009D4BA51EFF2D5267; };
 		F9F5BA976CC7E95FF95B74E9 = {isa = PBXBuildFile; fileRef = 6F4D3EC223B8A6F284C3BE6B; };
 		C35FE0C403F83A75A5CEBDD9 = {isa = PBXBuildFile; fileRef = 22A2BCA76EB5059C51042AAB; };
@@ -267,7 +259,6 @@
 		F100C0000000000000000002 = {isa = PBXBuildFile; fileRef = F100C0000000000000000012; };
 		6CB30EDB5E1B5DFB73E0A488 = {isa = PBXBuildFile; fileRef = 304C4B1B701E8A51A36273A9; };
 		4BD6568149EF5F8CC79A3104 = {isa = PBXBuildFile; fileRef = DD4B91D71FF62B07FA1FFD9A; };
-		65A3ABC5CD24D0B43B524179 = {isa = PBXBuildFile; fileRef = 12CE44D5F8B6E51A7B4ACA3D; };
 		B73E40B0911C91079BB1477C = {isa = PBXBuildFile; fileRef = 304C4B1B701E8A51A36273A9; };
 		28F13851E6F53609E77853D4 = {isa = PBXBuildFile; fileRef = DD4B91D71FF62B07FA1FFD9A; };
 		CD7BB4E0499BAF7DB80730FA = {isa = PBXBuildFile; fileRef = FEC41A171F2D24815F8B1F51; settings = {ATTRIBUTES = (RemoveHeadersOnCopy,); };};
@@ -308,7 +299,6 @@
 		};
 		685A5DED546B259F701E2AF1 = {isa = PBXContainerItemProxy; containerPortal = A0000000000000000000003F; proxyType = 1; remoteGlobalIDString = 7CA376383AE987038F34EB34; remoteInfo = CommandShift;};
 		8BF87C99D1AC186A358F5446 = {isa = PBXContainerItemProxy; containerPortal = A0000000000000000000003F; proxyType = 1; remoteGlobalIDString = 5117CA9A161F8C9170319218; remoteInfo = NaturalSwitch;};
-		6BFE118B2B7B496906E90245 = {isa = PBXContainerItemProxy; containerPortal = A0000000000000000000003F; proxyType = 1; remoteGlobalIDString = D0DDC0FD80C305EED31D04E4; remoteInfo = BatteryRun;};
 		534AA576D6F9410A2AC9F816 = {isa = PBXContainerItemProxy; containerPortal = A0000000000000000000003F; proxyType = 1; remoteGlobalIDString = 581E3271CE28A5CE2CFCDAA5; remoteInfo = DeskMoteFinder;};
 		F100C0000000000000000021 = {isa = PBXContainerItemProxy; containerPortal = A0000000000000000000003F; proxyType = 1; remoteGlobalIDString = F100C0000000000000000041; remoteInfo = DeskMoteFinderService;};
 		69765C1E9596CA9CC42A05FC = {isa = PBXContainerItemProxy; containerPortal = A0000000000000000000003F; proxyType = 1; remoteGlobalIDString = 7CA376383AE987038F34EB34; remoteInfo = CommandShift;};
@@ -496,15 +486,6 @@
 		414B41AC2A1FA2087FC6A3B0 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ScrollController.swift"; path = "Modules/NaturalSwitch/ScrollController.swift"; sourceTree = SOURCE_ROOT;};
 		DAE1C76EC2C571B2B093AD34 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ScrollCoordinator.swift"; path = "Modules/NaturalSwitch/ScrollCoordinator.swift"; sourceTree = SOURCE_ROOT;};
 		DD4B91D71FF62B07FA1FFD9A = {isa = PBXFileReference; explicitFileType = "archive.ar"; includeInIndex = 0; path = "libNaturalSwitch.a"; sourceTree = BUILT_PRODUCTS_DIR;};
-		862DAE4D2927C72AD5C18E55 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AppKitDashboard.swift"; path = "Modules/BatteryRun/AppKitDashboard.swift"; sourceTree = SOURCE_ROOT;};
-		6873F51EBE77B3E3E11BD473 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BatteryMonitor.swift"; path = "Modules/BatteryRun/BatteryMonitor.swift"; sourceTree = SOURCE_ROOT;};
-		249678C5BF7A82CDC2857335 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BatteryReader.swift"; path = "Modules/BatteryRun/BatteryReader.swift"; sourceTree = SOURCE_ROOT;};
-		BC55CB9E4B70251A88853457 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BatteryRunModule.swift"; path = "Modules/BatteryRun/BatteryRunModule.swift"; sourceTree = SOURCE_ROOT;};
-		148FF1A19CF262C41361783D = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BatteryWindowController.swift"; path = "Modules/BatteryRun/BatteryWindowController.swift"; sourceTree = SOURCE_ROOT;};
-		13CA51A116F605D6968C6A70 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DashboardModel.swift"; path = "Modules/BatteryRun/DashboardModel.swift"; sourceTree = SOURCE_ROOT;};
-		82CA7FFAB8820C1BA618B0B7 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PowerHistory.swift"; path = "Modules/BatteryRun/PowerHistory.swift"; sourceTree = SOURCE_ROOT;};
-		0D2DB481A22383E8A6C53E26 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PowerHistoryLoader.swift"; path = "Modules/BatteryRun/PowerHistoryLoader.swift"; sourceTree = SOURCE_ROOT;};
-		12CE44D5F8B6E51A7B4ACA3D = {isa = PBXFileReference; explicitFileType = "archive.ar"; includeInIndex = 0; path = "libBatteryRun.a"; sourceTree = BUILT_PRODUCTS_DIR;};
 		F95B53009D4BA51EFF2D5267 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FileCreator.swift"; path = "Extensions/FinderFileCreator/FileCreator.swift"; sourceTree = SOURCE_ROOT;};
 		6F4D3EC223B8A6F284C3BE6B = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FinderSync.swift"; path = "Extensions/FinderFileCreator/FinderSync.swift"; sourceTree = SOURCE_ROOT;};
 		22A2BCA76EB5059C51042AAB = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "NewFileType.swift"; path = "Extensions/FinderFileCreator/NewFileType.swift"; sourceTree = SOURCE_ROOT;};
@@ -545,7 +526,6 @@
 				6CB30EDB5E1B5DFB73E0A488,
 				AF990000000000000000002C,
 				4BD6568149EF5F8CC79A3104,
-				65A3ABC5CD24D0B43B524179,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -561,7 +541,6 @@
 		};
 		8133E8BFD7A9C2781DB007C3 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		2F6799294630F32813BA16AB = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
-		5EEB2A392FA81D2AB34E528F = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		2456BDC76D1F2752B211268F = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
  
 
@@ -943,7 +922,6 @@
 				304C4B1B701E8A51A36273A9,
 				AF990000000000000000000A,
 				DD4B91D71FF62B07FA1FFD9A,
-				12CE44D5F8B6E51A7B4ACA3D,
 
 				FEC41A171F2D24815F8B1F51,
 				F100C0000000000000000012,
@@ -955,9 +933,8 @@
 		};
 		779397CC0A3B98C6BFEBF1D2 = {isa = PBXGroup; children = (3C2F92DA2B9577ADE0E8CB22, 86585106DDBA23A29376A9EB, 92A95210FA1A0EC867F1CBBB, 157D31347E3C57E6CF786E6E, 11EBB28166BC34B0B602901D, 955AEFB965C906E5E7A3096B,); name = "CommandShift"; sourceTree = "<group>";};
 		85A989CD0E95FD06BE46294A = {isa = PBXGroup; children = (261562F02C2234DD01E7E86F, 8D8B8AA876EB93A453CF08A6, 21CBEED586E6DE17D960BB31, BFD27C60C2391E9E159D7271, 414B41AC2A1FA2087FC6A3B0, DAE1C76EC2C571B2B093AD34,); name = "NaturalSwitch"; sourceTree = "<group>";};
-		46B49CA00E0D99E2740EFBE0 = {isa = PBXGroup; children = (862DAE4D2927C72AD5C18E55, 6873F51EBE77B3E3E11BD473, 249678C5BF7A82CDC2857335, BC55CB9E4B70251A88853457, 148FF1A19CF262C41361783D, 13CA51A116F605D6968C6A70, 82CA7FFAB8820C1BA618B0B7, 0D2DB481A22383E8A6C53E26,); name = "BatteryRun"; sourceTree = "<group>";};
 		ADFC9D7A5E69F043A6BE7F97 = {isa = PBXGroup; children = (F95B53009D4BA51EFF2D5267, 6F4D3EC223B8A6F284C3BE6B, 22A2BCA76EB5059C51042AAB, 1CA4CD8180B147378093CC32, 2A3A1B0DEF5D455993687AD1, F100C0000000000000000011, F100C0000000000000000013, AD3B6533973B5BEABC00D102, 73AF24AF584F175A35F840D1,); name = "DeskMoteFinder"; sourceTree = "<group>";};
-		5543D5742680B1B3FA6AE422 = {isa = PBXGroup; children = (779397CC0A3B98C6BFEBF1D2, 85A989CD0E95FD06BE46294A, 46B49CA00E0D99E2740EFBE0,); name = "Modules"; sourceTree = "<group>";};
+		5543D5742680B1B3FA6AE422 = {isa = PBXGroup; children = (779397CC0A3B98C6BFEBF1D2, 85A989CD0E95FD06BE46294A, ); name = "Modules"; sourceTree = "<group>";};
 		D0DB6E031FCBC1E40ED970B0 = {isa = PBXGroup; children = (ADFC9D7A5E69F043A6BE7F97,); name = "Extensions"; sourceTree = "<group>";};
 		000FB6D4E5CB29AEA1201D73 = {isa = PBXGroup; children = (47377F586B101D6C48A77E87, C71A3DA444F7E2DC08E59AAB, 14F2B782F3A4831912F28010, C7B7436707E3FE8C4A8BD96B, FF1921CF5B353449CF91A767, 3B976AA2AB77847161CC743A, 90D53297633F6A6E96C54813, 63726CD60681E1017F9E0D94,); name = "Module Tests"; sourceTree = "<group>";};
  
@@ -978,7 +955,6 @@
 				65E3727DCE814B6608BF2ADD,
 				AF9900000000000000000033,
 				ACF8438B87DE3DE6FC605FA9,
-				5C711437603FD26C54B57B44,
 
 				C88D4610CB2477249AAF02A3,
 			);
@@ -1012,7 +988,6 @@
 		};
 		7CA376383AE987038F34EB34 = {isa = PBXNativeTarget; buildConfigurationList = D896E5291B04914BBE7D710D; buildPhases = (A840018B17C1AA221C72B4F7, 8133E8BFD7A9C2781DB007C3,); buildRules = (); dependencies = (); name = CommandShift; productName = CommandShift; productReference = 304C4B1B701E8A51A36273A9; productType = "com.apple.product-type.library.static";};
 		5117CA9A161F8C9170319218 = {isa = PBXNativeTarget; buildConfigurationList = 9511341CDB2D853B60F19EC8; buildPhases = (61A6376FA81B1F32381EF062, 2F6799294630F32813BA16AB,); buildRules = (); dependencies = (); name = NaturalSwitch; productName = NaturalSwitch; productReference = DD4B91D71FF62B07FA1FFD9A; productType = "com.apple.product-type.library.static";};
-		D0DDC0FD80C305EED31D04E4 = {isa = PBXNativeTarget; buildConfigurationList = 10CF6D0ACC68126340241DB9; buildPhases = (8005657FD0D7182ED1870FB8, 5EEB2A392FA81D2AB34E528F,); buildRules = (); dependencies = (); name = BatteryRun; productName = BatteryRun; productReference = 12CE44D5F8B6E51A7B4ACA3D; productType = "com.apple.product-type.library.static";};
 		581E3271CE28A5CE2CFCDAA5 = {isa = PBXNativeTarget; buildConfigurationList = 53858066BC7F3E3421444660; buildPhases = (9B939B6B003EFA7715AB8803, 2456BDC76D1F2752B211268F, A703775A8249F1D39D14675D, F100C0000000000000000022,); buildRules = (); dependencies = (F100C0000000000000000023,); name = DeskMoteFinder; productName = DeskMoteFinder; productReference = FEC41A171F2D24815F8B1F51; productType = "com.apple.product-type.app-extension";};
 		F100C0000000000000000041 = {isa = PBXNativeTarget; buildConfigurationList = F100C0000000000000000051; buildPhases = (F100C0000000000000000031,); buildRules = (); dependencies = (); name = DeskMoteFinderService; productName = DeskMoteFinderService; productReference = F100C0000000000000000012; productType = "com.apple.product-type.xpc-service";};
 		AF9900000000000000000032 = {isa = PBXNativeTarget; buildConfigurationList = AF9900000000000000000037; buildPhases = (AF9900000000000000000035,); buildRules = (); dependencies = (); name = DeskMoteApps; productName = DeskMoteApps; productReference = AF990000000000000000000A; productType = "com.apple.product-type.library.static"; };
@@ -1066,7 +1041,6 @@
 			targets = (
 				7CA376383AE987038F34EB34,
 				5117CA9A161F8C9170319218,
-				D0DDC0FD80C305EED31D04E4,
 
 				581E3271CE28A5CE2CFCDAA5,
 				F100C0000000000000000041,
@@ -1356,7 +1330,6 @@
 		};
 		A840018B17C1AA221C72B4F7 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (8F9DFC96FA5352F9C0E1D510, 92A686FE5A8275C8945A1F2B, 6CE8EA51BC8B67B206EDA957, 6D7B86EF90225DD854AA25DF, 6E211A6BA02DE5DE0D9DD968, A8A742799945B8E18F13EDAD,); runOnlyForDeploymentPostprocessing = 0; };
 		61A6376FA81B1F32381EF062 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (0EF30B2ACB68EB21B2EAAF99, AD598DEB6404CBE162B4535D, DF2158C5E5A9B2C167EB17AA, E22CDA7A37B0E3CECF9D71AC, DC061AB4570C41954790CBBB, 1748A0E10015F1FC6EAB2688,); runOnlyForDeploymentPostprocessing = 0; };
-		8005657FD0D7182ED1870FB8 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (C19D860C80774DC58FB898A6, CEA61BF626CA0B94D226CA35, 2BA778FBB9E35A65635B4AB6, 41CBCEDFA10B11D2B38AB6E4, 149F6C1A3F240733267ABA99, BC23BFE41F4D75881093991B, 368D5AA70B3BA473A53FF5A3, 124919921A07034D4088F437,); runOnlyForDeploymentPostprocessing = 0; };
 		9B939B6B003EFA7715AB8803 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (F9F5BA976CC7E95FF95B74E9, C35FE0C403F83A75A5CEBDD9, 4EF01059A3804685B96827C2,); runOnlyForDeploymentPostprocessing = 0; };
 		F100C0000000000000000031 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (7C03119E9954E36991B186EE, A657A7231EA347A4892D3688, 76542B5912A54495B240C3D9, 0E87B52AF11C42A9BB8F6291, F100C0000000000000000001,); runOnlyForDeploymentPostprocessing = 0;};
 		AF9900000000000000000035 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (AF990000000000000000001F, AF9900000000000000000020, AF9900000000000000000021, AF9900000000000000000022, AF9900000000000000000023, AF9900000000000000000024,); runOnlyForDeploymentPostprocessing = 0; };
@@ -1370,7 +1343,6 @@
 		};
 		65E3727DCE814B6608BF2ADD = {isa = PBXTargetDependency; target = 7CA376383AE987038F34EB34; targetProxy = 685A5DED546B259F701E2AF1;};
 		ACF8438B87DE3DE6FC605FA9 = {isa = PBXTargetDependency; target = 5117CA9A161F8C9170319218; targetProxy = 8BF87C99D1AC186A358F5446;};
-		5C711437603FD26C54B57B44 = {isa = PBXTargetDependency; target = D0DDC0FD80C305EED31D04E4; targetProxy = 6BFE118B2B7B496906E90245;};
 		C88D4610CB2477249AAF02A3 = {isa = PBXTargetDependency; target = 581E3271CE28A5CE2CFCDAA5; targetProxy = 534AA576D6F9410A2AC9F816;};
 		F100C0000000000000000023 = {isa = PBXTargetDependency; target = F100C0000000000000000041; targetProxy = F100C0000000000000000021;};
 		F02D58391FF7D1CDD984985A = {isa = PBXTargetDependency; target = 7CA376383AE987038F34EB34; targetProxy = 69765C1E9596CA9CC42A05FC;};
@@ -1457,9 +1429,9 @@
 				EXCLUDED_SOURCE_FILE_NAMES = "$(inherited) $(VARIANT_FILES_$(DESKMOTE_VARIANT))";
 				DESKMOTE_PUBLIC_VERSION = "v1";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) $(VARIANT_CONDITIONS_$(DESKMOTE_VARIANT))";
-				VARIANT_TARGETS_base = "CommandShift NaturalSwitch BatteryRun DeskMoteApps DeskMoteFinder";
+				VARIANT_TARGETS_base = "CommandShift NaturalSwitch DeskMoteApps DeskMoteFinder";
 				VARIANT_TARGETS_no_finder = "DeskMoteFinder";
-				VARIANT_FILES_base = "libCommandShift.a libNaturalSwitch.a libBatteryRun.a libDeskMoteApps.a FullTaskbarAccessories.swift Apps.xcstrings DeskMoteFinder.appex";
+				VARIANT_FILES_base = "libCommandShift.a libNaturalSwitch.a libDeskMoteApps.a FullTaskbarAccessories.swift Apps.xcstrings DeskMoteFinder.appex";
 				VARIANT_FILES_no_finder = "DeskMoteFinder.appex";
 				VARIANT_CONDITIONS_base = "DESKMOTE_BASE";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
@@ -1490,9 +1462,9 @@
 				EXCLUDED_SOURCE_FILE_NAMES = "$(inherited) $(VARIANT_FILES_$(DESKMOTE_VARIANT))";
 				DESKMOTE_PUBLIC_VERSION = "v1";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) $(VARIANT_CONDITIONS_$(DESKMOTE_VARIANT))";
-				VARIANT_TARGETS_base = "CommandShift NaturalSwitch BatteryRun DeskMoteApps DeskMoteFinder";
+				VARIANT_TARGETS_base = "CommandShift NaturalSwitch DeskMoteApps DeskMoteFinder";
 				VARIANT_TARGETS_no_finder = "DeskMoteFinder";
-				VARIANT_FILES_base = "libCommandShift.a libNaturalSwitch.a libBatteryRun.a libDeskMoteApps.a FullTaskbarAccessories.swift Apps.xcstrings DeskMoteFinder.appex";
+				VARIANT_FILES_base = "libCommandShift.a libNaturalSwitch.a libDeskMoteApps.a FullTaskbarAccessories.swift Apps.xcstrings DeskMoteFinder.appex";
 				VARIANT_FILES_no_finder = "DeskMoteFinder.appex";
 				VARIANT_CONDITIONS_base = "DESKMOTE_BASE";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
@@ -1571,8 +1543,6 @@
 		C499A46D39006542D08AC1EA = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "CommandShift"; DEFINES_MODULE = YES;  SKIP_INSTALL = YES; SWIFT_VERSION = 6.0; }; name = Release;};
 		3E038866449D2325FEEF823D = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "NaturalSwitch"; DEFINES_MODULE = YES;  ENABLE_TESTABILITY = YES; SKIP_INSTALL = YES; SWIFT_VERSION = 6.0; }; name = Debug;};
 		8FAC4053A67298CDAECB1BC8 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "NaturalSwitch"; DEFINES_MODULE = YES;  SKIP_INSTALL = YES; SWIFT_VERSION = 6.0; }; name = Release;};
-		FCCB2E72B93048017DBE54B8 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "BatteryRun"; DEFINES_MODULE = YES;  ENABLE_TESTABILITY = YES; SKIP_INSTALL = YES; SWIFT_VERSION = 6.0; }; name = Debug;};
-		ADD8CF932AC96864571415A9 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "BatteryRun"; DEFINES_MODULE = YES;  SKIP_INSTALL = YES; SWIFT_VERSION = 6.0; }; name = Release;};
 		F79302686A331F7958EDE4A8 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "DeskMoteFinder"; APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = "Extensions/FinderFileCreator/Finder.entitlements"; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = "Extensions/FinderFileCreator/Info.plist"; PRODUCT_BUNDLE_IDENTIFIER = io.github.sashokey.deskmote.finder-sync; CODE_SIGN_IDENTITY = "-"; MARKETING_VERSION = 1.0.0; CURRENT_PROJECT_VERSION = 1; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks", "@executable_path/../../../../Frameworks",);  SKIP_INSTALL = YES; SWIFT_VERSION = 6.0; }; name = Debug;};
 		A38F64C7B1159F17F1C866F2 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "DeskMoteFinder"; APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = "Extensions/FinderFileCreator/Finder.entitlements"; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = "Extensions/FinderFileCreator/Info.plist"; PRODUCT_BUNDLE_IDENTIFIER = io.github.sashokey.deskmote.finder-sync; CODE_SIGN_IDENTITY = "-"; MARKETING_VERSION = 1.0.0; CURRENT_PROJECT_VERSION = 1; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks", "@executable_path/../../../../Frameworks",);  SKIP_INSTALL = YES; SWIFT_VERSION = 6.0; }; name = Release;};
 		F100C0000000000000000052 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "DeskMoteFinderService"; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = "Extensions/FinderFileCreator/Service-Info.plist"; PRODUCT_BUNDLE_IDENTIFIER = io.github.sashokey.deskmote.finder-sync.service; CODE_SIGN_IDENTITY = "-"; MARKETING_VERSION = 1.0.0; CURRENT_PROJECT_VERSION = 1; SKIP_INSTALL = YES; SWIFT_VERSION = 6.0; }; name = Debug;};
@@ -1611,7 +1581,6 @@
 		};
 		D896E5291B04914BBE7D710D = {isa = XCConfigurationList; buildConfigurations = (9AF75A02883A291F2D3D930B, C499A46D39006542D08AC1EA,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
 		9511341CDB2D853B60F19EC8 = {isa = XCConfigurationList; buildConfigurations = (3E038866449D2325FEEF823D, 8FAC4053A67298CDAECB1BC8,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
-		10CF6D0ACC68126340241DB9 = {isa = XCConfigurationList; buildConfigurations = (FCCB2E72B93048017DBE54B8, ADD8CF932AC96864571415A9,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
 		53858066BC7F3E3421444660 = {isa = XCConfigurationList; buildConfigurations = (F79302686A331F7958EDE4A8, A38F64C7B1159F17F1C866F2,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
 		F100C0000000000000000051 = {isa = XCConfigurationList; buildConfigurations = (F100C0000000000000000052, F100C0000000000000000053,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
 		AF9900000000000000000037 = {isa = XCConfigurationList; buildConfigurations = (AF990000000000000000003A, AF990000000000000000003B,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
