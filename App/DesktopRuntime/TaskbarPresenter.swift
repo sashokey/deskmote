@@ -2,6 +2,17 @@ import AppKit
 import Combine
 @MainActor
 final class TaskbarPresenter {
+    private struct CloseProjectionInput: Equatable {
+        let windows: DockSnapshot
+        let spaces: WindowSpaceSnapshot
+        let filter: StripDisplayFilter
+        let renderedRevision: UInt64
+    }
+
+    private final class CloseBatch {
+        var projection: (input: CloseProjectionInput, items: [String: StripItem])?
+    }
+
     private let runtime: AppRuntime
     private let ordering: StripOrderStore
     private let topology: DisplayTopologyStore
@@ -16,6 +27,7 @@ final class TaskbarPresenter {
     private var renderedNameGeneration: UInt64?
     private var panelAllowsWindowActions = true
     private let panelInvalidations = PassthroughSubject<Void, Never>()
+    private var closeBatch: CloseBatch?
 
     init(view: TaskbarView, runtime: AppRuntime, ordering: StripOrderStore,
          topology: DisplayTopologyStore, spaces: TaskbarSpaceStore, displayUUID: String?,
@@ -44,6 +56,7 @@ final class TaskbarPresenter {
             toggle: { [weak self] in self?.trigger(.toggle($0.windowID), expected: $0) },
             activate: { [weak self] in self?.trigger(.activate($0.windowID), expected: $0) },
             close: { [weak self] in self?.trigger(.close($0.windowID), expected: $0) },
+            withCloseBatch: { [weak self] perform in self?.withCloseBatch(perform) },
             quit: { [weak self] group in
                 guard let self, self.panelAllowsWindowActions,
                       self.allowsExternalProjection(revision: self.renderedSpaceRevision) else { return }
@@ -121,6 +134,28 @@ final class TaskbarPresenter {
                                        utilityOnActiveSpace: { runtime.utilityWindowOnActiveSpace($0) })
     }
 
+    private func withCloseBatch(_ perform: () -> Void) {
+        let previous = closeBatch
+        closeBatch = CloseBatch()
+        defer { closeBatch = previous }
+        perform()
+    }
+
+    private func visibleCloseItems(in batch: CloseBatch, revision: UInt64) -> [String: StripItem] {
+        guard !runtime.hasRegisteredUtilityWindows, allowsExternalProjection(revision: revision) else {
+            batch.projection = nil
+            return visibleItems()
+        }
+        let input = CloseProjectionInput(windows: runtime.snapshot, spaces: spaces.snapshot,
+                                         filter: displayFilter, renderedRevision: revision)
+        if let previous = batch.projection, previous.input == input { return previous.items }
+
+        let items = visibleItems()
+        let externalOnly = input.windows.windows.values.allSatisfy { $0.source == .external }
+        batch.projection = externalOnly ? (input, items) : nil
+        return items
+    }
+
     private func allowsExternalProjection(revision: UInt64) -> Bool {
         if displayFilter.needsPrimaryDisplayEvidence(layoutCount: spaces.snapshot.layouts.count),
            !spaces.snapshot.layouts.isEmpty, spaces.snapshot.layouts["Main"] == nil { return false }
@@ -150,8 +185,14 @@ final class TaskbarPresenter {
         let revision = renderedSpaceRevision
         let invalidations = spaces.activeSpaceChanges.merge(with: panelInvalidations).eraseToAnyPublisher()
         runtime.trigger(intent, expected: expected, projectionInvalidations: invalidations) { [weak self] in
-            guard let self, self.view != nil, self.panelAllowsWindowActions,
-                  let item = self.visibleItems()[expected.groupID], item.actionIdentity == expected else { return false }
+            guard let self, self.view != nil, self.panelAllowsWindowActions else { return false }
+            let items: [String: StripItem]
+            if intent.action == .close, let batch = self.closeBatch {
+                items = self.visibleCloseItems(in: batch, revision: revision)
+            } else {
+                items = self.visibleItems()
+            }
+            guard let item = items[expected.groupID], item.actionIdentity == expected else { return false }
             return self.isLiveUtility(item) || self.allowsExternalProjection(revision: revision)
         }
     }

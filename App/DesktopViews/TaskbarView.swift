@@ -6,6 +6,7 @@ struct TaskbarViewActions {
     var toggle: (WindowActionIdentity) -> Void = { _ in }
     var activate: (WindowActionIdentity) -> Void = { _ in }
     var close: (WindowActionIdentity) -> Void = { _ in }
+    var withCloseBatch: (() -> Void) -> Void = { $0() }
     var quit: (TaskbarGroupPresentation) -> Void = { _ in }
     var reorder: (String, String, Bool) -> Void = { _, _, _ in }
     var backgroundMenu: (NSEvent, NSView) -> Void = { _, _ in }
@@ -103,7 +104,9 @@ final class TaskbarContentView: NSView {
     }
 
     var actions = TaskbarViewActions()
-    var iconProvider: (TaskbarWindowPresentation) -> NSImage? = { _ in nil }
+    var iconProvider: (TaskbarWindowPresentation) -> NSImage? = { _ in nil } {
+        didSet { needsLayout = true }
+    }
     var canUseWindowActions: () -> Bool = { true }
     var admitWindowList: (_ openedByClick: Bool) -> Bool = { _ in true }
     var onBackgroundClick: () -> Void = {}
@@ -139,6 +142,9 @@ final class TaskbarContentView: NSView {
     private var suppressClick = false
     private var measuredLayoutGroups: [String: TaskbarLayoutGroup]?
     private var lastLayoutBounds: CGRect?
+    private var lastLayoutLeadingInset: CGFloat?
+
+    private var leadingInset: CGFloat { leadingSlot?.leadingInset ?? TaskbarMetrics.leadingInset }
 
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: TaskbarMetrics.height) }
@@ -188,6 +194,7 @@ final class TaskbarContentView: NSView {
         replacingBackgroundSurface = true
         replace()
         replacingBackgroundSurface = false
+        needsLayout = true
         if window === originalWindow {
             leadingSlot?.update(bounds, window)
         } else {
@@ -249,7 +256,12 @@ final class TaskbarContentView: NSView {
             if refreshIcons { refreshImages() }
             return
         }
+        let canReuseLayout = !refreshIcons && canUpdateActiveButtons(for: groups)
         self.groups = groups
+        if canReuseLayout {
+            updateActiveButtons()
+            return
+        }
         if groupsChanged { measuredLayoutGroups = nil }
         groupDrag.reconcile(liveGroups: groups.map(\.id))
         if let draggedGroupID, groups.first(where: { $0.id == draggedGroupID })?.windows.map(\.id) != dragMembers {
@@ -260,8 +272,35 @@ final class TaskbarContentView: NSView {
         if refreshIcons { windowList?.refreshIcons() }
     }
 
+    private func canUpdateActiveButtons(for groups: [TaskbarGroupPresentation]) -> Bool {
+        guard lastLayoutBounds == bounds, lastLayoutLeadingInset == leadingInset,
+              !needsLayout, !replacingBackgroundSurface, !animateNextLayout,
+              draggedGroupID == nil, fileDragLocation == nil, windowList == nil else { return false }
+        return self.groups.elementsEqual(groups) { previous, current in
+            previous.id == current.id && previous.name == current.name
+                && previous.windows.elementsEqual(current.windows) { old, new in
+                    old.title == new.title && old.item.representsSameWindow(as: new.item)
+                        && old.item.bundleIdentifier == new.item.bundleIdentifier && old.item.source == new.item.source
+                }
+        }
+    }
+
+    private var groupsByID: [String: TaskbarGroupPresentation] {
+        Dictionary(groups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private func updateActiveButtons() {
+        let lookup = groupsByID
+        for button in layoutResult.buttons {
+            guard let group = lookup[button.groupID], let view = buttonViews[button.id] else { continue }
+            let active = button.isCombined ? group.isActive
+                : group.windows.first(where: { $0.id == button.windowIDs.first })?.isActive == true
+            if view.isActiveWindow != active { view.isActiveWindow = active }
+        }
+    }
+
     private func refreshImages() {
-        let lookup = Dictionary(groups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let lookup = groupsByID
         for button in layoutResult.buttons {
             guard let group = lookup[button.groupID],
                   let item = group.windows.first(where: { button.windowIDs.contains($0.id) }) else { continue }
@@ -274,7 +313,7 @@ final class TaskbarContentView: NSView {
         super.layout()
         lastLayoutBounds = bounds
         if !replacingBackgroundSurface { leadingSlot?.update(bounds, window) }
-        let groupLookup = Dictionary(groups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let groupLookup = groupsByID
         if measuredLayoutGroups == nil {
             let font = NSFont.systemFont(ofSize: TaskbarMetrics.fontSize)
             measuredLayoutGroups = Dictionary(groups.map { group in
@@ -287,7 +326,8 @@ final class TaskbarContentView: NSView {
         }
         let inputs = groups.compactMap { measuredLayoutGroups?[$0.id] }
         let previewOrder = groupDrag.target.map { _ in groupDrag.order(groups.map(\.id)) }
-        let leadingInset = leadingSlot?.leadingInset ?? TaskbarMetrics.leadingInset
+        let leadingInset = self.leadingInset
+        lastLayoutLeadingInset = leadingInset
         var result = TaskbarLayout.resolve(groups: inputs, width: bounds.width, previewOrder: previewOrder,
                                            leadingInset: leadingInset)
         if let draggedGroupID,
@@ -551,7 +591,10 @@ final class TaskbarContentView: NSView {
                 return TaskbarMenuEntry(title: String(localized: "Close window"), symbol: "xmark", action: { [weak self] in self?.closeIfLive(id, expectedWindows: group.windows) })
             case let .closeWindows(ids):
                 return TaskbarMenuEntry(title: String(localized: "Close all windows"), symbol: "xmark", action: { [weak self] in
-                    for id in ids { self?.closeIfLive(id, expectedWindows: group.windows) }
+                    guard let self else { return }
+                    self.actions.withCloseBatch {
+                        for id in ids { self.closeIfLive(id, expectedWindows: group.windows) }
+                    }
                 })
             case .quitApplication:
                 let representedWindows = group.windows.filter { button.windowIDs.contains($0.id) }

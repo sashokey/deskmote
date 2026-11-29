@@ -172,13 +172,17 @@ final class TaskbarRendererTests: XCTestCase {
         }
     }
 
-    private func groups(count: Int = 3, generation: ProcessGeneration? = nil) -> [TaskbarGroupPresentation] {
+    private func groups(count: Int = 3, generation: ProcessGeneration? = nil, focused: Int = 0,
+                        replacement: Bool = false) -> [TaskbarGroupPresentation] {
         let windows = (0..<count).map { index in
-            let record = WindowRecord(id: WindowID(rawValue: "window-\(index)"), appID: AppID(rawValue: "editor"), pid: 100,
+            let replacesSeat = index == 0 && replacement
+            let record = WindowRecord(id: WindowID(rawValue: replacesSeat ? "replacement" : "window-\(index)"),
+                                      appID: AppID(rawValue: "editor"), pid: 100,
                                       bundleIdentifier: "test.editor", title: ["Project — Editor", "Notes — Editor", "A long document title — Editor"][index % 3],
-                                      bounds: CGRect(x: 0, y: 0, width: 1430, height: 760), status: index == 0 ? .active : .inactive,
-                                      cgWindowID: UInt32(index + 1), groupID: "window-\(index)", displayUUID: "left", processGeneration: generation)
-            return TaskbarWindowPresentation(item: StripItem(record: record), title: record.title, isActive: index == 0)
+                                      bounds: CGRect(x: 0, y: 0, width: 1430, height: 760), status: index == focused ? .active : .inactive,
+                                      cgWindowID: replacesSeat ? 900 : UInt32(index + 1), groupID: "window-\(index)",
+                                      displayUUID: "left", processGeneration: generation)
+            return TaskbarWindowPresentation(item: StripItem(record: record), title: record.title, isActive: index == focused)
         }
         return [TaskbarGroupPresentation(id: "test.editor", name: "Editor", windows: windows)]
     }
@@ -278,6 +282,104 @@ final class TaskbarRendererTests: XCTestCase {
         for _ in 0..<20 { view.taskbarContent.update(groups: groups()) }
         XCTAssertEqual(view.taskbarContent.buttonViews.count, 3)
         XCTAssertTrue(view.taskbarContent.buttonViews["window:window-0"] === original)
+    }
+
+    func testFocusOnlyUpdateReusesLayoutAndRefreshesExactButtons() throws {
+        for reduceMotion in [true, false] {
+            let content = makeView().taskbarContent
+            var layoutUpdates = 0
+            var iconRequests: [String] = []
+            content.installLeadingSlot { _ in
+                TaskbarLeadingSlot(view: NSView(), leadingInset: 64, isPresented: { false },
+                                  update: { _, _ in layoutUpdates += 1 }, dismiss: { _ in })
+            }
+            content.iconProvider = { iconRequests.append($0.id); return nil }
+            content.update(groups: groups())
+            let first = try XCTUnwrap(content.buttonViews["window:window-0"])
+            let second = try XCTUnwrap(content.buttonViews["window:window-1"])
+            let third = try XCTUnwrap(content.buttonViews["window:window-2"])
+            let buttons = [first, second, third]
+            for button in buttons { button.reduceMotion = { reduceMotion } }
+            let frames = buttons.map(\.frame)
+            let layout = content.layoutResult
+            let updatesBeforeFocus = layoutUpdates
+            iconRequests.removeAll()
+
+            content.update(groups: groups(focused: 1))
+
+            XCTAssertEqual(layoutUpdates, updatesBeforeFocus)
+            XCTAssertTrue(iconRequests.isEmpty)
+            XCTAssertEqual(content.layoutResult, layout)
+            XCTAssertEqual(buttons.map(\.frame), frames)
+            XCTAssertTrue(content.buttonViews["window:window-0"] === first)
+            XCTAssertTrue(content.buttonViews["window:window-1"] === second)
+            XCTAssertTrue(content.buttonViews["window:window-2"] === third)
+            XCTAssertEqual(buttons.map(\.isActiveWindow), [false, true, false])
+            if reduceMotion { XCTAssertEqual(buttons.map { $0.indicator.frame.width }, [4, 11, 4]) }
+
+            iconRequests.removeAll()
+            content.update(groups: groups(), refreshIcons: true)
+            XCTAssertEqual(iconRequests, ["window-0", "window-1", "window-2"])
+            XCTAssertEqual(buttons.map(\.isActiveWindow), [true, false, false])
+        }
+    }
+
+    func testFocusWithSameCaptionReplacementCancelsHeldPressAndTargetsNewWindow() throws {
+        let content = makeView().taskbarContent
+        var actions: [WindowActionIdentity] = []
+        content.actions.toggle = { actions.append($0) }
+        content.update(groups: groups())
+        let button = try XCTUnwrap(content.buttonViews["window:window-0"])
+        let point = CGPoint(x: button.bounds.midX, y: button.bounds.midY)
+        let frame = button.frame
+        let title = button.title
+        button.mouseDown(with: mouseEvent(.leftMouseDown, point: point, in: button))
+
+        content.update(groups: groups(focused: 1, replacement: true))
+        button.mouseUp(with: mouseEvent(.leftMouseUp, point: point, in: button))
+
+        XCTAssertTrue(actions.isEmpty)
+        XCTAssertTrue(content.buttonViews["window:window-0"] === button)
+        XCTAssertEqual(button.title, title)
+        XCTAssertEqual(button.frame, frame)
+        button.clickForTesting()
+        XCTAssertEqual(actions.map(\.windowID.rawValue), ["replacement"])
+        XCTAssertEqual(actions.map(\.cgWindowID), [900])
+    }
+
+    func testFocusUpdateResolvesPendingInsetResizeAndSurfaceChanges() throws {
+        let view = makeView()
+        let content = view.taskbarContent
+        var layoutUpdates = 0
+        content.update(groups: groups())
+        let button = try XCTUnwrap(content.buttonViews["window:window-0"])
+        XCTAssertEqual(button.frame.minX, 10)
+        content.installLeadingSlot { _ in
+            TaskbarLeadingSlot(view: NSView(), leadingInset: 64, isPresented: { false },
+                              update: { _, _ in layoutUpdates += 1 }, dismiss: { _ in })
+        }
+        content.update(groups: groups(focused: 1))
+        XCTAssertEqual(button.frame.minX, 64)
+
+        for transparent in [false, true] {
+            view.setTaskbarTransparent(transparent)
+            let updatesBeforeFocus = layoutUpdates
+            content.update(groups: groups())
+            XCTAssertGreaterThan(layoutUpdates, updatesBeforeFocus)
+            XCTAssertEqual(button.frame.minX, 64)
+            let settledUpdates = layoutUpdates
+            content.update(groups: groups(focused: 1))
+            XCTAssertEqual(layoutUpdates, settledUpdates)
+        }
+
+        let narrowSize = CGSize(width: 200, height: 32)
+        view.setFrameSize(narrowSize)
+        content.setFrameSize(narrowSize)
+        content.update(groups: groups())
+        let combined = try XCTUnwrap(content.buttonViews["group:test.editor"])
+        XCTAssertEqual(combined.frame.minX, 64)
+        XCTAssertTrue(combined.isActiveWindow)
+        XCTAssertNil(content.buttonViews["window:window-0"])
     }
 
     func testCrowdingAndFreedSpaceReplaceTheGroupWithTheCorrectLiveButtons() {

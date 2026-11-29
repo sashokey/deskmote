@@ -258,6 +258,8 @@ Per-window Space membership read stays authoritative. Exercise moves, minimized 
 
 During group drag, reuse text measurements and move only dragged frames until insertion slot changes. Combined/overflow list stores window models and requests reusable NSTableView rows near viewport. Cancel removed row's delayed file hover before reuse. Rebind title, selection and exact-window actions.
 
+On focus changes, reuse settled taskbar geometry while bounds, leading inset, group and seat order, captions, icon inputs and exact targets match. Exercise pending layout, surface swaps, icon refresh and Reduce Motion in `TaskbarRendererTests`.
+
 Focused-window observer uses shared AX observation session with per-element messaging timeouts. Create and register off main actor. Attach and detach run-loop source on main actor. Coalesce refresh/re-target operations, cancel obsolete work and reject callbacks from older lifecycles. Transient focused-window read preserves last confirmed registration. Retry unavailable subscriptions on Space changes and application switches.
 
 May cache unresolved app icons between renders. Invalidate unresolved result on app launch/activation. Notify presenter to refresh existing button even with unchanged inventory. Keep successful icons cached and check file stamps off main actor.
@@ -297,6 +299,8 @@ Destructive tab inference and phantom cleanup need current native-root, raw-AX a
 Close can supersede pending activation or minimization of same window. Coalesce repeated Close while accepted operation pending. Confirm helper activation against exact system-focused native window when verified host remains frontmost. Revalidate host generation and bundle origin.
 
 At dequeue, check panel action against Space revision and visible window representative from original panel. Before native execution, discard commands that lost projection and clear pending feedback.
+
+Within **Close all windows**, reuse the external projection during synchronous admission while inventory, display filter and Space inputs agree. Rebuild when utility state can affect visibility. Check exact identities and order for a 12-window batch and cancel queued actions when the panel invalidates.
 
 Space notification cancels in-flight panel actions before next native effect and lets started calls drain. On confirmed new Space with partial window read, hide windows without confirmed membership. Keep prior confirmed membership for same parked window. Require fresh membership when replacement AX target inherits CG ID.
 

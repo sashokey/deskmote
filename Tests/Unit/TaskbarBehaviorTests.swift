@@ -113,7 +113,9 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
         values = CurrentValueSubject(DockSnapshot(windows: Dictionary(uniqueKeysWithValues: windows.map { ($0.id, $0) }),
                                                   orderedWindowIDs: windows.map(\.id)))
         elements = Dictionary(uniqueKeysWithValues: windows.map { ($0.cgWindowID!, AXUIElementCreateApplication(-50000 - Int32($0.cgWindowID!))) })
-        closeButtons = Dictionary(uniqueKeysWithValues: [UInt32(1001), 1002, 2001].map { ($0, AXUIElementCreateApplication(-60000 - Int32($0))) })
+        closeButtons = Dictionary(uniqueKeysWithValues: windows.compactMap(\.cgWindowID).map {
+            ($0, AXUIElementCreateApplication(-60000 - Int32($0)))
+        })
         minimizeButtons = Dictionary(uniqueKeysWithValues: [UInt32(1001), 1002, 2001].map { ($0, AXUIElementCreateApplication(-70000 - Int32($0))) })
         applications = [-41000: AXUIElementCreateApplication(-41000), browserPID: AXUIElementCreateApplication(browserPID)]
     }
@@ -477,7 +479,7 @@ final class BehaviorMenu: TaskbarContextMenuPresenting {
 final class TaskbarBehaviorTests: XCTestCase {
     @MainActor
     final class Fixture {
-        let desktop = BehaviorDesktop()
+        let desktop: BehaviorDesktop
         let popup = BehaviorPopup()
         let menu = BehaviorMenu()
         let defaults: UserDefaults
@@ -489,9 +491,11 @@ final class TaskbarBehaviorTests: XCTestCase {
         let presenter: TaskbarPresenter
         let spaces: TaskbarSpaceStore
 
-        init(width: CGFloat = 800, displayUUID: String? = nil, spaces: TaskbarSpaceStore = TaskbarSpaceStore(
+        init(width: CGFloat = 800, displayUUID: String? = nil, additionalWindows: Int = 0,
+             spaces: TaskbarSpaceStore = TaskbarSpaceStore(
             read: { _ in nil }, notifications: NotificationCenter(), pollInterval: 0
         )) {
+            desktop = BehaviorDesktop(additionalWindows: additionalWindows)
             self.spaces = spaces
             defaults = UserDefaults(suiteName: domain)!
             ordering = StripOrderStore(defaults: defaults, bootTimeProvider: { 123 })
@@ -1227,6 +1231,100 @@ final class TaskbarBehaviorTests: XCTestCase {
         await wait { fixture.view.taskbarContent.groups.flatMap(\.windows).map(\.id) == ["tabgrp-browser-c"] }
         XCTAssertEqual(fixture.desktop.state.withLock { Array($0.windows.keys) }, [2001])
         XCTAssertTrue(fixture.desktop.state.withLock { $0.terminated.isEmpty })
+    }
+
+    func testCloseAllWindowsReusesAdmissionProjectionAndRechecksAtDispatch() async throws {
+        let fixture = Fixture(width: 240, displayUUID: "left", additionalWindows: 11)
+        defer { fixture.stop() }
+        fixture.desktop.state.withLock { $0.windows[3010]?.displayUUID = "right" }
+        fixture.desktop.publish()
+        let expected: [CGWindowID] = [1001, 1002] + Array(3000...3009)
+        await wait { fixture.view.taskbarContent.groups.flatMap(\.windows).count == 13 }
+        let button = try XCTUnwrap(fixture.view.taskbarContent.buttonViews.values.first { $0.isCombined })
+        button.rightMouseDown(with: event(.rightMouseDown, .zero))
+        let menu = try XCTUnwrap(fixture.menu.menu)
+        XCTAssertEqual(menu.items.map(\.title), ["Close all windows", "Quit"])
+        menu.performActionForItem(at: 0)
+        for windowID in ["editor-a", "editor-b"] + (3000...3009).map({ "churn-\($0)" }) {
+            XCTAssertEqual(fixture.runtime.feedbackTestProbe.feedbackEntriesByWindowID[windowID]?.phase, .pending)
+        }
+        for task in fixture.runtime.pendingActionsForTesting { await task.value }
+        await wait { fixture.view.taskbarContent.groups.flatMap(\.windows).map(\.item.cgWindowID) == [2001] }
+
+        XCTAssertEqual(fixture.desktop.state.withLock { $0.writes.filter { $0.hasSuffix(":close") } },
+                       expected.map { "\($0):close" })
+        XCTAssertEqual(fixture.desktop.state.withLock { $0.windows.keys.sorted() }, [2001, 3010])
+        XCTAssertTrue(fixture.desktop.state.withLock { $0.terminated.isEmpty })
+    }
+
+    func testQueuedCloseAllWindowsRechecksWhenItsPanelHides() async throws {
+        let fixture = Fixture(width: 240, displayUUID: "left", additionalWindows: 10)
+        let gate = BehaviorReadGate(attribute: kAXCloseButtonAttribute as String)
+        defer { gate.release.signal(); fixture.stop() }
+        await wait { fixture.view.taskbarContent.groups.flatMap(\.windows).count == 13 }
+        let button = try XCTUnwrap(fixture.view.taskbarContent.buttonViews.values.first { $0.isCombined })
+        button.rightMouseDown(with: event(.rightMouseDown, .zero))
+        let menu = try XCTUnwrap(fixture.menu.menu)
+        fixture.desktop.state.withLock {
+            $0.beforeRead = { gate.read($0) }
+            $0.commandDenial = { _, _ in false }
+        }
+        menu.performActionForItem(at: 0)
+        let queued = fixture.runtime.pendingActionsForTesting
+        await wait { gate.entered.withLock { $0 } }
+        fixture.presenter.setPanelVisible(false)
+        gate.release.signal()
+        for task in queued { await task.value }
+
+        XCTAssertFalse(gate.timedOut.withLock { $0 })
+        let closeReads = fixture.desktop.state.withLock { state in
+            state.commandCalls.compactMap { call -> Int32? in
+                guard case let .read(window, attribute) = call, attribute == kAXCloseButtonAttribute as String else { return nil }
+                return window
+            }
+        }
+        XCTAssertEqual(closeReads, [1001])
+        XCTAssertEqual(fixture.desktop.state.withLock { $0.writes.filter { $0.hasSuffix(":close") } }, [])
+        XCTAssertEqual(fixture.desktop.state.withLock { $0.windows.count }, 13)
+        XCTAssertTrue(fixture.runtime.feedbackTestProbe.feedbackEntriesByWindowID.isEmpty)
+    }
+
+    func testCloseAllUtilityWindowsRechecksLiveSpaceAtMenuInvocation() async throws {
+        let fixture = Fixture(width: 130)
+        defer { fixture.stop() }
+        final class UtilityWindow: NSWindow {
+            var activeSpace = true
+            var closeRequests = 0
+            override var isVisible: Bool { true }
+            override var isOnActiveSpace: Bool { activeSpace }
+            override var screen: NSScreen? { NSScreen.screens.first }
+            override func performClose(_ sender: Any?) {
+                closeRequests += 1
+                NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: self)
+            }
+        }
+
+        fixture.desktop.state.withLock { $0.windows.removeAll() }
+        fixture.desktop.publish()
+        let first = UtilityWindow(contentRect: CGRect(x: 0, y: 0, width: 200, height: 120),
+                                  styleMask: [.titled, .closable], backing: .buffered, defer: true)
+        let second = UtilityWindow(contentRect: first.frame, styleMask: [.titled, .closable],
+                                   backing: .buffered, defer: true)
+        first.title = "First utility window"
+        second.title = "Second utility window"
+        fixture.runtime.registerUtilityWindow(first)
+        fixture.runtime.registerUtilityWindow(second)
+        await wait { fixture.view.taskbarContent.groups.flatMap(\.windows).count == 2 }
+
+        let button = try XCTUnwrap(fixture.view.taskbarContent.buttonViews.values.first { $0.isCombined })
+        button.rightMouseDown(with: event(.rightMouseDown, .zero))
+        let menu = try XCTUnwrap(fixture.menu.menu)
+        XCTAssertEqual(menu.items.first?.title, "Close all windows")
+        second.activeSpace = false
+        menu.performActionForItem(at: 0)
+        for task in fixture.runtime.pendingActionsForTesting { await task.value }
+        XCTAssertEqual(first.closeRequests, 1)
+        XCTAssertEqual(second.closeRequests, 0)
     }
 
     private func helperFixture(generation: Int64 = 10, origin: String = "/Applications/Browser.app") async -> Fixture {
