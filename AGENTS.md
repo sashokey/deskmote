@@ -15,7 +15,7 @@ Use default branch `master` for direct commits. A new release request includes r
 - Build for macOS 27 or later and Apple silicon. Use Xcode 27.2 (27B52), Swift 6, Git, Python 3 and Node.js.
 - Use GitHub Actions `xcode-27` runner. Scripts select same Xcode locally and in CI. Set `DEVELOPER_DIR` to its `Contents/Developer` only for a different install path. On hosted runners, make that Xcode command-line default so XCTest child processes select same toolchain.
 - Keep only `README.md` and this file as repository Markdown files.
-- Automate macOS tests with injected or offscreen fixtures. Use the DeskMote build already installed on a physical Mac for separately authorized native verification. Never look for, provision, launch, or use virtual machines for DeskMote.
+- Run macOS checks yourself with test targets that exercise production code through injected boundaries or offscreen AppKit fixtures. For separately authorized checks that require native WindowServer, Accessibility or hardware, run a test prototype built from the candidate source on a physical Mac test stand isolated from the user's desktop and installed app. Never look for, provision, launch, or use virtual machines for DeskMote.
 - Run all local tests outside sandbox, including Xcode tests, standalone test binaries, Python unit tests and Node test suites. Sign, package and run static checks in sandbox.
 - Run DeskMote Xcode 27.2 (27B52) builds outside sandbox when they export `Resources/AppIcon.icon`. Sandboxed `actool` export fails with `Icon export exited with status 255`. Verify Xcode version and icon export before escalating build command.
 
@@ -314,7 +314,7 @@ Keep fixture setup and test-only helpers in test sources. Replace external AX, W
 
 Run verification commands above. CI runs full and base suites, checks deployment availability, builds arm64 Release products, verifies ZIP, signatures, identity, rights, deployment target and checksum. Preserve failed test and build logs. Use extended commands for coverage and constrained-executor regressions.
 
-Use pinned Xcode for local builds and tests. Repeat native checks on available supported macOS. Store DerivedData and XCTest runtime data where Xcode can access them. Background runner may be denied access to test bundle in protected Documents even if compilation succeeds.
+Use pinned Xcode for local builds and tests. Repeat automated native checks on test stands running supported macOS versions. Store DerivedData and XCTest runtime data where Xcode can access them. Background runner may be denied access to test bundle in protected Documents even if compilation succeeds.
 
 Maintain coverage for these behaviors.
 
@@ -334,7 +334,7 @@ Maintain coverage for these behaviors.
 - Popup dismissal on its own window losing focus, own-view pointer/drag presence, and stale focus notifications from replaced panels.
 - Native AppKit context-menu items and dispatch, exact-window activate/close, Close all windows for combined group, and separate application Quit.
 - File-drag hover activation, cancelled delays, stale targets, and list disposal.
-- Detached AppKit rendering and input routing with injected popup presenter. Never display windows over user's desktop or request screen capture. Native mouse-tracking checks may attach views to panel never ordered on screen. Detached images check control geometry/content. Real-desktop WindowServer glass refraction and transparency require other evidence.
+- Detached AppKit rendering and input routing with injected popup presenter. Never display windows over user's desktop or request screen capture. Native mouse-tracking checks may attach views to panel never ordered on screen. Detached images check control geometry/content. Use the isolated test stand to gather native WindowServer evidence for glass refraction and transparency.
 - Native controls preserve icon/text alignment, neutral hover/active feedback, lower indicators, animation settling, Reduce Motion, transparent native list backgrounds, native table mouse tracking, pointer scrolling and exact-row close. Explicit caption line separators render as spaces on original single baseline. Measure width from visible text. Raster-compare LF, CRLF, CR and Unicode line/paragraph separators at 1x and 2x in both appearances. Preserve original title and Accessibility label. Independently compare caption pixels to native Auto Layout centerY reference at real 1x/2x backing scales, including truncation, fallback glyphs and color emoji. Separately assert shared visible panel center, including 30-point hit target. No whole-point rounding on Retina from native 1x grid rounding.
 - Apply Windows state hierarchy to both AppKit appearances. Similar hover/active body fill, stronger active edge, stronger active-hover fill and darker held press. Active underline is 11 by 2 points with one-point bottom gap. Its horizontal center exactly matches icon center, even at 1x with left edge between pixels. Verify view/backing geometry and rendered icon/indicator centers at 1x and 2x. Half-pixel tolerance hides defect.
 - Bottom-edge hit testing and hover at 1x and 2x, exact-window clicks, combined/overflow lists, file-hover activation, preserved horizontal gaps and outside-click cancellation. Raster-verify larger hit targets preserve 28-point visible buttons.
@@ -359,7 +359,7 @@ Select `DeskMote.app` for coverage summaries. Exclude test sources and duplicate
 
 ### Runtime behavior
 
-Verify candidate builds with injected Accessibility operations in automated tests. Investigate production with de-identified system observations and candidate tests. User manages DeskMote’s macOS Accessibility permission. Never ask for macOS Accessibility permission for Codex or its tools.
+Run the scenarios below yourself through automated test targets built from candidate source. Inject Accessibility, session and device state at system boundaries where possible. Use a test prototype on the isolated Mac test stand for native behavior and assert outcomes from system observations. Investigate production with de-identified system observations and candidate tests. User manages DeskMote’s macOS Accessibility permission. Never ask for macOS Accessibility permission for Codex or its tools.
 
 #### Window-manager behavior
 
@@ -411,9 +411,9 @@ For production failures, record OS, scale, display arrangement, version, source 
 | First launch and deny Accessibility when enabling Command Shift | Both input toggles initially unchecked. Denial keeps Command Shift unchecked and shortcut inactive. No Input Monitoring request. |
 | Grant Accessibility and use `Use Shift–Command to Switch Input Sources` | Start succeeds, checkmark appears, chord switches configured sources. Disable stops action. |
 | Toggle `Auto-Switch Scroll Direction` with an external mouse and trackpad | Enabled module selects direction as devices change. Disable stops updates. |
-| Restart, then log out and back in with `Open at Login` enabled | Disable `Reopen windows when logging back in` before logout. DeskMote starts and restores enabled modules only. Checkmark tracks system login registration. |
+| Have the harness exercise restart and a logout/login cycle with `Open at Login` enabled. Set `Reopen windows when logging back in` to off during test-session setup. | DeskMote starts and restores enabled modules only. Checkmark tracks system login registration. |
 | Select `Hide Status Bar Icon`, then reopen DeskMote | Single status icon returns. Taskbar remains available. |
-| Toggle Finder File Creator in `System Settings → General → Login Items & Extensions → Extensions → By Category → File Providers` | Click ⓘ for switch. Right-click local writable folder background. Two direct creation commands appear when enabled, disappear when disabled. `New Text Document` creates empty `New Text Document.txt`. `New Compressed (zipped) Folder` creates ZIP with empty folder. Neither opens window or overwrites existing item. |
+| On the test stand, have the harness open ⓘ and toggle Finder File Creator in `System Settings → General → Login Items & Extensions → Extensions → By Category → File Providers`, then open the context menu on a disposable writable folder background. | Two direct creation commands appear when enabled and disappear when disabled. `New Text Document` creates empty `New Text Document.txt`. `New Compressed (zipped) Folder` creates ZIP with empty folder. Neither opens a window or overwrites an existing item. |
 
 ### Accessory and embedded application admission
 
@@ -423,7 +423,7 @@ Verify same helper inventory through seed, scan and launch retry. Resolve owners
 
 Exercise top-level nonmodal AXDialog settings windows with real AX reader and inventory filter. Show confirmed settings windows. Exclude modal, unread, nested and floating utility surfaces. Close/reopen tracked accessory window via existing observer, without app-only card or periodic-admission delay.
 
-Mutation checks must detect removal of signer equality, path containment, host generation validation, dialog boundaries and native AX ownership filtering. Keep mutation copies outside release source. Use system window and Accessibility observations to establish native roles and accepted commands.
+Mutation checks must detect removal of signer equality, path containment, host generation validation, dialog boundaries and native AX ownership filtering. Keep mutation copies outside release source. On the test stand, collect system window and Accessibility observations to verify native roles and accepted commands.
 
 ### Review regression coverage
 
@@ -466,4 +466,4 @@ Exercise production AX reader and inventory admission for successful empty AXWin
 
 Keep two overlapping independent custom roots through repeated focus changes without token transfer or tab history. Delay old inventory after focus read. Commit newer focused-window result. Verify eligibility and active state before releasing trailing inventory. Convert root to native child with AX success or unread. Remove independent seat without tombstone, retain it if native parent data missing, and allow detached root to return. Verify exact minimize, restore and close via production executor without sibling changes.
 
-These tests and offscreen native WindowServer parent probe establish generic mechanism. Establish native behavior with system window and Accessibility observations. Correlate PID and window ID with source SHA, discovery path and observed commands.
+These tests and offscreen native WindowServer parent probe establish generic mechanism. Establish native behavior from system window and Accessibility observations on the test stand. Correlate PID and window ID with source SHA, discovery path and observed commands.
