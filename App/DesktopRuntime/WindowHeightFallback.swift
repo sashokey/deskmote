@@ -234,7 +234,7 @@ final class WindowHeightFallback: Sendable {
 
     private static func scheduleTicks(queue: DispatchQueue, tick: @escaping @Sendable () -> Void) -> @Sendable () -> Void {
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        let interval = DispatchTimeInterval.milliseconds(100)
+        let interval = DispatchTimeInterval.milliseconds(200)
         timer.schedule(deadline: .now() + interval, repeating: interval)
         timer.setEventHandler(handler: tick)
         timer.resume()
