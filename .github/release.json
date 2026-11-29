@@ -1,6 +1,6 @@
 {
-  "version": "v13",
+  "version": "v14",
   "draft": false,
   "prerelease": false,
-  "notes": "- Remove the runtime estimates utility and its menu entry."
+  "notes": "- Open large Apps searches faster and use less memory by loading rows near the viewport. Search results remain available to accessibility tools, and context-menu actions stay valid while the same result still matches.\n- Skip redundant Apps updates when scroll geometry is unchanged while keeping pointer highlighting and the running-app fade responsive.\n- Require isolated, offscreen tests in the project's verification guidance."
 }

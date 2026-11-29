@@ -211,10 +211,19 @@ private final class AppsAllViewport {
         let button: AppsMenuButton
     }
 
+    private final class ContextMenuBinding {
+        let role: Item.Role
+
+        init(role: Item.Role) {
+            self.role = role
+        }
+    }
+
     let document = AppsAllDocument()
     private var mounted: [NSUserInterfaceItemIdentifier: Binding] = [:]
     private var ordered: [Binding] = []
     private var parked: [Item.Kind: [Binding]] = [:]
+    private var contextMenuBindings: [NSUserInterfaceItemIdentifier: ContextMenuBinding] = [:]
     private var accessibilityItems: [NSUserInterfaceItemIdentifier: AppsAlphabeticalAccessibilityItem] = [:]
     private weak var header: AppsMenuCanvas?
 
@@ -229,12 +238,19 @@ private final class AppsAllViewport {
         mounted[identifier]?.button
     }
 
+    func retainContextMenuBinding(for item: Item) -> () -> Bool {
+        let identifier = item.identifier
+        let binding = contextMenuBindings[identifier] ?? ContextMenuBinding(role: item.role)
+        contextMenuBindings[identifier] = binding
+        return { [weak self] in self?.contextMenuBindings[identifier] === binding }
+    }
+
     func clearAccessibilityItems() {
         accessibilityItems.removeAll(keepingCapacity: true)
     }
 
     func accessibilityChildren(
-        for layout: AppsAlphabeticalLayout,
+        for layout: AppsAlphabeticalLayout, requiresCurrentBinding: Bool = false,
         perform: @escaping (Item, AppsAlphabeticalAccessibilityItem.Action) -> Bool
     ) -> [Any] {
         var children: [Any] = header?.subviews ?? []
@@ -245,8 +261,11 @@ private final class AppsAllViewport {
                 element = previous
                 element.setAccessibilityFrameInParentSpace(item.frame)
             } else {
-                element = AppsAlphabeticalAccessibilityItem(item: item, parent: document) { action in
-                    perform(item, action)
+                element = AppsAlphabeticalAccessibilityItem(item: item, parent: document) { [weak self] element, action in
+                    guard !requiresCurrentBinding || self?.accessibilityItems[item.identifier] === element else {
+                        return false
+                    }
+                    return perform(item, action)
                 }
             }
             current[item.identifier] = element
@@ -256,7 +275,8 @@ private final class AppsAllViewport {
         return children
     }
 
-    func apply(_ layout: AppsAlphabeticalLayout, visibleRect: CGRect,
+    func apply(_ layout: AppsAlphabeticalLayout, visibleRect: CGRect, reuseMatchingTargets: Bool = false,
+               resize: ((AppsMenuButton) -> Void)? = nil,
                bind: (Item, AppsMenuButton?) -> AppsMenuButton) -> [AppsMenuButton] {
         let visible = layout.items(intersecting: visibleRect)
         let wanted = Dictionary(visible.map { ($0.identifier, $0.role.kind) },
@@ -269,11 +289,12 @@ private final class AppsAllViewport {
         var next: [Binding] = []
         next.reserveCapacity(visible.count)
         for item in visible {
-            let old = mounted[item.identifier] ?? takeParked(for: item)
+            let old = mounted[item.identifier] ?? takeParked(for: item, matchingTarget: reuseMatchingTargets)
             let button: AppsMenuButton
-            if let old, old.item.role == item.role, old.item.frame.size == item.frame.size {
+            if let old, old.item.role == item.role, old.item.frame.size == item.frame.size || resize != nil {
                 button = old.button
                 if button.frame != item.frame { button.frame = item.frame }
+                if old.item.frame.size != item.frame.size { resize?(button) }
             } else {
                 button = bind(item, old?.button)
             }
@@ -289,19 +310,45 @@ private final class AppsAllViewport {
         return next.map(\.button)
     }
 
+    func discardChangedBindings(in layout: AppsAlphabeticalLayout) {
+        func hasChanged(_ binding: Binding) -> Bool {
+            layout.item(for: binding.item.identifier)?.role != binding.item.role
+        }
+        for binding in ordered where hasChanged(binding) {
+            mounted[binding.item.identifier] = nil
+            binding.button.retireCatalogBinding()
+            binding.button.removeFromSuperview()
+        }
+        ordered.removeAll(where: hasChanged)
+        for kind in parked.keys {
+            parked[kind]?.removeAll(where: hasChanged)
+        }
+        contextMenuBindings = contextMenuBindings.filter { identifier, binding in
+            layout.item(for: identifier)?.role == binding.role
+        }
+        accessibilityItems = accessibilityItems.filter { identifier, element in
+            layout.item(for: identifier)?.role.target == element.target
+        }
+    }
+
     func clear() {
         for binding in ordered { binding.button.removeFromSuperview() }
         ordered.removeAll(keepingCapacity: true)
         mounted.removeAll(keepingCapacity: true)
         parked.removeAll(keepingCapacity: true)
+        contextMenuBindings.removeAll(keepingCapacity: true)
         header?.removeFromSuperview()
         header = nil
     }
 
-    private func takeParked(for item: Item) -> Binding? {
+    private func takeParked(for item: Item, matchingTarget: Bool) -> Binding? {
         let kind = item.role.kind
         guard let bindings = parked[kind], !bindings.isEmpty else { return nil }
-        let index = bindings.firstIndex { $0.item.identifier == item.identifier } ?? 0
+        let matched = bindings.firstIndex {
+            $0.item.identifier == item.identifier && (!matchingTarget || $0.item.role == item.role)
+        }
+        if matchingTarget, matched == nil { return nil }
+        let index = matched ?? 0
         return parked[kind]?.remove(at: index)
     }
 }
@@ -372,7 +419,8 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     private let searchField = NSSearchField()
     private let catalogScroll = AppsMenuScrollView(horizontal: false)
     private let browsingDocument = AppsMenuCanvas()
-    private let searchDocument = AppsMenuCanvas()
+    private let searchViewport = AppsAllViewport()
+    private var searchDocument: AppsAllDocument { searchViewport.document }
     private let allViewport = AppsAllViewport()
     private let hoverEffects: [AppsMenuHoverEffect]
     private var activeHoverEffect: AppsMenuHoverEffect?
@@ -409,7 +457,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     private(set) var searchResults: [AppsMenuApplication] = []
     private var searchMatches: [AppsMenuApplication]?
     private var searchPresentation: SearchPresentation?
-    private var searchRows: [String: SearchRow] = [:]
+    private var searchLayout: AppsAlphabeticalLayout?
     private var searchStatusViews: [NSView] = []
     private var browsingPosition = CGPoint.zero
     private var alphabetAnchor: String?
@@ -443,11 +491,6 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
         let notice: String?
         let status: String?
         let width: CGFloat
-    }
-
-    private struct SearchRow {
-        let app: AppsMenuApplication
-        let button: AppsMenuButton
     }
 
 
@@ -585,13 +628,18 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
         allViewport.document.catalogAccessibilityChildren = { [weak self] in
             self?.alphabeticalAccessibilityChildren()
         }
+        searchDocument.setAccessibilityElement(true)
+        searchDocument.setAccessibilityRole(.group)
+        searchDocument.catalogAccessibilityChildren = { [weak self] in
+            self?.searchAccessibilityChildren()
+        }
         surface.addSubview(footer)
         footer.addSubview(footerRule)
         footer.addSubview(runningScroll)
         runningScroll.documentView = runningDocument
         catalogScroll.onClipChanged = { [weak self] in self?.reconcileCatalogClip() }
-        catalogScroll.onWheel = { [weak self] event in self?.recordPointer(event) }
-        runningScroll.onWheel = { [weak self] event in self?.recordPointer(event) }
+        catalogScroll.onWheel = { [weak self] event in self?.refreshHoverForWheel(event) }
+        runningScroll.onWheel = { [weak self] event in self?.refreshHoverForWheel(event) }
         runningScroll.onClipChanged = { [weak self] in self?.runningFooterClipChanged() }
         searchField.cell = AppsMenuSearchFieldCell(textCell: "")
         searchField.isEditable = true
@@ -1066,9 +1114,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
                                               width: surface.bounds.width)
         let offset: CGFloat = presentation.notice == nil ? 0 : 40
         let top = 6 + offset
-        var created = 0
-        var retired = 0
-        if searchPresentation != presentation {
+        if searchPresentation != presentation || searchLayout == nil {
             let previous = searchPresentation
             if previous?.notice != presentation.notice || previous?.status != presentation.status ||
                 previous?.width != presentation.width {
@@ -1079,46 +1125,20 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
                 ].compactMap { $0 }
             }
 
-            let matches = Dictionary(presentation.rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            for (id, row) in searchRows where matches[id] != row.app {
-                retireSearchRow(row.button)
-                searchRows[id] = nil
-                retired += 1
+            let items = presentation.rows.enumerated().map { index, app in
+                AppsAlphabeticalLayout.Item(identifier: applicationIdentifier(app, inFolder: false),
+                    frame: appRowFrame(index: index, top: top), role: .listApp(app))
             }
-            for (index, app) in presentation.rows.enumerated() {
-                let frame = appRowFrame(index: index, top: top)
-                if let existing = searchRows[app.id]?.button {
-                    if existing.frame != frame { existing.frame = frame }
-                    if previous?.width != presentation.width {
-                        for child in existing.subviews {
-                            if child is NSTextField { child.frame = appRowTitleFrame(width: frame.width) }
-                            if child is AppsMenuListIconView { child.frame.origin.x = horizontal(6) }
-                        }
-                    }
-                    continue
-                }
-                let row = makeAppRow(app, frame: frame) { [weak self] source in
-                    guard let self, self.isCurrentSearchRow(source, app: app) else { return }
-                    self.launch(app, from: source)
-                }
-                let isCurrent = { [weak self, weak row] in
-                    guard let self, let row else { return false }
-                    return self.isCurrentSearchRow(row, app: app)
-                }
-                row.contextMenu = { [weak self] in
-                    guard isCurrent() else { return nil }
-                    return self?.appMenu(for: app, isCurrent: isCurrent)
-                }
-                searchRows[app.id] = SearchRow(app: app, button: row)
-                searchDocument.addSubview(row)
-                attachHover(to: row)
-                created += 1
+            let height = presentation.status == nil ? top + CGFloat(items.count) * Self.rowPitch : 42 + offset
+            let layout = AppsAlphabeticalLayout(items: items, height: height + 12)
+            if previous?.rows != presentation.rows {
+                searchViewport.discardChangedBindings(in: layout)
             }
+            searchLayout = layout
             searchPresentation = presentation
         }
-        catalogButtons = presentation.rows.compactMap { searchRows[$0.id]?.button }
-        let height = presentation.status == nil ? top + CGFloat(presentation.rows.count) * Self.rowPitch : 42 + offset
-        setDocument(searchDocument, height: height + 12, in: catalogScroll, position: position)
+        catalogButtons.removeAll(keepingCapacity: true)
+        if let searchLayout { setDocument(searchDocument, height: searchLayout.height, in: catalogScroll, position: position) }
     }
 
     private func searchStatus(_ title: String, at y: CGFloat) -> NSView {
@@ -1129,26 +1149,67 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
         return label
     }
 
-    private func isCurrentSearchRow(_ button: AppsMenuButton, app: AppsMenuApplication) -> Bool {
-        guard acceptsMenuActions, !query.isEmpty, catalogScroll.documentView === searchDocument,
-              let row = searchRows[app.id] else { return false }
-        return row.button === button && row.app == app
+    private var activeSearchLayout: AppsAlphabeticalLayout? {
+        guard !query.isEmpty, catalogScroll.documentView === searchDocument else { return nil }
+        return searchLayout
     }
 
-    private func retireSearchRow(_ button: AppsMenuButton) {
+    private func bindSearchItem(_ item: AppsAlphabeticalLayout.Item, reusing old: AppsMenuButton?) -> AppsMenuButton {
+        guard case .listApp(let app) = item.role else { preconditionFailure("Search items must represent apps") }
+        let button = old ?? AppsMenuButton(title: app.name, buttonTransition: buttonTransition, style: .glassRow) { _ in }
         if hoveredButton === button {
             activeHoverEffect?.hide(animated: false)
             activeHoverEffect = nil
             hoveredButton = nil
         }
-        button.retireCatalogBinding()
-        button.removeFromSuperview()
+        button.bindCatalogItem(item) { [weak self] control in
+            guard let self, self.isCurrentSearchItem(item, control: control) else { return }
+            self.launch(app, from: control)
+        }
+        let revision = button.catalogBindingRevision
+        button.contextMenu = { [weak self, weak button] in
+            guard let self, let button, button.catalogBindingRevision == revision,
+                  self.isCurrentSearchItem(item, control: button) else { return nil }
+            let isCurrentBinding = self.searchViewport.retainContextMenuBinding(for: item)
+            return self.appMenu(for: app) { [weak self] in
+                guard let self, self.acceptsMenuActions, self.activeSearchLayout != nil else { return false }
+                return isCurrentBinding()
+            }
+        }
+        configureAppRow(button, for: app)
+        attachHover(to: button)
+        return button
+    }
+
+    private func isCurrentSearchItem(_ item: AppsAlphabeticalLayout.Item, control: AppsMenuButton) -> Bool {
+        acceptsMenuActions && activeSearchLayout?.item(for: item.identifier)?.role == item.role &&
+            searchViewport.button(for: item.identifier) === control && control.superview === searchDocument
+    }
+
+    private func resizeSearchRow(_ button: AppsMenuButton) {
+        for child in button.subviews {
+            if child is NSTextField { child.frame = appRowTitleFrame(width: button.frame.width) }
+            if child is AppsMenuListIconView { child.frame.origin.x = horizontal(6) }
+        }
+    }
+
+    private func searchAccessibilityChildren() -> [Any]? {
+        guard let layout = activeSearchLayout else { return nil }
+        let status: [Any] = searchStatusViews
+        return status + searchViewport.accessibilityChildren(for: layout, requiresCurrentBinding: true) { [weak self] item, action in
+            guard let self, self.acceptsMenuActions, self.folderID == nil,
+                  let current = self.activeSearchLayout?.item(for: item.identifier), current.role == item.role else { return false }
+            self.revealCatalogFrame(current.frame)
+            guard let button = self.searchViewport.button(for: item.identifier) else { return false }
+            return self.performCatalogAccessibilityAction(action, on: button)
+        }
     }
 
     private func clearSearchPresentation() {
         guard searchPresentation != nil else { return }
-        searchRows.values.forEach { retireSearchRow($0.button) }
-        searchRows.removeAll(keepingCapacity: true)
+        searchViewport.clear()
+        searchViewport.clearAccessibilityItems()
+        searchLayout = nil
         searchStatusViews.forEach { $0.removeFromSuperview() }
         searchStatusViews.removeAll()
         searchResults.removeAll()
@@ -1334,6 +1395,12 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
         guard acceptsMenuActions, folderID == nil,
               activeAlphabeticalLayout?.item(for: item.identifier)?.role.target == item.role.target,
               let frame = alphabeticalFrameInBrowsingDocument(item.identifier.rawValue) else { return false }
+        revealCatalogFrame(frame)
+        guard let button = allViewport.button(for: item.identifier) else { return false }
+        return performCatalogAccessibilityAction(action, on: button)
+    }
+
+    private func revealCatalogFrame(_ frame: CGRect) {
         let clip = catalogScroll.documentVisibleRect
         var position = clip.origin
         if frame.minY < clip.minY {
@@ -1342,7 +1409,10 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
             position.y = frame.maxY - clip.height
         }
         scroll(catalogScroll, to: position)
-        guard let button = allViewport.button(for: item.identifier) else { return false }
+    }
+
+    private func performCatalogAccessibilityAction(_ action: AppsAlphabeticalAccessibilityItem.Action,
+                                                   on button: AppsMenuButton) -> Bool {
         switch action {
         case .focus:
             return true
@@ -1921,7 +1991,7 @@ private extension AppsMenuView {
         title.frame = renameFrame
         if editing == nil { register(title, in: body, folder: true) }
         let scroll = AppsMenuScrollView(horizontal: false)
-        scroll.onWheel = { [weak self] event in self?.recordPointer(event) }
+        scroll.onWheel = { [weak self] event in self?.refreshHoverForWheel(event) }
         scroll.onClipChanged = { [weak self] in self?.refreshHover() }
         scroll.frame = CGRect(x: 0, y: 87, width: size.width, height: max(0, size.height - 96))
         body.addSubview(scroll)
@@ -2552,7 +2622,12 @@ private extension AppsMenuView {
             allViewport.apply(layout, visibleRect: allViewport.document.convert(visible, from: document),
                               bind: { bindAlphabeticalItem($0, reusing: $1) })
         } ?? []
-        for button in catalogButtons + alphabetical where button.pendingContent != nil {
+        let search = activeSearchLayout.map { layout in
+            searchViewport.apply(layout, visibleRect: visible, reuseMatchingTargets: true, resize: resizeSearchRow) {
+                bindSearchItem($0, reusing: $1)
+            }
+        } ?? []
+        for button in catalogButtons + alphabetical + search where button.pendingContent != nil {
             guard let parent = button.superview, parent === document || parent.isDescendant(of: document),
                   parent.convert(button.frame, to: document).intersects(visible) else { continue }
             button.renderPendingContent()
@@ -2570,6 +2645,14 @@ private extension AppsMenuView {
         guard acceptsMenuActions, !isHiddenOrHasHiddenAncestor,
               pointer.receive(event, in: window) else { return }
         pointerFrame = convert(bounds, to: nil)
+    }
+
+    private func refreshHoverForWheel(_ event: NSEvent) {
+        guard let window else { return }
+        let previousPoint = pointer.location(in: window)
+        let previousFrame = pointerFrame
+        recordPointer(event)
+        if previousPoint != pointer.location(in: window) || previousFrame != pointerFrame { refreshHover() }
     }
 
     internal func clearPointer() {
@@ -2747,9 +2830,10 @@ private final class AppsAlphabeticalAccessibilityItem: NSAccessibilityElement {
     }
 
     let target: AppsAlphabeticalLayout.Item.Target
-    private let perform: (Action) -> Bool
+    private let perform: (AppsAlphabeticalAccessibilityItem, Action) -> Bool
 
-    init(item: AppsAlphabeticalLayout.Item, parent: AppsAllDocument, perform: @escaping (Action) -> Bool) {
+    init(item: AppsAlphabeticalLayout.Item, parent: AppsAllDocument,
+         perform: @escaping (AppsAlphabeticalAccessibilityItem, Action) -> Bool) {
         target = item.role.target
         self.perform = perform
         super.init()
@@ -2760,15 +2844,15 @@ private final class AppsAlphabeticalAccessibilityItem: NSAccessibilityElement {
     }
 
     override func accessibilityPerformPress() -> Bool {
-        perform(.press)
+        perform(self, .press)
     }
 
     override func accessibilityPerformShowMenu() -> Bool {
-        perform(.contextMenu)
+        perform(self, .contextMenu)
     }
 
     override func setAccessibilityFocused(_ focused: Bool) {
-        if !focused || perform(.focus) { super.setAccessibilityFocused(focused) }
+        if !focused || perform(self, .focus) { super.setAccessibilityFocused(focused) }
     }
 }
 
@@ -3167,6 +3251,15 @@ private final class AppsMenuVerticalClipView: NSClipView {
 }
 
 private class AppsMenuScrollView: NSScrollView {
+    private struct Geometry: Equatable {
+        let clip: ObjectIdentifier
+        let clipBounds: CGRect
+        let document: ObjectIdentifier?
+        let documentFrame: CGRect?
+        let documentBounds: CGRect?
+    }
+
+    private var reflectedGeometry: Geometry?
     var onClipChanged: (() -> Void)?
     var onWheel: ((NSEvent) -> Void)?
 
@@ -3194,31 +3287,50 @@ private class AppsMenuScrollView: NSScrollView {
 
     override func reflectScrolledClipView(_ clip: NSClipView) {
         super.reflectScrolledClipView(clip)
-        if clip === contentView { onClipChanged?() }
+        guard clip === contentView else { return }
+        let document = documentView
+        let geometry = Geometry(clip: ObjectIdentifier(clip), clipBounds: clip.bounds,
+                                document: document.map(ObjectIdentifier.init), documentFrame: document?.frame,
+                                documentBounds: document?.bounds)
+        guard geometry != reflectedGeometry else { return }
+        reflectedGeometry = geometry
+        onClipChanged?()
     }
 }
 
 private final class AppsMenuRunningScrollView: AppsMenuScrollView {
+    private struct FadeGeometry: Equatable {
+        let bounds: CGRect
+        let clipWidth: CGFloat
+        let edgeAlpha: CGFloat
+    }
+
     private let fade = CAGradientLayer()
+    private var appliedFade: FadeGeometry?
 
     override func reflectScrolledClipView(_ clip: NSClipView) {
         super.reflectScrolledClipView(clip)
+        guard clip === contentView else { return }
         let remaining = (documentView?.bounds.width ?? 0) - clip.bounds.maxX
         guard remaining > 0.5, clip.bounds.width > 12 else {
-            clip.layer?.mask = nil
+            if clip.layer?.mask === fade { clip.layer?.mask = nil }
             return
         }
-        clip.wantsLayer = true
+        if !clip.wantsLayer { clip.wantsLayer = true }
         guard let layer = clip.layer else { return }
+        let geometry = FadeGeometry(bounds: layer.bounds, clipWidth: clip.bounds.width,
+                                    edgeAlpha: 1 - 0.8 * min(1, remaining / 12))
+        guard appliedFade != geometry || layer.mask !== fade else { return }
+        appliedFade = geometry
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        fade.frame = layer.bounds
+        fade.frame = geometry.bounds
         fade.startPoint = CGPoint(x: 0, y: 0.5)
         fade.endPoint = CGPoint(x: 1, y: 0.5)
-        fade.locations = [0, NSNumber(value: 1 - 12 / clip.bounds.width), 1]
+        fade.locations = [0, NSNumber(value: 1 - 12 / geometry.clipWidth), 1]
         fade.colors = [CGColor(gray: 0, alpha: 1), CGColor(gray: 0, alpha: 1),
-                       CGColor(gray: 0, alpha: 1 - 0.8 * min(1, remaining / 12))]
-        layer.mask = fade
+                       CGColor(gray: 0, alpha: geometry.edgeAlpha)]
+        if layer.mask !== fade { layer.mask = fade }
         CATransaction.commit()
     }
 }
