@@ -191,7 +191,6 @@ final class AppRuntime: ObservableObject {
     private(set) var pendingMinimizations: [String: PendingMinimization] = [:]
 
     private let tracker: any WindowInventoryTracking
-    private let accessibilityAccess: RuntimeAccessibilityAccess
     private let work = WindowActionQueue()
     private var actionTokens: [String: UUID] = [:]
     private var activatingTargets: [String: WindowActionIdentity] = [:]
@@ -205,7 +204,6 @@ final class AppRuntime: ObservableObject {
 
     init(
         tracker: (any WindowInventoryTracking)? = nil,
-        accessibilityAccess: RuntimeAccessibilityAccess = .shared,
         actionExecutor: any WindowActionExecuting = PlatformActionExecutor(),
         displayTableProvider: @escaping @MainActor () -> WindowDisplayAttribution.Table = {
             DisplayIdentity.attributionTable()
@@ -218,11 +216,9 @@ final class AppRuntime: ObservableObject {
         }
     ) {
         self.monotonicNow = monotonicNow
-        self.accessibilityAccess = accessibilityAccess
         self.intentPipeline = IntentPipeline(actionPlanning: LifecycleActionPlanner(isAppFrontmost: isAppFrontmost),
                                              monotonicNow: monotonicNow)
-        self.tracker = tracker ?? AppTracker(accessibilityAccess: accessibilityAccess,
-                                            displayTableProvider: displayTableProvider)
+        self.tracker = tracker ?? AppTracker(displayTableProvider: displayTableProvider)
         self.actionExecutor = actionExecutor
         self.utilityWindows = UtilityWindowRegistry(isAppFrontmost: isAppFrontmost, activateApplication: activateUtilityApplication)
         utilityWindows.changed = { [weak self] in self?.publishSnapshot() }
@@ -232,16 +228,10 @@ final class AppRuntime: ObservableObject {
         guard snapshotSubscription == nil else { return }
         work.restart()
         let generation = work.generation
-        let access = accessibilityAccess
-        let stampAXGeneration: @Sendable (DockSnapshot) -> (DockSnapshot, UInt64) = {
-            ($0, access.trustGeneration)
-        }
         snapshotSubscription = tracker.snapshots
-            .map(stampAXGeneration)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] result in
-                let (newSnapshot, axGeneration) = result
-                guard let self, self.work.isCurrent(generation), access.acceptsResult(for: axGeneration) else { return }
+            .sink { [weak self] newSnapshot in
+                guard let self, self.work.isCurrent(generation) else { return }
                 self.externalSnapshot = newSnapshot
                 self.publishSnapshot()
             }
@@ -391,9 +381,16 @@ final class AppRuntime: ObservableObject {
                 }
             } else {
                 result = await AsyncWorkScope.performBlocking(cancellation: cancellation) {
-                    let resolved = Self.resolve(request, hasFocus: capturedSnapshot.windows[intent.windowID].map {
-                        executor.hasNativeFocus($0, cancellation: cancellation)
-                    } ?? false)
+                    let focus: WindowCommandFocus
+                    if request.kind == .minimizeWindow, let record = capturedSnapshot.windows[intent.windowID] {
+                        focus = executor.hasNativeFocus(record, cancellation: cancellation)
+                    } else {
+                        focus = .unfocused
+                    }
+                    guard focus != .accessDenied else {
+                        return (request, WindowActionResult(success: false, accessDenied: true))
+                    }
+                    let resolved = Self.resolve(request, hasFocus: focus == .focused)
                     let execute = {
                         executor.executeWithFocusConfirmation(resolved, snapshot: capturedSnapshot,
                             forcedMinimizedPrior: forcedMinimizedPrior, cancellation: cancellation, onHandoffTarget: nil)
@@ -413,7 +410,7 @@ final class AppRuntime: ObservableObject {
                 self.retireAction(for: key, preservingEffects: success && !focusChanged)
                 if focusChanged {
                     self.intentPipeline.registerPending(intent: intent, request: resolved)
-                    self.tracker.refreshFrontmostWindow()
+                    if !outcome.accessDenied { self.tracker.refreshFrontmostWindow() }
                 }
                 self.intentPipeline.registerExecutionResult(intent: intent, request: resolved, success: success)
                 #if DESKMOTE_TEST

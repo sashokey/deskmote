@@ -16,7 +16,7 @@ public final class CommandShiftModule {
     private var sleeping = false
     private var sessionInactive = false
 
-    public init(hasPermission: @escaping () -> Bool) {
+    public init(hasPermission: @escaping () -> Bool = AXIsProcessTrusted) {
         monitor = KeyboardMonitor(hasPermission: hasPermission, readInput: { ShortcutRecognizer.currentInput() }) {
             let status = SystemInputSources.selectNext()
             if status != 0 {

@@ -57,7 +57,7 @@ public final class BatteryRunModule {
         activationObservation = nil
 
         if controller == nil {
-            controller = BatteryWindowController(monitor: BatteryMonitor())
+            controller = BatteryWindowController(monitor: BatteryRuntimeMonitor.production())
             controller?.window?.tabbingMode = .disallowed
         }
         guard let controller, let window = controller.window else { return }
@@ -70,7 +70,7 @@ public final class BatteryRunModule {
             window.orderFrontRegardless()
         }
         windowPresented(window)
-        controller.monitor.refresh()
+        controller.didPresent()
     }
 
 }

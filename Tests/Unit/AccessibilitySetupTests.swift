@@ -3,134 +3,6 @@ import XCTest
 
 @MainActor
 final class PermissionOnboardingTests: XCTestCase {
-    func testHeldProbeCannotReopenAfterStopAndRestart() throws {
-        let clock = WatchdogTestClock()
-        let access = RuntimeAccessibilityAccess()
-        let ready = Mutex(0)
-        let watchdog = RuntimePermissionWatchdog(
-            access: access, now: { clock.now }, schedule: clock.schedule,
-            requestQuit: { XCTFail("A retired probe cannot quit") },
-            forceExit: { XCTFail("A held passive probe cannot force exit") },
-            notifyReady: { ready.withLock { $0 += 1 } }
-        )
-        access.activateRuntime { _ in watchdog.requiredPermissionLost() }
-        let firstRun = watchdog.start()
-        let retired = try XCTUnwrap(watchdog.beginProbe(for: firstRun))
-        watchdog.stop()
-        let currentRun = watchdog.start()
-        XCTAssertNil(watchdog.beginProbe(for: currentRun))
-        clock.advance(to: 5)
-        watchdog.completeProbe(retired, verdict: true)
-        XCTAssertFalse(watchdog.isReady)
-        XCTAssertEqual(ready.withLock { $0 }, 0)
-        XCTAssertNil(watchdog.beginProbe(for: firstRun))
-        let current = try XCTUnwrap(watchdog.beginProbe(for: currentRun))
-        watchdog.completeProbe(current, verdict: true)
-        XCTAssertTrue(watchdog.isReady)
-        XCTAssertEqual(ready.withLock { $0 }, 1)
-    }
-
-    func testConfirmedLossRetainsTheThreeSecondExitFallback() throws {
-        for loss in [RuntimeAccessibilityAccess.Loss.negativeProbe, .nativeAPIDisabled] {
-            let clock = WatchdogTestClock()
-            let access = RuntimeAccessibilityAccess()
-            let quits = Mutex(0)
-            let exits = Mutex(0)
-            let watchdog = RuntimePermissionWatchdog(
-                access: access, now: { clock.now }, schedule: clock.schedule,
-                requestQuit: { quits.withLock { $0 += 1 } },
-                forceExit: { exits.withLock { $0 += 1 } }
-            )
-            access.activateRuntime { _ in watchdog.requiredPermissionLost() }
-            watchdog.start()
-            if loss == .negativeProbe {
-                watchdog.completeProbe(try XCTUnwrap(watchdog.beginProbe()), verdict: false)
-            } else {
-                XCTAssertEqual(access.call { .apiDisabled }, .apiDisabled)
-            }
-            XCTAssertFalse(access.allowsCalls)
-            XCTAssertEqual(quits.withLock { $0 }, 1)
-            watchdog.requiredPermissionLost()
-            watchdog.stop()
-            clock.advance(to: 2)
-            XCTAssertEqual(exits.withLock { $0 }, 0)
-            clock.advance(to: 3)
-            clock.advance(to: 5)
-            XCTAssertEqual(exits.withLock { $0 }, 1)
-            XCTAssertEqual(quits.withLock { $0 }, 1)
-        }
-    }
-
-    func testOrdinaryWatchdogStopDoesNotArmEmergencyExit() throws {
-        let clock = WatchdogTestClock()
-        let access = RuntimeAccessibilityAccess()
-        access.activateRuntime { _ in }
-        let exits = Mutex(0)
-        let watchdog = RuntimePermissionWatchdog(
-            access: access, now: { clock.now }, schedule: clock.schedule,
-            requestQuit: { XCTFail("Ordinary stop must not request quit") },
-            forceExit: { exits.withLock { $0 += 1 } }
-        )
-        watchdog.start()
-        let startup = try XCTUnwrap(watchdog.beginProbe())
-        watchdog.completeProbe(startup, verdict: true)
-        watchdog.stop()
-        clock.advance(to: 3)
-        XCTAssertEqual(exits.withLock { $0 }, 0)
-        XCTAssertFalse(watchdog.isReady)
-    }
-
-    func testNativeDenialBlocksLaterCallsEvenWithAStalePositiveProbe() {
-        let access = RuntimeAccessibilityAccess()
-        XCTAssertEqual(access.call { .cannotComplete }, .cannotComplete)
-        XCTAssertEqual(access.call { .success }, .success)
-        XCTAssertEqual(access.call { .apiDisabled }, .apiDisabled)
-        access.updateTrust(true)
-
-        XCTAssertEqual(access.call {
-            XCTFail("A native denial must block AX work for this runtime")
-            return .success
-        }, .apiDisabled)
-
-        access.updateTrust(false)
-        access.updateTrust(true)
-        XCTAssertEqual(access.call { .success }, .success)
-    }
-
-    func testLateNativeDenialDoesNotOverrideRestoredTrust() {
-        let access = RuntimeAccessibilityAccess()
-        XCTAssertEqual(access.call {
-            access.updateTrust(false)
-            access.updateTrust(true)
-            return .apiDisabled
-        }, .apiDisabled)
-
-        XCTAssertEqual(access.call { .success }, .success)
-    }
-
-    func testTrustRecoveryReopensCallsAfterATransientNegativeProbe() {
-        let access = RuntimeAccessibilityAccess()
-        access.updateTrust(false)
-        XCTAssertEqual(access.call {
-            XCTFail("The runtime must pause AX work after a negative probe")
-            return .success
-        }, .apiDisabled)
-
-        access.updateTrust(true)
-        XCTAssertEqual(access.call { .success }, .success)
-    }
-
-    func testNativeNegativeTrustRejectsAnOverlappingPositiveProbe() {
-        let access = RuntimeAccessibilityAccess()
-        let generation = access.trustGeneration
-        XCTAssertFalse(access.checkTrust { false })
-        XCTAssertNil(access.updateTrust(true, for: generation))
-        XCTAssertFalse(access.allowsCalls)
-
-        XCTAssertEqual(access.updateTrust(true, for: access.trustGeneration), true)
-        XCTAssertTrue(access.allowsCalls)
-    }
-
     func testClassifiesStableLocations() {
         XCTAssertEqual(location("/Applications/DeskMote.app"), .applications)
         XCTAssertEqual(location("/Applications/AppTranslocation/DeskMote.app"), .applications)
@@ -287,12 +159,12 @@ final class PermissionOnboardingTests: XCTestCase {
         XCTAssertFalse(effects.contains(.startApp))
     }
 
-    func testTrustedLaunchStartsAppAndWatchdog() {
+    func testTrustedLaunchStartsApp() {
         var machine = PermissionRecoveryMachine()
         let effects = machine.handle(.launched(location: .applications, trusted: true))
 
         XCTAssertEqual(machine.phase, .running)
-        XCTAssertEqual(effects, [.setActivationPolicy(.accessory), .startApp, .startWatchdog])
+        XCTAssertEqual(effects, [.setActivationPolicy(.accessory), .startApp])
     }
 
     func testInitialUntrustedLaunchRequestsOnlyTheSystemPrompt() {
@@ -352,7 +224,6 @@ final class PermissionOnboardingTests: XCTestCase {
         XCTAssertEqual(coordinator.phase, .running)
         XCTAssertNil(coordinator.presentation)
         XCTAssertEqual(handler.calls.filter { $0 == "startApp" }.count, 1)
-        XCTAssertEqual(handler.calls.filter { $0 == "startWatchdog" }.count, 1)
         XCTAssertFalse(handler.calls.contains("showGuide"))
         XCTAssertFalse(handler.calls.contains("launchNewInstance"))
         XCTAssertEqual(spy.promptCount, 1)
@@ -413,7 +284,6 @@ final class PermissionOnboardingTests: XCTestCase {
         XCTAssertEqual(coordinator.presentation, .moveToApplications(.appTranslocation))
         XCTAssertEqual(spy.promptCount, 0)
         XCTAssertFalse(handler.calls.contains("startApp"))
-        XCTAssertFalse(handler.calls.contains("startWatchdog"))
     }
 
     private func location(_ path: String, readOnly: Bool? = false) -> AppInstallLocation {
@@ -425,36 +295,6 @@ final class PermissionOnboardingTests: XCTestCase {
 
 }
 
-final class WatchdogTestClock: Sendable {
-    private struct State {
-        var now = DispatchTime(uptimeNanoseconds: 1)
-        var jobs: [(DispatchTime, @Sendable () -> Void)] = []
-    }
-    private let state = Mutex(State())
-
-    var now: DispatchTime { state.withLock { $0.now } }
-
-    func schedule(_ deadline: DispatchTime, _ run: @escaping @Sendable () -> Void) {
-        state.withLock { $0.jobs.append((deadline, run)) }
-    }
-
-    func advance(to seconds: Int) {
-        let limit = DispatchTime(uptimeNanoseconds: UInt64(seconds) * 1_000_000_000 + 1)
-        while let run = state.withLock({ state -> (@Sendable () -> Void)? in
-            guard let index = state.jobs.indices.min(by: {
-                state.jobs[$0].0 < state.jobs[$1].0
-            }), state.jobs[index].0 <= limit else {
-                state.now = limit
-                return nil
-            }
-            let (deadline, run) = state.jobs.remove(at: index)
-            state.now = deadline
-            return run
-        }) {
-            run()
-        }
-    }
-}
 
 @MainActor
 private final class EffectSpy: PermissionEffectHandler {
@@ -468,8 +308,6 @@ private final class EffectSpy: PermissionEffectHandler {
     func closeGuideWindow() { calls.append("closeGuide") }
     func openAccessibilitySettings() { calls.append("openSettings") }
     func openApplicationsFolder() { calls.append("openApplications") }
-    func startWatchdog() { calls.append("startWatchdog") }
-    func stopWatchdog() { calls.append("stopWatchdog") }
     func terminateSelf() { calls.append("terminateSelf") }
 }
 

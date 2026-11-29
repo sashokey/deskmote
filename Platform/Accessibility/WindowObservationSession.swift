@@ -18,20 +18,14 @@ final class AXWindowObservationSession: WindowObservationSession, @unchecked Sen
     private let observer: AXObserver
     private let application: AXUIElement
     private let callback: Callback
-    private let access = RuntimeAccessibilityAccess.shared
 
     init?(pid: pid_t, receive: @escaping @Sendable (AXElementKey, String) -> Void) {
-        guard access.checkTrust(AXIsProcessTrusted, retainStandaloneDenial: false) else {
-            return nil
-        }
         var observer: AXObserver?
-        let result = access.call {
-            AXObserverCreate(pid, { _, element, notification, refcon in
-                guard let refcon else { return }
-                let callback = Unmanaged<Callback>.fromOpaque(refcon).takeUnretainedValue()
-                callback.receive(AXElementKey(e: element), notification as String)
-            }, &observer)
-        }
+        let result = AXObserverCreate(pid, { _, element, notification, refcon in
+            guard let refcon else { return }
+            let callback = Unmanaged<Callback>.fromOpaque(refcon).takeUnretainedValue()
+            callback.receive(AXElementKey(e: element), notification as String)
+        }, &observer)
         guard result == .success, let observer else {
             return nil
         }
@@ -42,17 +36,17 @@ final class AXWindowObservationSession: WindowObservationSession, @unchecked Sen
 
     func add(_ notification: String, element: AXElementKey?) -> AXError {
         let target = element?.e ?? application
-        _ = access.call { AXUIElementSetMessagingTimeout(target, 0.05) }
-        return access.call {
-            AXObserverAddNotification(observer, target, notification as CFString,
-                                      Unmanaged.passUnretained(callback).toOpaque())
-        }
+        let timeout = AXUIElementSetMessagingTimeout(target, 0.05)
+        guard timeout != .apiDisabled else { return timeout }
+        return AXObserverAddNotification(observer, target, notification as CFString,
+                                         Unmanaged.passUnretained(callback).toOpaque())
     }
 
     @discardableResult
     func remove(_ notification: String, element: AXElementKey) -> AXError {
-        _ = access.call { AXUIElementSetMessagingTimeout(element.e, 0.05) }
-        return access.call { AXObserverRemoveNotification(observer, element.e, notification as CFString) }
+        let timeout = AXUIElementSetMessagingTimeout(element.e, 0.05)
+        guard timeout != .apiDisabled else { return timeout }
+        return AXObserverRemoveNotification(observer, element.e, notification as CFString)
     }
 
     @MainActor func attach() {

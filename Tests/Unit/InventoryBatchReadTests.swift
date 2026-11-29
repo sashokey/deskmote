@@ -474,6 +474,7 @@ final class AppTrackerPeriodicBatchTests: XCTestCase {
 
         reader.release()
         await waitUntil { !tracker.hasPendingEventReadForTesting(pid: self.pidB) }
+        await waitUntil { tracker.snapshot.windows[WindowID(rawValue: "cgw-88")]?.title == "Ready B" }
         XCTAssertEqual(tracker.snapshot.windows[WindowID(rawValue: "cgw-88")]?.title, "Ready B")
         XCTAssertEqual(tracker.snapshot.windows[WindowID(rawValue: "cgw-77")]?.title, "Follow-up A")
     }

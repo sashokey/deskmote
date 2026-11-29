@@ -11,6 +11,7 @@ final class PanelCoordinator: NSObject {
     var dockPanel: NSPanel?
     var dockContentHost: ManualPanelHost?
     var taskbarView: TaskbarView?
+    private(set) var isTaskbarTransparent = true
     var taskbarPresenter: TaskbarPresenter?
     var isSuspendedForPermissionLoss = false
     var displayTopologySubscription: AnyCancellable?
@@ -47,6 +48,12 @@ final class PanelCoordinator: NSObject {
         self.screenProvider = screenProvider
         self.mainScreenProvider = mainScreenProvider
         super.init()
+    }
+
+    func setTaskbarTransparent(_ value: Bool) {
+        guard value != isTaskbarTransparent else { return }
+        isTaskbarTransparent = value
+        taskbarView?.setTaskbarTransparent(value)
     }
 
     func start() -> Bool {

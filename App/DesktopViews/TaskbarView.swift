@@ -13,8 +13,11 @@ struct TaskbarViewActions {
 }
 
 @MainActor
-final class TaskbarView: NSGlassEffectView {
+final class TaskbarView: NSView {
     let taskbarContent: TaskbarContentView
+    private(set) var isTaskbarTransparent = true
+    private let glass = NSGlassEffectView()
+    private lazy var opaqueSurface = OpaqueTaskbarSurface(frame: bounds)
 
     override convenience init(frame: CGRect) {
         self.init(frame: frame, popup: TaskbarPopupController(), contextMenu: TaskbarNativeContextMenu())
@@ -24,12 +27,63 @@ final class TaskbarView: NSGlassEffectView {
          delay: @escaping TaskbarDelayedAction.Delay = { try? await Task.sleep(for: $0) }) {
         taskbarContent = TaskbarContentView(frame: CGRect(origin: .zero, size: frame.size), popup: popup, contextMenu: contextMenu, delay: delay)
         super.init(frame: frame)
-        style = .regular
-        cornerRadius = 0
-        tintColor = nil
-        contentView = taskbarContent
+        wantsLayer = true
+        glass.style = .regular
+        glass.cornerRadius = 0
+        glass.tintColor = nil
+        glass.autoresizingMask = [.width, .height]
         taskbarContent.autoresizingMask = [.width, .height]
+        mountGlass()
         setAccessibilityElement(false)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func setTaskbarTransparent(_ value: Bool) {
+        guard value != isTaskbarTransparent else { return }
+        isTaskbarTransparent = value
+        taskbarContent.replaceBackgroundSurface {
+            if value {
+                opaqueSurface.removeFromSuperview()
+                mountGlass()
+            } else {
+                glass.contentView = nil
+                glass.removeFromSuperview()
+                opaqueSurface.frame = bounds
+                addSubview(opaqueSurface)
+                taskbarContent.frame = opaqueSurface.bounds
+                opaqueSurface.addSubview(taskbarContent)
+            }
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        let surface: NSView = isTaskbarTransparent ? glass : opaqueSurface
+        if surface.frame != bounds { surface.frame = bounds }
+        if taskbarContent.frame != surface.bounds {
+            taskbarContent.frame = surface.bounds
+            taskbarContent.needsLayout = true
+        }
+    }
+
+    private func mountGlass() {
+        glass.frame = bounds
+        addSubview(glass)
+        taskbarContent.frame = glass.bounds
+        glass.contentView = taskbarContent
+    }
+}
+
+private final class OpaqueTaskbarSurface: NSView {
+    override var isOpaque: Bool { true }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        autoresizingMask = [.width, .height]
+        appearance = NSAppearance(named: .darkAqua)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1).cgColor
     }
 
     required init?(coder: NSCoder) { nil }
@@ -69,6 +123,7 @@ final class TaskbarContentView: NSView {
     private var pointerAnchor: PointerAnchor?
     private var latestPointerEntry: TimeInterval = -.infinity
     private var pointerGeometryObservers: [NSObjectProtocol] = []
+    private var replacingBackgroundSurface = false
     private var hoverTask: Task<Void, Never>?
     private var dismissTask: Task<Void, Never>?
     private let delay: TaskbarDelayedAction.Delay
@@ -124,6 +179,23 @@ final class TaskbarContentView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        guard !replacingBackgroundSurface else { return }
+        updateWindowContext()
+    }
+
+    fileprivate func replaceBackgroundSurface(_ replace: () -> Void) {
+        let originalWindow = window
+        replacingBackgroundSurface = true
+        replace()
+        replacingBackgroundSurface = false
+        if window === originalWindow {
+            leadingSlot?.update(bounds, window)
+        } else {
+            updateWindowContext()
+        }
+    }
+
+    private func updateWindowContext() {
         let center = NotificationCenter.default
         pointerGeometryObservers.forEach(center.removeObserver)
         pointerGeometryObservers.removeAll()
@@ -201,7 +273,7 @@ final class TaskbarContentView: NSView {
     override func layout() {
         super.layout()
         lastLayoutBounds = bounds
-        leadingSlot?.update(bounds, window)
+        if !replacingBackgroundSurface { leadingSlot?.update(bounds, window) }
         let groupLookup = Dictionary(groups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         if measuredLayoutGroups == nil {
             let font = NSFont.systemFont(ofSize: TaskbarMetrics.fontSize)

@@ -4,7 +4,7 @@ typealias AppsMouseDownSource = @MainActor (
     NSEvent.EventTypeMask, @escaping @MainActor (NSEvent) -> NSEvent?, @escaping @MainActor (NSEvent) -> Void
 ) -> @MainActor () -> Void
 
-typealias AppsPopupFrameSource = @MainActor (NSView, @escaping @MainActor (TimeInterval) -> Void) -> @MainActor () -> Void
+typealias AppsFrameSource = @MainActor (NSView, @escaping @MainActor (TimeInterval) -> Void) -> @MainActor () -> Void
 
 @MainActor
 private final class AppsPopupDisplayLink: NSObject {
@@ -28,6 +28,12 @@ private final class AppsPopupDisplayLink: NSObject {
         link?.invalidate()
         link = nil
     }
+}
+
+@MainActor
+func startAppsFrames(_ view: NSView, _ tick: @escaping @MainActor (TimeInterval) -> Void) -> @MainActor () -> Void {
+    let clock = AppsPopupDisplayLink(view: view, tick: tick)
+    return { clock.invalidate() }
 }
 
 @MainActor
@@ -87,7 +93,7 @@ private final class AppsPopupViewport: NSView {
         applyFrame()
     }
 
-    func startFrameUpdates(_ source: AppsPopupFrameSource) {
+    func startFrameUpdates(_ source: AppsFrameSource) {
         if phase == .resting { appsView.presentedOpeningFinished() }
         guard phase == .opening || appsView.catalogDeferredUntilFrame else { return }
         stopFrames = source(self) { [weak self] elapsed in self?.advance(elapsed: elapsed) }
@@ -181,16 +187,14 @@ final class AppsPopupController {
     private var stopMouseDown: (@MainActor () -> Void)?
     private let makePanel: (CGRect) -> NSPanel
     private let reduceMotion: () -> Bool
-    private let appsFrameSource: AppsPopupFrameSource
+    private let appsFrameSource: AppsFrameSource
     private var closingPanel: NSPanel?
     var onDismiss: (() -> Void)?
 
     init(makePanel: ((CGRect) -> NSPanel)? = nil,
          reduceMotion: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion },
-         appsFrameSource: @escaping AppsPopupFrameSource = { view, tick in
-             let clock = AppsPopupDisplayLink(view: view, tick: tick)
-             return { clock.invalidate() }
-         }, mouseDownSource: @escaping AppsMouseDownSource = { _, _, _ in {} }) {
+         appsFrameSource: @escaping AppsFrameSource = startAppsFrames,
+         mouseDownSource: @escaping AppsMouseDownSource = { _, _, _ in {} }) {
         self.reduceMotion = reduceMotion
         self.mouseDownSource = mouseDownSource
         self.appsFrameSource = appsFrameSource

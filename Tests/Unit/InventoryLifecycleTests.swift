@@ -1228,7 +1228,7 @@ final class InventoryLifecycleTests: XCTestCase {
             windowIDsByPID: windowsByPID, alphaByWindowID: [:])
         let tracker = AppTracker(reader: reader ?? AXWindowReader(accessibility: desktop), processProvider: process,
             cgSnapshotProvider: { cg }, onScreenWindowIDsProvider: { windowIDs },
-            frontmostPIDProvider: frontmostPIDProvider, isAccessibilityTrusted: { true },
+            frontmostPIDProvider: frontmostPIDProvider,
             makeWindowObserver: { pid in AppWindowObserver(pid: pid, makeSession: { _, _ in nil }) })
         tracker.setFrontmostPIDForTesting(-41000)
         for app in FamilyRunningApplication.family {
@@ -1832,7 +1832,7 @@ final class InventoryLifecycleTests: XCTestCase {
         let tracker = AppTracker(reader: reader, processProvider: LifecycleProcess(),
             cgSnapshotProvider: { capture.withLock { $0 } }, onScreenWindowIDsProvider: { [windowID] },
             scanGateEnabled: true, uptimeProvider: { 1000 }, frontmostPIDProvider: { nil },
-            isAccessibilityTrusted: { false })
+            makeWindowObserver: { AppWindowObserver(pid: $0, makeSession: { _, _ in nil }) })
         defer { tracker.stop() }
         tracker.runAdmissionForTesting(source: "scan", app: app)
         for task in tracker.pendingInventoryWorkForTesting { await task.value }
@@ -1857,7 +1857,7 @@ final class InventoryLifecycleTests: XCTestCase {
         let tracker = AppTracker(reader: reader, processProvider: LifecycleProcess(),
             cgSnapshotProvider: { capture }, onScreenWindowIDsProvider: { [77] },
             scanGateEnabled: true, uptimeProvider: { 1000 }, frontmostPIDProvider: { nil },
-            isAccessibilityTrusted: { false })
+            makeWindowObserver: { AppWindowObserver(pid: $0, makeSession: { _, _ in nil }) })
         defer { tracker.stop() }
         tracker.runAdmissionForTesting(source: "scan", app: app)
         for task in tracker.pendingInventoryWorkForTesting { await task.value }
@@ -1883,7 +1883,7 @@ final class InventoryLifecycleTests: XCTestCase {
         let tracker = AppTracker(reader: reader, processProvider: LifecycleProcess(),
             cgSnapshotProvider: { capture.withLock { $0 } }, onScreenWindowIDsProvider: { [windowID] },
             scanGateEnabled: true, uptimeProvider: { 1000 }, frontmostPIDProvider: { nil },
-            isAccessibilityTrusted: { false })
+            makeWindowObserver: { AppWindowObserver(pid: $0, makeSession: { _, _ in nil }) })
         let gate = LaunchInventoryReadGate()
         defer { gate.open(); tracker.stop() }
         tracker.runAdmissionForTesting(source: "scan", app: app)
@@ -2245,7 +2245,7 @@ final class InventoryLifecycleTests: XCTestCase {
                 reader.state.withLock { $0.readError = readError }
                 let tracker = AppTracker(reader: reader, processProvider: LifecycleProcess(),
                     cgSnapshotProvider: { cg }, onScreenWindowIDsProvider: { ids }, frontmostPIDProvider: { nil },
-                    workspaceNotifications: NotificationCenter(), isAccessibilityTrusted: { false })
+                    workspaceNotifications: NotificationCenter(), makeWindowObserver: { AppWindowObserver(pid: $0, makeSession: { _, _ in nil }) })
                 defer { tracker.stop() }
 
                 tracker.runAdmissionForTesting(source: source, app: app, application: app.eligibility)
@@ -2947,7 +2947,7 @@ private final class LaunchInventoryFixture {
             }, onScreenWindowIDsProvider: { cgSamples.last ?? [] }, cgSnapshotReuseEnabled: false,
             uptimeProvider: { signals.uptime.withLock { $0 } },
             frontmostPIDProvider: { frontmost ? pid : nil },
-            displayTableProvider: { table }, workspaceNotifications: notifications, isAccessibilityTrusted: { true },
+            displayTableProvider: { table }, workspaceNotifications: notifications,
             makeWindowObserver: { pid in
                 let observer = AppWindowObserver(pid: pid, clock: { signals.uptime.withLock { $0 } }, makeSession: { _, receive in
                     signals.callback.withLock { $0 = receive }
@@ -3316,7 +3316,6 @@ private final class FamilyFocusAccessibility: AccessibilityOperations, @unchecke
     }
 
     func systemWide() -> AXUIElement? { system }
-    func isTrusted() -> Bool { true }
     func application(_ pid: pid_t) -> AXUIElement { applications[pid] ?? desktop.application(pid) }
     func pid(_ element: AXUIElement) -> pid_t? {
         if CFEqual(element, replacement) { return -44000 }

@@ -3,6 +3,7 @@ import ApplicationServices
 import CoreGraphics
 import Darwin
 import Foundation
+import Synchronization
 
 struct AXElementKey: Hashable, @unchecked Sendable {
     let e: AXUIElement
@@ -179,7 +180,6 @@ extension AppTrackerWindowReading {
 }
 
 protocol AccessibilityOperations: Sendable {
-    func isTrusted() -> Bool
     func application(_ pid: pid_t) -> AXUIElement
     func systemWide() -> AXUIElement?
     func copy(_ element: AXUIElement, _ attribute: CFString) -> (AXError, CFTypeRef?)
@@ -187,12 +187,24 @@ protocol AccessibilityOperations: Sendable {
     func set(_ element: AXUIElement, _ attribute: CFString, _ value: CFTypeRef) -> AXError
     func perform(_ element: AXUIElement, _ action: CFString) -> AXError
     func pid(_ element: AXUIElement) -> pid_t?
+    func pidResult(_ element: AXUIElement) -> (AXError, pid_t?)
     func windowID(_ element: AXUIElement) -> CGWindowID?
+    func windowIDResult(_ element: AXUIElement) -> (AXError, CGWindowID?)
     func setTimeout(_ element: AXUIElement, _ timeout: Float) -> AXError
     func isSettable(_ element: AXUIElement, _ attribute: CFString) -> (AXError, Bool)
 }
 
 extension AccessibilityOperations {
+    func pidResult(_ element: AXUIElement) -> (AXError, pid_t?) {
+        guard let id = pid(element) else { return (.noValue, nil) }
+        return (.success, id)
+    }
+
+    func windowIDResult(_ element: AXUIElement) -> (AXError, CGWindowID?) {
+        guard let id = windowID(element) else { return (.noValue, nil) }
+        return (.success, id)
+    }
+
     func systemWide() -> AXUIElement? { nil }
     func copyAttributes(_ element: AXUIElement, _ attributes: [String]) -> (AXError, [CFTypeRef]?) {
         (.notImplemented, nil)
@@ -200,30 +212,19 @@ extension AccessibilityOperations {
 }
 
 struct NativeAccessibilityOperations: AccessibilityOperations {
-    private let access: RuntimeAccessibilityAccess
-    private let trustProbe: @Sendable () -> Bool
-
-    init(access: RuntimeAccessibilityAccess = .shared, trustProbe: @escaping @Sendable () -> Bool = AXIsProcessTrusted) {
-        self.access = access
-        self.trustProbe = trustProbe
-    }
-
-    func isTrusted() -> Bool { access.checkTrust(trustProbe) }
     func application(_ pid: pid_t) -> AXUIElement { AXUIElementCreateApplication(pid) }
-    func systemWide() -> AXUIElement? { access.allowsCalls ? AXUIElementCreateSystemWide() : nil }
+    func systemWide() -> AXUIElement? { AXUIElementCreateSystemWide() }
+
     func copy(_ element: AXUIElement, _ attribute: CFString) -> (AXError, CFTypeRef?) {
-        access.call(denied: (.apiDisabled, nil), status: { $0.0 }) {
-            var value: CFTypeRef?
-            let error = AXUIElementCopyAttributeValue(element, attribute, &value)
-            return (error, value)
-        }
+        var value: CFTypeRef?
+        let error = AXUIElementCopyAttributeValue(element, attribute, &value)
+        return (error, value)
     }
+
     func copyAttributes(_ element: AXUIElement, _ attributes: [String]) -> (AXError, [CFTypeRef]?) {
-        access.call(denied: (.apiDisabled, nil), status: Self.batchStatus) {
-            var values: CFArray?
-            let error = AXUIElementCopyMultipleAttributeValues(element, attributes as CFArray, [], &values)
-            return (error, values as? [CFTypeRef])
-        }
+        var values: CFArray?
+        let error = AXUIElementCopyMultipleAttributeValues(element, attributes as CFArray, [], &values)
+        return (error, values as? [CFTypeRef])
     }
 
     static func batchStatus(_ batch: (AXError, [CFTypeRef]?)) -> AXError {
@@ -237,25 +238,88 @@ struct NativeAccessibilityOperations: AccessibilityOperations {
         return .success
     }
     func set(_ element: AXUIElement, _ attribute: CFString, _ value: CFTypeRef) -> AXError {
-        access.call { AXUIElementSetAttributeValue(element, attribute, value) }
+        AXUIElementSetAttributeValue(element, attribute, value)
     }
     func perform(_ element: AXUIElement, _ action: CFString) -> AXError {
-        access.call { AXUIElementPerformAction(element, action) }
+        AXUIElementPerformAction(element, action)
     }
-    func pid(_ element: AXUIElement) -> pid_t? {
+    func pid(_ element: AXUIElement) -> pid_t? { pidResult(element).1 }
+
+    func pidResult(_ element: AXUIElement) -> (AXError, pid_t?) {
         var value: pid_t = 0
-        return access.call { AXUIElementGetPid(element, &value) } == .success ? value : nil
+        let status = AXUIElementGetPid(element, &value)
+        return (status, status == .success ? value : nil)
     }
-    func windowID(_ element: AXUIElement) -> CGWindowID? { AXWindowIDBridge.cgWindowID(for: element, access: access) }
+
+    func windowID(_ element: AXUIElement) -> CGWindowID? { windowIDResult(element).1 }
+
+    func windowIDResult(_ element: AXUIElement) -> (AXError, CGWindowID?) {
+        AXWindowIDBridge.cgWindowIDResult(for: element)
+    }
     func setTimeout(_ element: AXUIElement, _ timeout: Float) -> AXError {
-        access.call { AXUIElementSetMessagingTimeout(element, timeout) }
+        AXUIElementSetMessagingTimeout(element, timeout)
     }
     func isSettable(_ element: AXUIElement, _ attribute: CFString) -> (AXError, Bool) {
-        access.call(denied: (.apiDisabled, false), status: { $0.0 }) {
-            var value = DarwinBoolean(false)
-            let error = AXUIElementIsAttributeSettable(element, attribute, &value)
-            return (error, value.boolValue)
+        var value = DarwinBoolean(false)
+        let error = AXUIElementIsAttributeSettable(element, attribute, &value)
+        return (error, value.boolValue)
+    }
+}
+
+final class OperationAccessibility: AccessibilityOperations {
+    private let base: any AccessibilityOperations
+    private let denied = Mutex(false)
+
+    init(_ base: any AccessibilityOperations) { self.base = base }
+
+    var wasDenied: Bool { denied.withLock { $0 } }
+
+    private func call<Value>(whenDenied: Value, status: (Value) -> AXError, _ operation: () -> Value) -> Value {
+        guard !wasDenied else { return whenDenied }
+        let value = operation()
+        if status(value) == .apiDisabled { denied.withLock { $0 = true } }
+        return value
+    }
+
+    func application(_ pid: pid_t) -> AXUIElement { base.application(pid) }
+    func systemWide() -> AXUIElement? { wasDenied ? nil : base.systemWide() }
+
+    func copy(_ element: AXUIElement, _ attribute: CFString) -> (AXError, CFTypeRef?) {
+        call(whenDenied: (.apiDisabled, nil), status: { $0.0 }) { base.copy(element, attribute) }
+    }
+
+    func copyAttributes(_ element: AXUIElement, _ attributes: [String]) -> (AXError, [CFTypeRef]?) {
+        call(whenDenied: (.apiDisabled, nil), status: NativeAccessibilityOperations.batchStatus) {
+            base.copyAttributes(element, attributes)
         }
+    }
+
+    func set(_ element: AXUIElement, _ attribute: CFString, _ value: CFTypeRef) -> AXError {
+        call(whenDenied: .apiDisabled, status: { $0 }) { base.set(element, attribute, value) }
+    }
+
+    func perform(_ element: AXUIElement, _ action: CFString) -> AXError {
+        call(whenDenied: .apiDisabled, status: { $0 }) { base.perform(element, action) }
+    }
+
+    func pid(_ element: AXUIElement) -> pid_t? { pidResult(element).1 }
+
+    func pidResult(_ element: AXUIElement) -> (AXError, pid_t?) {
+        call(whenDenied: (.apiDisabled, nil), status: { $0.0 }) { base.pidResult(element) }
+    }
+
+    func windowID(_ element: AXUIElement) -> CGWindowID? { windowIDResult(element).1 }
+
+    func windowIDResult(_ element: AXUIElement) -> (AXError, CGWindowID?) {
+        call(whenDenied: (.apiDisabled, nil), status: { $0.0 }) { base.windowIDResult(element) }
+    }
+
+    func setTimeout(_ element: AXUIElement, _ timeout: Float) -> AXError {
+        call(whenDenied: .apiDisabled, status: { $0 }) { base.setTimeout(element, timeout) }
+    }
+
+    func isSettable(_ element: AXUIElement, _ attribute: CFString) -> (AXError, Bool) {
+        call(whenDenied: (.apiDisabled, false), status: { $0.0 }) { base.isSettable(element, attribute) }
     }
 }
 
@@ -271,11 +335,21 @@ struct AXWindowReader: AppTrackerWindowReading, Sendable {
     private static let inventoryWindowAttributes = inventoryGeometryAttributes + [kAXRoleAttribute, kAXSubroleAttribute].map { $0 as String }
     private static let inventoryAttributes = [kAXMinimizedAttribute, kAXTitleAttribute].map { $0 as String } + inventoryWindowAttributes
 
-    let accessibility: any AccessibilityOperations
+    private(set) var accessibility: any AccessibilityOperations
     private var budget: OperationReadBudget?
     private var readMessagingTimeout: TimeInterval = 0.1
 
     init(accessibility: any AccessibilityOperations = NativeAccessibilityOperations()) { self.accessibility = accessibility }
+
+    func trackingDenial() -> (Self, OperationAccessibility) {
+        if let tracking = accessibility as? OperationAccessibility { return (self, tracking) }
+        var reader = self
+        let tracking = OperationAccessibility(accessibility)
+        reader.accessibility = tracking
+        return (reader, tracking)
+    }
+
+    var wasDenied: Bool { (accessibility as? OperationAccessibility)?.wasDenied == true }
 
     func withOperationBudget(_ budget: OperationReadBudget) -> Self {
         var reader = self
@@ -290,7 +364,7 @@ struct AXWindowReader: AppTrackerWindowReading, Sendable {
     func createdWindows(forPID pid: pid_t, elements: [AXElementKey], messagingTimeout: TimeInterval,
                         cancellation: OperationCancellation) -> [AXWindowSnapshot] {
         guard messagingTimeout.isFinite, messagingTimeout > 0, !cancellation.isCancelled,
-              accessibility.isTrusted(), !elements.isEmpty else { return [] }
+              !elements.isEmpty else { return [] }
         let application = accessibility.application(pid)
         var reader = self
         reader.readMessagingTimeout = messagingTimeout
@@ -300,8 +374,10 @@ struct AXWindowReader: AppTrackerWindowReading, Sendable {
         for element in elements {
             guard !cancellation.isCancelled, reader.budget?.canContinue == true else { break }
             guard !CFEqual(application, element.e) else { continue }
-            let result = reader.readInventorySnapshots(elements: [element.e], pid: pid, maxAttempts: 1,
+            let (scoped, tracking) = reader.trackingDenial()
+            let result = scoped.readInventorySnapshots(elements: [element.e], pid: pid, maxAttempts: 1,
                                                        focusedElement: nil, focusReadUptime: nil)
+            if tracking.wasDenied { break }
             guard let window = result.windowsOrEmpty.first, window.role == kAXWindowRole,
                   let id = window.cgWindowID, id != 0 else { continue }
             windows.append(window)
@@ -310,8 +386,13 @@ struct AXWindowReader: AppTrackerWindowReading, Sendable {
     }
 
     func focusedWindowRead(forPID pid: pid_t, messagingTimeout: TimeInterval, cancellation: OperationCancellation) -> AXFocusedWindowObservation {
+        let (scoped, tracking) = trackingDenial()
+        let result = scoped.readLocalFocus(forPID: pid, messagingTimeout: messagingTimeout, cancellation: cancellation)
+        return tracking.wasDenied ? .init(result: .unread(.apiDisabled)) : result
+    }
+
+    private func readLocalFocus(forPID pid: pid_t, messagingTimeout: TimeInterval, cancellation: OperationCancellation) -> AXFocusedWindowObservation {
         guard messagingTimeout.isFinite, messagingTimeout > 0 else { return .init(result: .unread(.illegalArgument)) }
-        guard accessibility.isTrusted() else { return .init(result: .unread(.apiDisabled)) }
         var reader = self
         reader.readMessagingTimeout = messagingTimeout
         reader.budget = OperationReadBudget(maximumDuration: messagingTimeout * 2, cancellation: cancellation)
@@ -334,8 +415,13 @@ struct AXWindowReader: AppTrackerWindowReading, Sendable {
     }
 
     func systemFocusedWindowRead(messagingTimeout: TimeInterval, cancellation: OperationCancellation) -> AXSystemFocusedWindowObservation {
+        let (scoped, tracking) = trackingDenial()
+        let result = scoped.readSystemFocus(messagingTimeout: messagingTimeout, cancellation: cancellation)
+        return tracking.wasDenied ? .init(result: .unread(.apiDisabled)) : result
+    }
+
+    private func readSystemFocus(messagingTimeout: TimeInterval, cancellation: OperationCancellation) -> AXSystemFocusedWindowObservation {
         guard messagingTimeout.isFinite, messagingTimeout > 0 else { return .init(result: .unread(.illegalArgument)) }
-        guard accessibility.isTrusted() else { return .init(result: .unread(.apiDisabled)) }
         var reader = self
         reader.readMessagingTimeout = messagingTimeout
         reader.budget = OperationReadBudget(maximumDuration: messagingTimeout * 2, cancellation: cancellation)
@@ -419,15 +505,17 @@ struct AXWindowReader: AppTrackerWindowReading, Sendable {
     private func readWindows(forPID pid: pid_t, messagingTimeout: TimeInterval?,
                              cancellation: OperationCancellation = OperationCancellation(),
                              expectedElement: AXElementKey? = nil) -> AXWindowReadResult {
-        var reader = self
+        let (scopedReader, tracking) = trackingDenial()
+        var reader = scopedReader
         if let messagingTimeout {
             guard messagingTimeout.isFinite, messagingTimeout > 0 else { return .unread(.illegalArgument) }
             reader.readMessagingTimeout = messagingTimeout
         }
         reader.budget = budget?.limited(to: 2)
             ?? OperationReadBudget(maximumDuration: 2, cancellation: cancellation)
-        return reader.readWindowsWithinBudget(forPID: pid, messagingTimeout: messagingTimeout,
-                                              expectedElement: expectedElement)
+        let result = reader.readWindowsWithinBudget(forPID: pid, messagingTimeout: messagingTimeout,
+                                                    expectedElement: expectedElement)
+        return tracking.wasDenied ? .unread(.apiDisabled) : result
     }
 
     private func readWindowsWithinBudget(forPID pid: pid_t, messagingTimeout: TimeInterval?,
@@ -604,7 +692,7 @@ struct AXWindowReader: AppTrackerWindowReading, Sendable {
         messagingTimeout: TimeInterval? = nil,
         cancellation: OperationCancellation = OperationCancellation()
     ) -> AXWindowHandle? {
-        guard !cancellation.isCancelled, accessibility.isTrusted(), budget?.canContinue != false else { return nil }
+        guard !cancellation.isCancelled, !wasDenied, budget?.canContinue != false else { return nil }
         let boundedAttempts = max(1, attempts)
 
         for attempt in 0..<boundedAttempts {
@@ -613,6 +701,7 @@ struct AXWindowReader: AppTrackerWindowReading, Sendable {
             switch readWindows(forPID: target.pid, messagingTimeout: messagingTimeout,
                                cancellation: cancellation, expectedElement: target.expectedElement) {
             case .success(let snapshots): candidates = snapshots
+            case .unread(.apiDisabled): return nil
             case .unread: candidates = []
             }
             guard !cancellation.isCancelled, budget?.canContinue != false else { return nil }
@@ -641,7 +730,7 @@ struct AXWindowReader: AppTrackerWindowReading, Sendable {
         messagingTimeout: TimeInterval = 0.1,
         expectedElement: AXElementKey? = nil
     ) -> AXWindowHandle? {
-        guard budget?.canContinue != false, accessibility.isTrusted(),
+        guard budget?.canContinue != false, !wasDenied,
               cgWindowID != 0,
               messagingTimeout.isFinite,
               messagingTimeout > 0 else {
@@ -652,7 +741,7 @@ struct AXWindowReader: AppTrackerWindowReading, Sendable {
         let appElement = accessibility.application(pid)
 
         func remainingTimeout() -> TimeInterval? {
-            guard budget?.canContinue != false else { return nil }
+            guard budget?.canContinue != false, !wasDenied else { return nil }
             let remaining = deadline - ProcessInfo.processInfo.systemUptime
             return remaining > 0 ? remaining : nil
         }
@@ -829,10 +918,7 @@ struct AXWindowReader: AppTrackerWindowReading, Sendable {
     }
 
     func heightAdjustmentFrame(of element: AXUIElement) -> CGRect? {
-        guard accessibility.isTrusted() else {
-            return nil
-        }
-        applyMessagingTimeout(0.1, to: element)
+        guard applyMessagingTimeout(0.1, to: element) != .apiDisabled else { return nil }
         let (error, values) = accessibility.copyAttributes(element, Self.inventoryGeometryAttributes + [
             kAXMinimizedAttribute as String, "AXFullScreen",
         ])
@@ -933,11 +1019,12 @@ struct AXWindowReader: AppTrackerWindowReading, Sendable {
         return unsafeDowncast(value, to: AXValue.self)
     }
 
-    private func applyMessagingTimeout(_ timeout: TimeInterval?, to element: AXUIElement) {
-        guard let timeout else { return }
+    @discardableResult
+    private func applyMessagingTimeout(_ timeout: TimeInterval?, to element: AXUIElement) -> AXError? {
+        guard let timeout else { return nil }
         let boundedTimeout = min(timeout, budget?.remaining ?? timeout)
-        guard boundedTimeout > 0 else { return }
-        _ = accessibility.setTimeout(element, Float(boundedTimeout))
+        guard boundedTimeout > 0 else { return nil }
+        return accessibility.setTimeout(element, Float(boundedTimeout))
     }
 
     private func bestMatch(
@@ -995,14 +1082,12 @@ enum AXWindowIDBridge {
         return nil
     }()
 
-    static func cgWindowID(for element: AXUIElement, access: RuntimeAccessibilityAccess) -> UInt32? {
-        guard let getWindowFunction else { return nil }
+    static func cgWindowIDResult(for element: AXUIElement) -> (AXError, UInt32?) {
+        guard let getWindowFunction else { return (.notImplemented, nil) }
 
         var windowID = CGWindowID(0)
-        guard access.call({ getWindowFunction(element, &windowID) }) == .success else {
-            return nil
-        }
-        return windowID == 0 ? nil : UInt32(windowID)
+        let status = getWindowFunction(element, &windowID)
+        return (status, status == .success && windowID != 0 ? windowID : nil)
     }
 
     static func cgWindowID(from value: CFTypeRef) -> UInt32? {

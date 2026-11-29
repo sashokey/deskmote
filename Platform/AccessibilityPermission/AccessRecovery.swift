@@ -1,114 +1,5 @@
 import Combine
 import Foundation
-import Synchronization
-
-
-final class RuntimePermissionWatchdog: Sendable {
-    typealias Schedule = @Sendable (DispatchTime, @escaping @Sendable () -> Void) -> Void
-
-    struct ProbeTicket: Equatable, Sendable {
-        fileprivate let id: UInt64
-        fileprivate let run: UInt64
-        fileprivate let axGeneration: UInt64
-    }
-
-    private struct State {
-        var sequence: UInt64 = 0
-        var run: UInt64 = 0
-        var running = false
-        var ready = false
-        var terminal = false
-        var forcedExit = false
-        var probe: ProbeTicket?
-    }
-
-    private let state = Mutex(State())
-    private let access: RuntimeAccessibilityAccess
-    private let now: @Sendable () -> DispatchTime
-    private let schedule: Schedule
-    private let requestQuit: @Sendable () -> Void
-    private let forceExit: @Sendable () -> Void
-    private let notifyReady: @Sendable () -> Void
-
-    init(access: RuntimeAccessibilityAccess, now: @escaping @Sendable () -> DispatchTime = DispatchTime.now,
-         schedule: @escaping Schedule, requestQuit: @escaping @Sendable () -> Void,
-         forceExit: @escaping @Sendable () -> Void, notifyReady: @escaping @Sendable () -> Void = {}) {
-        self.access = access
-        self.now = now
-        self.schedule = schedule
-        self.requestQuit = requestQuit
-        self.forceExit = forceExit
-        self.notifyReady = notifyReady
-    }
-
-    @discardableResult
-    func start() -> UInt64 {
-        state.withLock {
-            $0.run &+= 1
-            $0.running = !$0.terminal
-            $0.ready = false
-            return $0.run
-        }
-    }
-
-    func stop() {
-        state.withLock {
-            $0.run &+= 1
-            $0.running = false
-            $0.ready = false
-        }
-    }
-
-    var isReady: Bool { state.withLock { $0.running && $0.ready && !$0.terminal && access.allowsCalls } }
-    var canRequestStartupPrompt: Bool { state.withLock { !$0.terminal } }
-
-    func beginProbe(for expectedRun: UInt64? = nil) -> ProbeTicket? {
-        state.withLock {
-            guard $0.running, !$0.terminal, $0.probe == nil,
-                  expectedRun == nil || $0.run == expectedRun else { return nil }
-            let generation = access.trustGeneration
-            guard access.acceptsResult(for: generation) else { return nil }
-            $0.sequence &+= 1
-            let ticket = ProbeTicket(id: $0.sequence, run: $0.run, axGeneration: generation)
-            $0.probe = ticket
-            return ticket
-        }
-    }
-
-    func completeProbe(_ ticket: ProbeTicket, verdict: Bool) {
-        let deliver = state.withLock { state -> (@Sendable () -> Void)? in
-            guard state.probe == ticket else { return nil }
-            state.probe = nil
-            guard state.running, state.run == ticket.run, !state.terminal else { return nil }
-            guard verdict else { return access.commitLoss(.negativeProbe, for: ticket.axGeneration) }
-            guard !state.ready, access.acceptsResult(for: ticket.axGeneration) else { return nil }
-            state.ready = true
-            return notifyReady
-        }
-        deliver?()
-    }
-
-    func requiredPermissionLost() {
-        let shouldQuit = state.withLock {
-            guard !$0.terminal else { return false }
-            $0.terminal = true
-            $0.ready = false
-            return true
-        }
-        guard shouldQuit else { return }
-        schedule(now() + .seconds(3)) { [weak self] in self?.exitIfRequired() }
-        requestQuit()
-    }
-
-    private func exitIfRequired() {
-        let shouldExit = state.withLock {
-            guard $0.terminal, !$0.forcedExit else { return false }
-            $0.forcedExit = true
-            return true
-        }
-        if shouldExit { forceExit() }
-    }
-}
 
 @MainActor
 protocol PermissionEffectHandler: AnyObject {
@@ -119,8 +10,6 @@ protocol PermissionEffectHandler: AnyObject {
     func closeGuideWindow()
     func openAccessibilitySettings()
     func openApplicationsFolder()
-    func startWatchdog()
-    func stopWatchdog()
     func terminateSelf()
 }
 
@@ -206,10 +95,6 @@ final class PermissionRecoveryCoordinator: ObservableObject {
                 model?.requestSystemPromptIfNeeded()
             case .recheckNow:
                 model?.checkNow()
-            case .startWatchdog:
-                handler?.startWatchdog()
-            case .stopWatchdog:
-                handler?.stopWatchdog()
             case .terminateSelf:
                 handler?.terminateSelf()
             }

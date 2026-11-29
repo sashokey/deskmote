@@ -6,7 +6,21 @@ import Synchronization
 import XCTest
 
 final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, WindowFocusRequesting, @unchecked Sendable {
+    enum NativeCall: Equatable, Sendable {
+        case read(Int32, String)
+        case write(CGWindowID, String)
+        case action(CGWindowID, String)
+        case pid(CGWindowID)
+        case windowID(CGWindowID)
+        case activate(pid_t)
+        case unhide(pid_t)
+        case focus(CGWindowID)
+    }
+
     struct State: Sendable {
+        var commandDenial: (@Sendable (NativeCall, [NativeCall]) -> Bool)?
+        var commandCalls: [NativeCall] = []
+        var firstDenial: Int?
         var windows: [CGWindowID: WindowRecord]
         var focused: CGWindowID? = 1001
         var omittedCG = Set<CGWindowID>()
@@ -51,6 +65,7 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
         var minimizeButtonReads = 0
         var allowFocusOfMinimized = false
         var frontmostPIDOverride: pid_t?
+        var supportsFrontmostAttribute = false
         var exposesSystemFocus = false
         var generationsByPID: [pid_t: ProcessGeneration] = [:]
         var unreadGenerations = Set<pid_t>()
@@ -129,11 +144,21 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
         replacementElements.withLock { $0[id]?.e } ?? elements[id]
     }
 
-    func isTrusted() -> Bool { true }
+    private func denies(_ call: NativeCall) -> Bool {
+        state.withLock { value in
+            guard let commandDenial = value.commandDenial else { return false }
+            let denied = commandDenial(call, value.commandCalls)
+            if denied, value.firstDenial == nil { value.firstDenial = value.commandCalls.count }
+            value.commandCalls.append(call)
+            return denied
+        }
+    }
+
     func systemWide() -> AXUIElement? { state.withLock { $0.exposesSystemFocus } ? systemElement : nil }
     func application(_ pid: pid_t) -> AXUIElement { applications[pid] ?? AXUIElementCreateApplication(-99999) }
     func windowID(_ element: AXUIElement) -> CGWindowID? {
         guard let id = number(element) else { return nil }
+        _ = denies(.windowID(id))
         state.withLock { $0.beforeWindowIDRead }?(id)
         return state.withLock {
             $0.unreadNativeWindowIDs.contains(id) ? nil : $0.nativeWindowIDOverrides[id] ?? id
@@ -141,6 +166,7 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
     }
     func pid(_ element: AXUIElement) -> pid_t? {
         guard let id = number(element) else { return applications.first { CFEqual($0.value, element) }?.key }
+        _ = denies(.pid(id))
         state.withLock { $0.beforeOwnerRead }?(id)
         return state.withLock { $0.unreadOwners.contains(id) ? nil : $0.windows[id]?.pid }
     }
@@ -172,6 +198,11 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
             return (.success, element)
         }
         if let app = applications.first(where: { CFEqual($0.value, element) })?.key {
+                if denies(.read(app, name)) { return (.apiDisabled, nil) }
+                if name == kAXFrontmostAttribute as String, value.supportsFrontmostAttribute {
+                    let foreground = value.frontmostPIDOverride ?? value.focused.flatMap { value.windows[$0]?.pid }
+                    return (.success, foreground == app ? kCFBooleanTrue : kCFBooleanFalse)
+                }
                 if name == kAXFocusedWindowAttribute as String, value.unreadFocusedWindows.contains(app) {
                     return (.cannotComplete, nil)
                 }
@@ -196,6 +227,7 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
                 return (.noValue, nil)
         }
         guard let id = number(element) else { return (.invalidUIElement, nil) }
+            if denies(.read(Int32(id), name)) { return (.apiDisabled, nil) }
             guard let window = value.windows[id], !value.missingWindows.contains(id) else { return (.invalidUIElement, nil) }
             let transientFailure = state.withLock { storage in
                 let remaining = storage.transientFrameReadFailures[id]?[name] ?? 0
@@ -254,6 +286,7 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
 
     func set(_ element: AXUIElement, _ attribute: CFString, _ value: CFTypeRef) -> AXError {
         guard let id = number(element) else { return .invalidUIElement }
+        if denies(.write(id, attribute as String)) { return .apiDisabled }
         let size: CGSize?
         if attribute as String == kAXSizeAttribute as String {
             var requestedSize = CGSize.zero
@@ -306,6 +339,7 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
         let close = closeButtons.first { CFEqual($0.value, element) }?.key
         let minimize = minimizeButtons.first { CFEqual($0.value, element) }?.key
         guard let id = close ?? minimize ?? number(element) else { return .invalidUIElement }
+        if denies(.action(id, action as String)) { return .apiDisabled }
         let result = state.withLock { value -> AXError in
             guard value.windows[id] != nil else { return .invalidUIElement }
             if action as String == kAXPressAction as String {
@@ -338,10 +372,12 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
         }
     }
     func activate(_ pid: pid_t) -> Bool {
+        _ = denies(.activate(pid))
         state.withLock { $0.activationAttempts.append(pid) }
         return true
     }
     func unhide(_ pid: pid_t) {
+        _ = denies(.unhide(pid))
         state.withLock {
             $0.unhideAttempts.append(pid)
             $0.hiddenApplications.remove(pid)
@@ -371,6 +407,7 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
         }
     }
     func setFrontmost(pid: pid_t, windowID: CGWindowID, mode: UInt32) -> Bool {
+        _ = denies(.focus(windowID))
         let accepted = state.withLock { value in
             guard !value.denyFocus, let match = value.windows.first(where: { $0.value.cgWindowID == windowID }),
                   match.value.pid == pid, match.value.status != .minimized || value.allowFocusOfMinimized else { return false }
@@ -392,12 +429,14 @@ final class BehaviorInventory: WindowInventoryTracking {
     var snapshots: AnyPublisher<DockSnapshot, Never> { desktop.values.eraseToAnyPublisher() }
     var windowSpaceInvalidations: AnyPublisher<CGWindowID, Never> { invalidations.eraseToAnyPublisher() }
     private let onStart: @MainActor () -> Void
+    private(set) var frontmostRefreshes = 0
     init(_ desktop: BehaviorDesktop, onStart: @escaping @MainActor () -> Void = {}) {
         self.desktop = desktop
         self.onStart = onStart
     }
     func start() { onStart() }
     func stop() {}
+    func refreshFrontmostWindow() { frontmostRefreshes += 1 }
 }
 
 final class BehaviorReadGate: Sendable {
@@ -444,6 +483,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         let defaults: UserDefaults
         let domain = "DeskMote.Behavior.\(UUID().uuidString)"
         let runtime: AppRuntime
+        let inventory: BehaviorInventory
         let view: TaskbarView
         let ordering: StripOrderStore
         let presenter: TaskbarPresenter
@@ -456,7 +496,8 @@ final class TaskbarBehaviorTests: XCTestCase {
             defaults = UserDefaults(suiteName: domain)!
             ordering = StripOrderStore(defaults: defaults, bootTimeProvider: { 123 })
             let reader = AXWindowReader(accessibility: desktop)
-            runtime = AppRuntime(tracker: BehaviorInventory(desktop),
+            inventory = BehaviorInventory(desktop)
+            runtime = AppRuntime(tracker: inventory,
                 actionExecutor: PlatformActionExecutor(reader: reader, system: desktop, focusBackend: desktop), isAppFrontmost: { [desktop] pid in desktop.app(pid)?.isActive == true })
             view = TaskbarView(frame: CGRect(x: 0, y: 0, width: width, height: 32), popup: popup, contextMenu: menu,
                                delay: { _ in await Task.yield() })
@@ -1583,6 +1624,67 @@ final class TaskbarBehaviorTests: XCTestCase {
         XCTAssertTrue(desktop.state.withLock { $0.writes.isEmpty })
     }
 
+    func testDenialAfterResolvingStaleToggleDoesNotStartAXRefresh() async throws {
+        let fixture = Fixture()
+        defer { fixture.stop() }
+        await ready(fixture)
+        let raise = kAXRaiseAction as String
+        let focusedAttribute = kAXFocusedWindowAttribute as String
+        fixture.desktop.state.withLock { state in
+            state.focused = 1002
+            state.commandDenial = { call, _ in call == .action(1001, raise) }
+        }
+        let refreshes = fixture.inventory.frontmostRefreshes
+        try press("editor-a", fixture)
+        for task in fixture.runtime.pendingActionsForTesting { await task.value }
+        let calls = fixture.desktop.state.withLock { $0.commandCalls }
+        XCTAssertTrue(calls.contains(.read(-41000, focusedAttribute)))
+        XCTAssertTrue(calls.contains(.action(1001, raise)))
+        XCTAssertEqual(fixture.runtime.feedbackTestProbe.feedbackEntriesByWindowID["editor-a"]?.phase, .failure)
+        XCTAssertEqual(fixture.inventory.frontmostRefreshes, refreshes)
+    }
+
+    func testDeniedHandoffConfirmationFailsOnlyTheCurrentCommand() {
+        typealias Call = BehaviorDesktop.NativeCall
+        let cases: [(PlatformActionRequest.ActionKind, Call)] = [
+            (.minimizeWindow, .write(1001, kAXMinimizedAttribute as String)),
+            (.closeWindow, .action(1001, kAXPressAction as String)),
+        ]
+        let denied = Call.read(-42000, kAXFocusedWindowAttribute as String)
+        let primary = WindowID(rawValue: "editor-a")
+        let independent = WindowID(rawValue: "editor-b")
+
+        for (action, mutation) in cases {
+            let desktop = BehaviorDesktop()
+            desktop.state.withLock { state in
+                state.windows[1002]?.status = .minimized
+                state.supportsFrontmostAttribute = true
+                state.commandDenial = { call, previous in call == denied && previous.contains(mutation) }
+            }
+            desktop.publish()
+            let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop),
+                system: desktop, focusBackend: desktop)
+            let cancellation = OperationCancellation()
+            let result = executor.executeWithFocusConfirmation(.init(kind: action, windowID: primary),
+                snapshot: desktop.values.value, forcedMinimizedPrior: false, cancellation: cancellation, onHandoffTarget: nil)
+            let (calls, refusal) = desktop.state.withLock { ($0.commandCalls, $0.firstDenial) }
+            XCTAssertFalse(result.success, "\(action)")
+            XCTAssertNil(result.focus)
+            XCTAssertFalse(cancellation.isCancelled)
+            if let refusal {
+                XCTAssertEqual(Array(calls.dropFirst(refusal + 1)), [])
+            } else {
+                XCTFail("No denial was delivered to the post-action focus confirmation")
+            }
+            XCTAssertTrue(calls.contains(mutation))
+            XCTAssertTrue(calls.contains(.focus(2001)))
+            XCTAssertTrue(executor.execute(.init(kind: .closeWindow, windowID: independent),
+                snapshot: desktop.values.value, forcedMinimizedPrior: false, cancellation: OperationCancellation(),
+                onHandoffTarget: nil))
+            XCTAssertNil(desktop.values.value.windows[independent])
+        }
+    }
+
     func testMinimizeHandoffDoesNotActivateAnAppAfterItsCandidateWindowDisappears() throws {
         let desktop = BehaviorDesktop()
         desktop.state.withLock { state in
@@ -1884,6 +1986,91 @@ final class TaskbarBehaviorTests: XCTestCase {
         XCTAssertTrue(fixture.desktop.state.withLock { $0.writes.isEmpty })
     }
 
+    func testNativeDenialStopsOnlyTheCurrentWindowCommand() async throws {
+        typealias Call = BehaviorDesktop.NativeCall
+        let focused = kAXFocusedWindowAttribute as String
+        let raise = kAXRaiseAction as String
+        let minimized = kAXMinimizedAttribute as String
+        let pressAction = kAXPressAction as String
+        let windows = kAXWindowsAttribute as String
+        let id = WindowID(rawValue: "editor-a")
+        let otherID = WindowID(rawValue: "browser-c")
+        let cases: [(String, PlatformActionRequest.ActionKind, Call)] = [
+            ("capture", .activateWindow, .read(-41000, focused)),
+            ("ordinary activation fallback", .activateWindow, .read(-41000, windows)),
+            ("restore", .activateWindow, .write(1001, minimized)),
+            ("raise", .activateWindow, .action(1001, raise)),
+            ("confirmation", .activateWindow, .read(-41000, focused)),
+            ("minimize", .minimizeWindow, .write(1001, minimized)),
+            ("close", .closeWindow, .action(1001, pressAction)),
+            ("hidden Finder close", .closeWindow, .action(1001, pressAction)),
+        ]
+
+        for (scenario, action, deniedCall) in cases {
+            let finder = scenario == "hidden Finder close"
+            let desktop = BehaviorDesktop(editorBundleIdentifier: finder ? "com.apple.finder" : "test.Editor")
+            desktop.state.withLock { state in
+                if scenario == "capture" {
+                    state.publishedMainWindows[-41000] = 1001
+                } else if scenario == "ordinary activation fallback" {
+                    state.focused = nil
+                } else if scenario == "restore" {
+                    state.windows[1001]?.status = .minimized
+                    state.focused = nil
+                } else if finder {
+                    state.hiddenApplications.insert(-41000)
+                    state.focused = nil
+                }
+                state.commandDenial = { call, history in
+                    call == deniedCall && (scenario != "confirmation" || history.contains(.action(1001, raise)))
+                }
+            }
+            desktop.publish()
+
+            let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop),
+                system: desktop, focusBackend: desktop)
+            let cancellation = OperationCancellation()
+            var snapshot = desktop.values.value
+            if scenario == "ordinary activation fallback" { snapshot.windows[id]?.cgWindowID = nil }
+            let outcome = executor.executeWithFocusConfirmation(.init(kind: action, windowID: id),
+                snapshot: snapshot, forcedMinimizedPrior: false,
+                cancellation: cancellation, onHandoffTarget: nil)
+
+            let (calls, firstDenial) = desktop.state.withLock { ($0.commandCalls, $0.firstDenial) }
+            XCTAssertFalse(outcome.success, scenario)
+            XCTAssertNil(outcome.focus, scenario)
+            XCTAssertFalse(cancellation.isCancelled, scenario)
+            if let firstDenial {
+                XCTAssertEqual(Array(calls.dropFirst(firstDenial + 1)), [], scenario)
+            } else {
+                XCTFail("No AX denial observed in \(scenario)")
+            }
+
+            let independent = executor.executeWithFocusConfirmation(.init(kind: .closeWindow, windowID: otherID),
+                snapshot: desktop.values.value, forcedMinimizedPrior: false,
+                cancellation: OperationCancellation(), onHandoffTarget: nil)
+            XCTAssertTrue(independent.success, scenario)
+            XCTAssertFalse(desktop.values.value.windows.keys.contains(otherID), scenario)
+        }
+
+        let fixture = Fixture()
+        defer { fixture.stop() }
+        await ready(fixture)
+        fixture.desktop.state.withLock { state in
+            state.commandDenial = { call, _ in call == .read(-41000, focused) }
+        }
+        try press("editor-a", fixture)
+        for task in fixture.runtime.pendingActionsForTesting { await task.value }
+        XCTAssertEqual(fixture.runtime.feedbackTestProbe.feedbackEntriesByWindowID["editor-a"]?.phase, .failure)
+        let (calls, firstDenial) = fixture.desktop.state.withLock { ($0.commandCalls, $0.firstDenial) }
+        if let firstDenial {
+            XCTAssertEqual(Array(calls.dropFirst(firstDenial + 1)), [], "toggle focus resolution")
+        } else {
+            XCTFail("No AX denial observed during focus resolution")
+        }
+        XCTAssertEqual(fixture.desktop.state.withLock { $0.windows[1001]?.status }, .active)
+    }
+
     func testFailedOrUnconfirmedRestoreNeverPublishesSuccessfulActivation() async throws {
         for ignore in [false, true] {
             let fixture = Fixture(); defer { fixture.stop() }
@@ -2005,7 +2192,6 @@ final class ApplicationBehaviorTests: XCTestCase {
             environment.bundleURL = URL(fileURLWithPath: "/Applications/DeskMote.app")
             environment.permissionService = PermissionService(trustCheck: { [permission] in permission.trusted.withLock { $0 } },
                 promptRequest: { [effects] in effects.prompts += 1; return false }, readOnlyVolumeCheck: { _ in false })
-            environment.permissionProbe = { [permission] in permission.trusted.withLock { $0 } }
             environment.setActivationPolicy = { _ in }
             environment.retirePreviousInstances = { [effects] in
                 effects.instanceCleanupRequests += 1
@@ -2014,7 +2200,6 @@ final class ApplicationBehaviorTests: XCTestCase {
             environment.resetAppearance = {}
             environment.activateApplication = {}
             environment.terminate = { [effects] in effects.quitRequests += 1 }
-            environment.forceExit = {}
             environment.makeStatusItem = { [status, effects] in effects.statusCreations += 1; return status }
             environment.makePermissionWindow = { [effects] frame, style in
                 let window = BehaviorPermissionWindow(contentRect: frame, styleMask: style, backing: .buffered, defer: true)
@@ -2032,7 +2217,6 @@ final class ApplicationBehaviorTests: XCTestCase {
             configureEnvironment(&environment, defaults)
             let reader = AXWindowReader(accessibility: desktop)
             runtime = AppRuntime(tracker: BehaviorInventory(desktop, onStart: startInventory),
-                accessibilityAccess: environment.runtimeAccessibilityAccess,
                 actionExecutor: PlatformActionExecutor(reader: reader, system: desktop, focusBackend: desktop))
             delegate = AppDelegate(environment: environment, runtime: runtime, displayTopologyStore: topology,
                 stripOrderStore: StripOrderStore(defaults: defaults))
@@ -2070,25 +2254,45 @@ final class ApplicationBehaviorTests: XCTestCase {
         XCTAssertEqual(starts, [false])
     }
 
-    func testWatchdogDefersInputModuleUntilSessionIsActive() async {
-        let notifications = NotificationCenter()
-        var sessionActive = false
-        var starts = 0
-        let fixture = Fixture(trusted: true, configureEnvironment: { environment, defaults in
-            environment.moduleSessionIsActive = { sessionActive }
-            environment.moduleSessionNotifications = notifications
-            defaults.set(true, forKey: "deskmote.module.session-input")
-            let toggle = DeskMoteModuleToggle(id: "session-input", title: "Input", defaults: defaults,
-                requiresAccessibility: true, start: { _ in starts += 1; return .running }, stop: {})
-            environment.makeModules = { _ in [.toggle(toggle)] }
-        })
-        defer { fixture.stop() }
-        fixture.launch()
-        await wait { fixture.delegate.permissionWatchdog.isReady }
-        XCTAssertEqual(starts, 0)
-        sessionActive = true
-        notifications.post(name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
-        XCTAssertEqual(starts, 1)
+    func testSavedAccessibilityModuleStartsAfterInitialGrantAndSessionActivation() async {
+        for initiallyActive in [true, false] {
+            let notifications = NotificationCenter()
+            var activeSession = initiallyActive
+            var savedStarts = 0
+            var manualStarts = 0
+            var manualToggle: DeskMoteModuleToggle?
+            let fixture = Fixture(configureEnvironment: { environment, defaults in
+                environment.moduleSessionIsActive = { activeSession }
+                environment.moduleSessionNotifications = notifications
+                defaults.set(true, forKey: "deskmote.module.saved-input")
+                let saved = DeskMoteModuleToggle(id: "saved-input", title: "Saved Input", defaults: defaults,
+                    requiresAccessibility: true, start: { _ in savedStarts += 1; return .running }, stop: {})
+                let manual = DeskMoteModuleToggle(id: "manual-input", title: "Manual Input", defaults: defaults,
+                    requiresAccessibility: true, start: { _ in manualStarts += 1; return .running }, stop: {})
+                manualToggle = manual
+                environment.makeModules = { _ in [.toggle(saved), .toggle(manual)] }
+            })
+            defer { fixture.stop() }
+            fixture.launch()
+            XCTAssertEqual(savedStarts, 0)
+            manualToggle?.choose()
+            manualToggle?.choose()
+            manualToggle?.choose()
+            XCTAssertEqual(manualStarts, 0)
+            XCTAssertEqual(fixture.effects.prompts, 1)
+
+            fixture.permission.trusted.withLock { $0 = true }
+            fixture.delegate.applicationDidBecomeActive(Notification(name: NSApplication.didBecomeActiveNotification))
+            await wait { fixture.runtime.snapshot.windows.count == 3 }
+            XCTAssertEqual(savedStarts, initiallyActive ? 1 : 0)
+            XCTAssertEqual(manualStarts, initiallyActive ? 1 : 0)
+            activeSession = true
+            notifications.post(name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+            notifications.post(name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+            XCTAssertEqual(savedStarts, 1)
+            XCTAssertEqual(manualStarts, 1)
+            XCTAssertEqual(fixture.effects.prompts, 1)
+        }
     }
 
     func testFirstLaunchUsesOnlySystemPromptAndLateGrantStartsRuntimeOnce() async {
@@ -2154,168 +2358,72 @@ final class ApplicationBehaviorTests: XCTestCase {
         await WindowHeightFallbackTests.verifyQuitKeepsCorrectedHeight()
     }
 
-    func testPermissionWatchdogSubmitsTheFirstPeriodicProbeOffMain() async {
-        let probes = expectation(description: "Startup and first scheduled trust probes")
-        probes.expectedFulfillmentCount = 2
+    func testNativeRefusalKeepsDeskMoteRunning() async throws {
+        let trustChecks = Mutex(0)
+        let refusedCommands = Mutex(0)
+        let notifications = NotificationCenter()
         let fixture = Fixture(trusted: true, configureEnvironment: { environment, _ in
-            environment.moduleSessionNotifications = NotificationCenter()
-            environment.permissionProbe = {
-                XCTAssertFalse(Thread.isMainThread)
-                probes.fulfill()
+            environment.moduleSessionNotifications = notifications
+            environment.permissionService = PermissionService(trustCheck: {
+                trustChecks.withLock { $0 += 1 }
+                return true
+            }, promptRequest: { false }, readOnlyVolumeCheck: { _ in false })
+        })
+        defer { fixture.stop() }
+        fixture.launch()
+        await wait { fixture.runtime.snapshot.windows.count == 3 }
+        let menu = try XCTUnwrap(fixture.status.menu)
+        let panels = try XCTUnwrap(fixture.effects.panels)
+        let checksAtStartup = trustChecks.withLock { $0 }
+
+        fixture.delegate.applicationDidBecomeActive(Notification(name: NSApplication.didBecomeActiveNotification))
+        notifications.post(name: NSWorkspace.willSleepNotification, object: nil)
+        notifications.post(name: NSWorkspace.didWakeNotification, object: nil)
+
+        let press = kAXPressAction as String
+        fixture.desktop.state.withLock { state in
+            state.commandDenial = { call, _ in
+                guard call == .action(1001, press) || call == .action(1002, press) else { return false }
+                refusedCommands.withLock { $0 += 1 }
                 return true
             }
-        })
-        defer { fixture.stop() }
-        fixture.launch()
-        await fulfillment(of: [probes], timeout: 9)
-    }
-
-    func testPermissionWatchdogProbesWhileMainThreadIsBusy() {
-        let access = RuntimeAccessibilityAccess()
-        let fixture = Fixture(trusted: true, configureEnvironment: { environment, _ in
-            environment.runtimeAccessibilityAccess = access
-            environment.permissionProbe = { false }
-        })
-        defer { fixture.stop() }
-        fixture.launch()
-
-        let deadline = ContinuousClock.now + .seconds(3)
-        while access.allowsCalls, ContinuousClock.now < deadline {
-            Thread.sleep(forTimeInterval: 0.01)
         }
-        XCTAssertEqual(access.call {
-            XCTFail("The first denied sample must block new AX work on the background queue")
-            return .success
-        }, .apiDisabled)
+
+        for windowID in ["editor-a", "editor-b"] {
+            fixture.runtime.close(windowID: windowID)
+            for task in fixture.runtime.pendingActionsForTesting { await task.value }
+            XCTAssertEqual(fixture.runtime.feedbackTestProbe.feedbackEntriesByWindowID[windowID]?.phase, .failure)
+        }
+        XCTAssertEqual(refusedCommands.withLock { $0 }, 2)
+        fixture.runtime.close(windowID: "browser-c")
+        for task in fixture.runtime.pendingActionsForTesting { await task.value }
+
+        XCTAssertEqual(fixture.effects.quitRequests, 0)
+        XCTAssertEqual(fixture.effects.panelCreations, 1)
+        XCTAssertTrue(fixture.effects.panels === panels)
+        XCTAssertTrue(fixture.status.menu === menu)
+        XCTAssertEqual(fixture.desktop.state.withLock { Set($0.windows.keys) }, [1001, 1002])
+        XCTAssertEqual(Set(fixture.runtime.snapshot.windows.keys.map(\.rawValue)), ["editor-a", "editor-b"])
+        XCTAssertEqual(trustChecks.withLock { $0 }, checksAtStartup)
     }
 
-    func testFirstRuntimeAXCallHasTerminalProtection() async {
+    func testInitialAuthorizationStartsInventoryExactlyOnce() async {
         for initiallyTrusted in [true, false] {
-            let access = RuntimeAccessibilityAccess(initiallyTrusted: false)
-            let calls = Mutex(0)
-            let fixture = Fixture(trusted: initiallyTrusted, startInventory: {
-                XCTAssertEqual(access.call {
-                    calls.withLock { $0 += 1 }
-                    return .apiDisabled
-                }, .apiDisabled)
-            }, configureEnvironment: { environment, _ in
-                environment.runtimeAccessibilityAccess = access
-                environment.permissionProbe = { true }
-            })
+            var starts = 0
+            let fixture = Fixture(trusted: initiallyTrusted, startInventory: { starts += 1 })
             defer { fixture.stop() }
             fixture.launch()
             if !initiallyTrusted {
-                XCTAssertFalse(access.allowsCalls)
-                XCTAssertEqual(calls.withLock { $0 }, 0)
+                XCTAssertEqual(starts, 0)
                 XCTAssertEqual(fixture.effects.prompts, 1)
                 fixture.permission.trusted.withLock { $0 = true }
                 fixture.delegate.applicationDidBecomeActive(Notification(name: NSApplication.didBecomeActiveNotification))
             }
-            await wait { fixture.effects.quitRequests == 1 }
-            XCTAssertEqual(calls.withLock { $0 }, 1)
-            XCTAssertFalse(access.allowsCalls)
-            _ = access.updateTrust(true)
-            XCTAssertFalse(access.allowsCalls)
+            await wait { fixture.runtime.snapshot.windows.count == 3 }
+            fixture.delegate.applicationDidBecomeActive(Notification(name: NSApplication.didBecomeActiveNotification))
+            XCTAssertEqual(starts, 1)
+            XCTAssertEqual(fixture.effects.quitRequests, 0)
         }
-    }
-
-    func testRequiredAccessibilityLossRequestsQuitOnce() async throws {
-        let access = RuntimeAccessibilityAccess(initiallyTrusted: false)
-        let exits = Mutex(0)
-        let clock = WatchdogTestClock()
-        let fixture = Fixture(trusted: true, configureEnvironment: { environment, _ in
-            environment.runtimeAccessibilityAccess = access
-            environment.permissionClock = { clock.now }
-            environment.schedulePermissionDeadline = clock.schedule
-            environment.forceExit = { exits.withLock { $0 += 1 } }
-        })
-        defer { fixture.stop() }
-        fixture.launch()
-        await wait { fixture.delegate.permissionWatchdog.isReady }
-        XCTAssertEqual(access.call { .apiDisabled }, .apiDisabled)
-        XCTAssertFalse(access.allowsCalls)
-        await wait { fixture.effects.quitRequests == 1 }
-        clock.advance(to: 2)
-        XCTAssertEqual(exits.withLock { $0 }, 0)
-        clock.advance(to: 3)
-        clock.advance(to: 6)
-        XCTAssertEqual(exits.withLock { $0 }, 1)
-        XCTAssertEqual(fixture.effects.quitRequests, 1)
-    }
-
-    func testPermissionWatchdogAndHeightPollProgressIndependently() async {
-        let access = RuntimeAccessibilityAccess(initiallyTrusted: false)
-        let probing = Mutex(0)
-        let probeRelease = DispatchSemaphore(value: 0)
-        let fixture = Fixture(trusted: true, configureEnvironment: { environment, _ in
-            environment.runtimeAccessibilityAccess = access
-            environment.permissionProbe = {
-                let sample = probing.withLock { $0 += 1; return $0 }
-                if sample == 1 {
-                    _ = probeRelease.wait(timeout: .now() + 2)
-                    return true
-                }
-                return false
-            }
-        })
-        defer { probeRelease.signal(); fixture.stop() }
-        fixture.launch()
-        await wait { probing.withLock { $0 == 1 } }
-        await WindowHeightFallbackTests.verifyCaptureDuringHeldAX(access: access) {
-            XCTAssertEqual(probing.withLock { $0 }, 1)
-            probeRelease.signal()
-            await self.wait { fixture.delegate.permissionWatchdog.isReady }
-            fixture.delegate.schedulePermissionProbe()
-            await self.wait { probing.withLock({ $0 == 2 }) && fixture.effects.quitRequests == 1 }
-            XCTAssertFalse(access.allowsCalls)
-        }
-    }
-
-    func testWakeRequiresFreshPermissionReadiness() async throws {
-        let access = RuntimeAccessibilityAccess(initiallyTrusted: false)
-        let clock = WatchdogTestClock()
-        let notifications = NotificationCenter()
-        let exits = Mutex(0)
-        let fixture = Fixture(trusted: true, configureEnvironment: { environment, _ in
-            environment.runtimeAccessibilityAccess = access
-            environment.permissionClock = { clock.now }
-            environment.schedulePermissionDeadline = clock.schedule
-            environment.moduleSessionNotifications = notifications
-            environment.forceExit = { exits.withLock { $0 += 1 } }
-        })
-        defer { fixture.stop() }
-        fixture.launch()
-        await wait { fixture.delegate.permissionWatchdog.isReady }
-        notifications.post(name: NSWorkspace.willSleepNotification, object: nil)
-        XCTAssertFalse(fixture.delegate.permissionWatchdog.isReady)
-        clock.advance(to: 3)
-        XCTAssertEqual(exits.withLock { $0 }, 0)
-        XCTAssertEqual(fixture.effects.quitRequests, 0)
-        notifications.post(name: NSWorkspace.didWakeNotification, object: nil)
-        await wait { fixture.delegate.permissionWatchdog.isReady }
-    }
-
-    func testCommandShiftRestoresOnlyAfterTheWatchdogIsReady() async {
-        let probing = Mutex(false)
-        let release = DispatchSemaphore(value: 0)
-        var starts = 0
-        let fixture = Fixture(trusted: true, configureEnvironment: { environment, defaults in
-            environment.permissionProbe = {
-                probing.withLock { $0 = true }
-                _ = release.wait(timeout: .now() + 2)
-                return true
-            }
-            defaults.set(true, forKey: "deskmote.module.test-command-shift")
-            let toggle = DeskMoteModuleToggle(id: "test-command-shift", title: "Command Shift", defaults: defaults,
-                requiresAccessibility: true, start: { _ in starts += 1; return .running }, stop: {})
-            environment.makeModules = { _ in [.toggle(toggle)] }
-        })
-        defer { release.signal(); fixture.stop() }
-        fixture.launch()
-        await wait { probing.withLock { $0 } && fixture.runtime.snapshot.windows.count == 3 }
-        XCTAssertEqual(starts, 0)
-        release.signal()
-        await wait { starts == 1 }
     }
 
 }

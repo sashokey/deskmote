@@ -46,76 +46,6 @@ final class ExternalWindowGeometryTests: XCTestCase {
 }
 
 final class AXWindowReaderResultTests: XCTestCase {
-    func testStandaloneObserverPreflightDoesNotRetireOtherCallers() {
-        let access = RuntimeAccessibilityAccess()
-        let generation = access.trustGeneration
-        XCTAssertFalse(access.checkTrust({ false }, retainStandaloneDenial: false))
-        XCTAssertTrue(access.acceptsResult(for: generation))
-        XCTAssertEqual(access.call { .success }, .success)
-    }
-
-    func testStandaloneNativeAdapterRetainsIndependentTrust() {
-        let app = RuntimeAccessibilityAccess(initiallyTrusted: false)
-        for trusted in [true, false] {
-            let standalone = RuntimeAccessibilityAccess()
-            let probes = Mutex(0)
-            let adapter = NativeAccessibilityOperations(access: standalone, trustProbe: {
-                probes.withLock { $0 += 1 }
-                return trusted
-            })
-            XCTAssertEqual(adapter.isTrusted(), trusted)
-            XCTAssertEqual(standalone.call { .success }, trusted ? .success : .apiDisabled)
-            XCTAssertEqual(probes.withLock { $0 }, 1)
-            XCTAssertFalse(app.allowsCalls)
-        }
-    }
-
-    func testRuntimeAccessibilityLossClosesAdmission() {
-        for nativeFirst in [false, true] {
-            let access = RuntimeAccessibilityAccess()
-            let losses = Mutex<[RuntimeAccessibilityAccess.Loss]>([])
-            access.activateRuntime { loss in
-                XCTAssertFalse(access.allowsCalls)
-                losses.withLock { $0.append(loss) }
-            }
-            let admittedGeneration = access.trustGeneration
-            XCTAssertEqual(access.call { .cannotComplete }, .cannotComplete)
-            XCTAssertTrue(access.acceptsResult(for: admittedGeneration))
-            XCTAssertNil(access.commitLoss(.negativeProbe, for: admittedGeneration &+ 1))
-
-            let stale = access.call(denied: -1, status: { _ in .success }) {
-                if nativeFirst {
-                    var error = AXError.apiDisabled
-                    let attribute = AXValueCreate(.axError, &error)!
-                    let result = access.call(
-                        denied: (.apiDisabled, nil),
-                        status: NativeAccessibilityOperations.batchStatus
-                    ) { (.success, [attribute]) }
-                    XCTAssertEqual(result.0, .apiDisabled)
-                    XCTAssertNil(result.1)
-                    XCTAssertNil(access.commitLoss(.negativeProbe, for: admittedGeneration))
-                } else {
-                    let delivery = access.commitLoss(.negativeProbe, for: admittedGeneration)
-                    XCTAssertNotNil(delivery)
-                    XCTAssertTrue(losses.withLock { $0.isEmpty })
-                    delivery?()
-                }
-                return 42
-            }
-
-            XCTAssertEqual(stale, -1)
-            XCTAssertFalse(access.acceptsResult(for: admittedGeneration))
-            let denied = access.call {
-                XCTFail("A closed AX gate admitted another native call")
-                return .apiDisabled
-            }
-            XCTAssertEqual(denied, .apiDisabled)
-            _ = access.updateTrust(true)
-            XCTAssertFalse(access.allowsCalls)
-            XCTAssertEqual(losses.withLock { $0 }, [nativeFirst ? .nativeAPIDisabled : .negativeProbe])
-        }
-    }
-
     func testSuccessfulTitleReadPreservesOriginalNonemptyText() {
         let original = "  Window  "
         XCTAssertEqual(AXWindowTitleRead.classify(result: .success, value: original as CFString),
@@ -379,6 +309,48 @@ final class PublishedWindowInventoryTests: XCTestCase {
         XCTAssertTrue(access.scalarWindowAttributes.isEmpty)
     }
 
+    func testAPIDeniedInventoryRemainsUnread() {
+        let focused = kAXFocusedWindowAttribute as String
+        let main = kAXMainWindowAttribute as String
+        let title = kAXTitleAttribute as String
+        let deniedReads: [(BatchedInventoryFixture, Bool)] = [
+            (BatchedInventoryFixture(result: .apiDisabled), false),
+            (BatchedInventoryFixture(titleError: .apiDisabled), false),
+            (BatchedInventoryFixture(result: .notImplemented, scalarErrors: [title: .apiDisabled]), false),
+            (BatchedInventoryFixture(scalarErrors: [focused: .apiDisabled]), true),
+            (BatchedInventoryFixture(scalarErrors: [main: .apiDisabled]), true),
+        ]
+
+        for (fixture, emptyList) in deniedReads {
+            if emptyList {
+                fixture.desktop.state.withLock {
+                    $0.enumeratedWindows[-41000] = []
+                    $0.focused = nil
+                }
+            }
+            let reader = AXWindowReader(accessibility: fixture)
+            switch reader.inventoryWindows(forPID: -41000, messagingTimeout: 0.1) {
+            case .unread(.apiDisabled): break
+            default: XCTFail("An explicit AX denial must be unread")
+            }
+            fixture.result = .success
+            fixture.titleError = nil
+            fixture.scalarErrors = [:]
+            XCTAssertTrue(reader.inventoryWindows(forPID: -41000, messagingTimeout: 0.1).isSuccess)
+        }
+
+        let healthy = BatchedInventoryFixture()
+        let reader = AXWindowReader(accessibility: healthy)
+        XCTAssertEqual(reader.inventoryWindows(forPID: -41000, messagingTimeout: 0.1).windowsOrEmpty.count, 1)
+        healthy.desktop.state.withLock {
+            $0.enumeratedWindows[-41000] = []
+            $0.focused = nil
+        }
+        let confirmedEmpty = reader.inventoryWindows(forPID: -41000, messagingTimeout: 0.1)
+        XCTAssertTrue(confirmedEmpty.isSuccess)
+        XCTAssertTrue(confirmedEmpty.windowsOrEmpty.isEmpty)
+    }
+
     func testFocusedWindowSurvivesAnEmptyPublishedList() {
         let desktop = BehaviorDesktop()
         desktop.state.withLock { $0.enumeratedWindows[-41000] = [] }
@@ -498,11 +470,11 @@ final class PublishedWindowInventoryTests: XCTestCase {
 
 private final class BatchedInventoryFixture: AccessibilityOperations, @unchecked Sendable {
     let desktop = BehaviorDesktop()
-    let result: AXError
-    let titleError: AXError?
+    var result: AXError
+    var titleError: AXError?
     let nullRole: Bool
     let fieldErrors: [String: AXError]
-    let scalarErrors: [String: AXError]
+    var scalarErrors: [String: AXError]
     let fieldValues: [String: CFTypeRef]
     let scalarValues: [String: CFTypeRef]
     let afterBatchRead: () -> Void
@@ -529,7 +501,6 @@ private final class BatchedInventoryFixture: AccessibilityOperations, @unchecked
         desktop.state.withLock { $0.enumeratedWindows[-41000] = [1001] }
     }
 
-    func isTrusted() -> Bool { desktop.isTrusted() }
     func application(_ pid: pid_t) -> AXUIElement { desktop.application(pid) }
     func windowID(_ element: AXUIElement) -> CGWindowID? { desktop.windowID(element) }
     func pid(_ element: AXUIElement) -> pid_t? { desktop.pid(element) }
@@ -633,15 +604,15 @@ final class ActionExecutionSwitchesTests: XCTestCase {
         let remaining = [AXWindowMatchPolicy.Candidate(title: "Untitled", bounds: bounds, cgWindowID: 202)]
         for justUnhid in [false, true] {
             var receivedID: CGWindowID?
-            let selected: Int? = WindowHandleCapturePlan.capture(
+            let selected = WindowHandleCapturePlan.capture(
                 cachedEnabled: true, fastEnabled: true, cgWindowID: 101, justUnhid: justUnhid,
-                cached: { _ in nil }, fast: { _ in nil }, fallback: { expectedID in
+                cached: { _ in .notFound }, fast: { _ in .notFound }, fallback: { expectedID in
                     receivedID = expectedID
-                    return AXWindowMatchPolicy.unambiguousCandidateIndex(targetTitle: "Untitled", targetBounds: bounds,
-                        candidates: remaining, expectedCGWindowID: expectedID)
+                    return WindowHandleCaptureOutcome(AXWindowMatchPolicy.unambiguousCandidateIndex(
+                        targetTitle: "Untitled", targetBounds: bounds, candidates: remaining, expectedCGWindowID: expectedID))
                 })
             XCTAssertEqual(receivedID, 101)
-            XCTAssertNil(selected)
+            XCTAssertNil(selected.handle)
         }
     }
 
@@ -677,17 +648,17 @@ final class ActionExecutionSwitchesTests: XCTestCase {
     func testFastHandleHitSkipsFallback() {
         var fastCalls = 0
         var fallbackCalls = 0
-        let result: String? = WindowHandleCapturePlan.capture(
+        let result: WindowHandleCaptureOutcome<String> = WindowHandleCapturePlan.capture(
             cachedEnabled: false,
             fastEnabled: true,
             cgWindowID: 7,
             justUnhid: false,
-            cached: { _ in nil },
-            fast: { _ in fastCalls += 1; return "fast" },
-            fallback: { _ in fallbackCalls += 1; return "fallback" }
+            cached: { _ in .notFound },
+            fast: { _ in fastCalls += 1; return .found("fast") },
+            fallback: { _ in fallbackCalls += 1; return .found("fallback") }
         )
 
-        XCTAssertEqual(result, "fast")
+        XCTAssertEqual(result.handle, "fast")
         XCTAssertEqual(fastCalls, 1)
         XCTAssertEqual(fallbackCalls, 0)
     }
@@ -695,17 +666,17 @@ final class ActionExecutionSwitchesTests: XCTestCase {
     func testFastHandleMissFallsBackExactlyOnce() {
         var fastCalls = 0
         var fallbackCalls = 0
-        let result: String? = WindowHandleCapturePlan.capture(
+        let result: WindowHandleCaptureOutcome<String> = WindowHandleCapturePlan.capture(
             cachedEnabled: false,
             fastEnabled: true,
             cgWindowID: 7,
             justUnhid: false,
-            cached: { _ in nil },
-            fast: { _ in fastCalls += 1; return nil },
-            fallback: { _ in fallbackCalls += 1; return "fallback" }
+            cached: { _ in .notFound },
+            fast: { _ in fastCalls += 1; return .notFound },
+            fallback: { _ in fallbackCalls += 1; return .found("fallback") }
         )
 
-        XCTAssertEqual(result, "fallback")
+        XCTAssertEqual(result.handle, "fallback")
         XCTAssertEqual(fastCalls, 1)
         XCTAssertEqual(fallbackCalls, 1)
     }
@@ -714,17 +685,17 @@ final class ActionExecutionSwitchesTests: XCTestCase {
         var cachedCalls = 0
         var fastCalls = 0
         var fallbackCalls = 0
-        let result: String? = WindowHandleCapturePlan.capture(
+        let result: WindowHandleCaptureOutcome<String> = WindowHandleCapturePlan.capture(
             cachedEnabled: true,
             fastEnabled: true,
             cgWindowID: 7,
             justUnhid: false,
-            cached: { _ in cachedCalls += 1; return "cached" },
-            fast: { _ in fastCalls += 1; return "fast" },
-            fallback: { _ in fallbackCalls += 1; return "fallback" }
+            cached: { _ in cachedCalls += 1; return .found("cached") },
+            fast: { _ in fastCalls += 1; return .found("fast") },
+            fallback: { _ in fallbackCalls += 1; return .found("fallback") }
         )
 
-        XCTAssertEqual(result, "cached")
+        XCTAssertEqual(result.handle, "cached")
         XCTAssertEqual(cachedCalls, 1)
         XCTAssertEqual(fastCalls, 0)
         XCTAssertEqual(fallbackCalls, 0)
@@ -734,17 +705,17 @@ final class ActionExecutionSwitchesTests: XCTestCase {
         var cachedCalls = 0
         var fastCalls = 0
         var fallbackCalls = 0
-        let result: String? = WindowHandleCapturePlan.capture(
+        let result: WindowHandleCaptureOutcome<String> = WindowHandleCapturePlan.capture(
             cachedEnabled: true,
             fastEnabled: true,
             cgWindowID: 7,
             justUnhid: false,
-            cached: { _ in cachedCalls += 1; return nil },
-            fast: { _ in fastCalls += 1; return nil },
-            fallback: { _ in fallbackCalls += 1; return "fallback" }
+            cached: { _ in cachedCalls += 1; return .notFound },
+            fast: { _ in fastCalls += 1; return .notFound },
+            fallback: { _ in fallbackCalls += 1; return .found("fallback") }
         )
 
-        XCTAssertEqual(result, "fallback")
+        XCTAssertEqual(result.handle, "fallback")
         XCTAssertEqual(cachedCalls, 1)
         XCTAssertEqual(fastCalls, 1)
         XCTAssertEqual(fallbackCalls, 1)
@@ -754,17 +725,17 @@ final class ActionExecutionSwitchesTests: XCTestCase {
         var cachedCalls = 0
         var fastCalls = 0
         var fallbackCalls = 0
-        let result: String? = WindowHandleCapturePlan.capture(
+        let result: WindowHandleCaptureOutcome<String> = WindowHandleCapturePlan.capture(
             cachedEnabled: true,
             fastEnabled: true,
             cgWindowID: 7,
             justUnhid: true,
-            cached: { _ in cachedCalls += 1; return "cached" },
-            fast: { _ in fastCalls += 1; return "fast" },
-            fallback: { _ in fallbackCalls += 1; return "fallback" }
+            cached: { _ in cachedCalls += 1; return .found("cached") },
+            fast: { _ in fastCalls += 1; return .found("fast") },
+            fallback: { _ in fallbackCalls += 1; return .found("fallback") }
         )
 
-        XCTAssertEqual(result, "fallback")
+        XCTAssertEqual(result.handle, "fallback")
         XCTAssertEqual(cachedCalls, 0)
         XCTAssertEqual(fastCalls, 0)
         XCTAssertEqual(fallbackCalls, 1)
@@ -773,17 +744,17 @@ final class ActionExecutionSwitchesTests: XCTestCase {
     func testCacheDisabledRestoresPreviousTwoTierBehaviour() {
         var cachedCalls = 0
         var fastCalls = 0
-        let result: String? = WindowHandleCapturePlan.capture(
+        let result: WindowHandleCaptureOutcome<String> = WindowHandleCapturePlan.capture(
             cachedEnabled: false,
             fastEnabled: true,
             cgWindowID: 7,
             justUnhid: false,
-            cached: { _ in cachedCalls += 1; return "cached" },
-            fast: { _ in fastCalls += 1; return "fast" },
-            fallback: { _ in "fallback" }
+            cached: { _ in cachedCalls += 1; return .found("cached") },
+            fast: { _ in fastCalls += 1; return .found("fast") },
+            fallback: { _ in .found("fallback") }
         )
 
-        XCTAssertEqual(result, "fast")
+        XCTAssertEqual(result.handle, "fast")
         XCTAssertEqual(cachedCalls, 0)
         XCTAssertEqual(fastCalls, 1)
     }
@@ -791,17 +762,17 @@ final class ActionExecutionSwitchesTests: XCTestCase {
     func testNoCGWindowIDGoesStraightToFallback() {
         var cachedCalls = 0
         var fastCalls = 0
-        let result: String? = WindowHandleCapturePlan.capture(
+        let result: WindowHandleCaptureOutcome<String> = WindowHandleCapturePlan.capture(
             cachedEnabled: true,
             fastEnabled: true,
             cgWindowID: nil,
             justUnhid: false,
-            cached: { _ in cachedCalls += 1; return "cached" },
-            fast: { _ in fastCalls += 1; return "fast" },
-            fallback: { _ in "fallback" }
+            cached: { _ in cachedCalls += 1; return .found("cached") },
+            fast: { _ in fastCalls += 1; return .found("fast") },
+            fallback: { _ in .found("fallback") }
         )
 
-        XCTAssertEqual(result, "fallback")
+        XCTAssertEqual(result.handle, "fallback")
         XCTAssertEqual(cachedCalls, 0)
         XCTAssertEqual(fastCalls, 0)
     }

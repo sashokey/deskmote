@@ -2,294 +2,167 @@ import AppKit
 
 @MainActor
 final class AppKitDashboard: NSView {
-    private let charge = NSTextField(labelWithString: "—")
-    private let source = NSTextField(labelWithString: "")
-    private let journalDate = NSTextField(labelWithString: "")
-    private let batteryImage = NSImageView()
-    private let chargeBar = NSProgressIndicator()
-    private let remainingLabel = NSTextField(labelWithString: "Remaining to 0%")
-    private let fullDurationLabel = NSTextField(labelWithString: "100% → 0%")
-    private let remaining = NSTextField(labelWithString: "—")
-    private let fullDuration = NSTextField(labelWithString: "—")
-    private let sessionHeading = NSTextField(labelWithString: "Discharge")
-    private let startLabel = NSTextField(labelWithString: "Discharge started")
-    private let elapsedLabel = NSTextField(labelWithString: "Discharge elapsed")
-    private let usedLabel = NSTextField(labelWithString: "Charge used")
-    private let rateLabel = NSTextField(labelWithString: "Average drain")
-    private let startValue = NSTextField(labelWithString: "—")
-    private let startCharge = NSTextField(labelWithString: "—")
-    private let forecastStartCharge = NSTextField(labelWithString: "—")
-    private let forecastStartTime = NSTextField(labelWithString: "—")
-    private let elapsed = NSTextField(labelWithString: "—")
-    private let forecastElapsed = NSTextField(labelWithString: "—")
-    private let used = NSTextField(labelWithString: "—")
-    private let rate = NSTextField(labelWithString: "—")
-    private let explanation = NSTextField(wrappingLabelWithString: "")
-    private let originNote = NSTextField(wrappingLabelWithString: "")
-    private let progress = NSProgressIndicator()
-    private let progressRow = NSStackView()
-    private let available = NSStackView()
-    private let compact = NSStackView()
-    private let batteryWatts = NSTextField(labelWithString: "")
-    private let inputWatts = NSTextField(labelWithString: "")
-    private let compactStatus = NSTextField(labelWithString: "External Power")
-    private let compactCharge = NSTextField(labelWithString: "")
-    private let powerStatus = NSTextField(labelWithString: "Battery history unavailable.")
-    private let scroll = NSScrollView()
+    private let charge = NSTextField(labelWithString: "")
+    private let status = NSTextField(labelWithString: "")
+    private let sampleDate = NSTextField(labelWithString: "")
+    private let symbol = NSImageView()
+    private let estimates = NSBox()
+    private let estimateFields = [Estimate(), Estimate()]
+    private let session = DetailCard(title: "Current Session")
+    private let forecast = DetailCard(title: "Forecast")
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        configure()
+    override var isFlipped: Bool { true }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        let descriptor = NSFont.systemFont(ofSize: 40, weight: .semibold).fontDescriptor
+        charge.font = NSFont(descriptor: descriptor.withDesign(.rounded) ?? descriptor, size: 40)
+        status.font = .systemFont(ofSize: 14, weight: .medium)
+        sampleDate.font = .systemFont(ofSize: 12)
+        sampleDate.textColor = .secondaryLabelColor
+        symbol.contentTintColor = .controlAccentColor
+        symbol.imageScaling = .scaleProportionallyUpOrDown
+        Self.configureCard(estimates)
+        estimateFields.forEach { estimates.addSubview($0.view) }
+        for view in [symbol, charge, status, sampleDate, estimates, session.view, forecast.view] { addSubview(view) }
     }
 
     required init?(coder: NSCoder) { nil }
 
-    var requiredContentHeight: CGFloat {
-        layoutSubtreeIfNeeded()
-        return scroll.documentView?.bounds.height ?? 0
-    }
-
-    func update(model: DashboardModel, isReadingHistory: Bool) {
-        available.isHidden = model.isCompact
-        compact.isHidden = !model.isCompact
-        charge.stringValue = model.recordedCharge.map(DashboardModel.percent) ?? "—"
-        source.stringValue = model.sourceLabel
-        journalDate.stringValue = model.asOf ?? ""
-        journalDate.isHidden = model.asOf == nil
-        chargeBar.isHidden = model.recordedCharge == nil
-        chargeBar.doubleValue = model.recordedCharge ?? 0
-        let level = Int(((model.recordedCharge ?? 0) / 25).rounded()) * 25
-        let symbol = model.isOnBattery ? "battery.\(level)percent" : "battery.100percent.bolt"
-        batteryImage.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        compactStatus.stringValue = model.powerHeading
-        if let date = model.asOf, let percent = model.recordedCharge {
-            compactCharge.stringValue = "\(date) · \(DashboardModel.percent(percent))"
-            compactCharge.isHidden = false
-        } else {
-            compactCharge.isHidden = true
-        }
-        batteryWatts.stringValue = model.batteryPower
-        inputWatts.stringValue = model.inputPower
-        powerStatus.isHidden = !model.historyUnavailable || isReadingHistory
-        remainingLabel.stringValue = model.isCharging ? "Time to Full" : "Remaining to 0%"
-        fullDurationLabel.stringValue = model.isCharging ? "0% → 100%" : "100% → 0%"
-        remaining.stringValue = model.remaining
-        fullDuration.stringValue = model.fullDuration
-        sessionHeading.stringValue = model.isCharging ? "Charging" : "Discharge"
-        startLabel.stringValue = model.startLabel
-        elapsedLabel.stringValue = model.isCharging ? "Charging elapsed" : "Discharge elapsed"
-        usedLabel.stringValue = model.isCharging ? "Charge added" : "Charge used"
-        rateLabel.stringValue = model.isCharging ? "Average charge rate" : "Average drain"
-        startValue.stringValue = model.startValue
-        startCharge.stringValue = model.startCharge
-        forecastStartCharge.stringValue = model.forecastStartCharge
-        forecastStartTime.stringValue = model.forecastStartTime
-        elapsed.stringValue = model.elapsed
-        forecastElapsed.stringValue = model.forecastElapsed
-        used.stringValue = model.chargeUsed
-        rate.stringValue = model.rate
-        explanation.stringValue = model.explanation
-        explanation.isHidden = model.explanation.isEmpty
-        originNote.stringValue = model.originNote ?? ""
-        originNote.isHidden = model.originNote == nil
-        progressRow.isHidden = !isReadingHistory
-        if isReadingHistory { progress.startAnimation(nil) } else { progress.stopAnimation(nil) }
+    func update(model: DashboardModel) {
+        charge.stringValue = model.percent
+        status.stringValue = model.status
+        sampleDate.stringValue = model.asOf ?? ""
+        sampleDate.isHidden = model.asOf == nil
+        symbol.image = NSImage(systemSymbolName: model.batterySymbol, accessibilityDescription: nil)
+        for (field, model) in zip(estimateFields, model.estimates) { field.update(model) }
+        session.update(model.session)
+        forecast.update(model.forecast)
         needsLayout = true
     }
 
-    private func configure() {
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.drawsBackground = false
-        addSubview(scroll)
-        let document = FlippedDocumentView()
-        document.translatesAutoresizingMaskIntoConstraints = false
-        scroll.documentView = document
-        let root = verticalStack(spacing: 24)
-        root.translatesAutoresizingMaskIntoConstraints = false
-        document.addSubview(root)
-        NSLayoutConstraint.activate([
-            scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scroll.topAnchor.constraint(equalTo: topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
-            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
-            root.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 24),
-            root.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -24),
-            root.topAnchor.constraint(equalTo: document.topAnchor, constant: 24),
-            root.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -24)
-        ])
-        available.orientation = .vertical
-        available.alignment = .leading
-        available.spacing = 24
-        root.addArrangedSubview(available)
-        available.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
+    override func layout() {
+        super.layout()
+        let inside = bounds.insetBy(dx: 24, dy: 27)
+        let gap: CGFloat = 20
+        let heroHeight: CGFloat = 90
+        let estimatesHeight: CGFloat = 112
+        let detailsHeight = max(0, (inside.height - heroHeight - estimatesHeight - 3 * gap) / 2)
 
-        let descriptor = NSFont.systemFont(ofSize: 40, weight: .semibold).fontDescriptor
-        charge.font = NSFont(descriptor: descriptor.withDesign(.rounded) ?? descriptor, size: 40)
-        source.textColor = .secondaryLabelColor
-        journalDate.textColor = .secondaryLabelColor
-        let headerText = verticalStack(spacing: 4, views: [charge, source, journalDate])
-        batteryImage.contentTintColor = .controlAccentColor
-        batteryImage.imageScaling = .scaleProportionallyUpOrDown
-        batteryImage.setAccessibilityElement(false)
-        batteryImage.widthAnchor.constraint(equalToConstant: 56).isActive = true
-        batteryImage.heightAnchor.constraint(equalToConstant: 36).isActive = true
-        let header = NSStackView(views: [batteryImage, headerText])
-        header.spacing = 16
-        header.alignment = .centerY
-        available.addArrangedSubview(header)
+        symbol.frame = CGRect(x: inside.minX, y: inside.minY + 22, width: 56, height: 36)
+        let headingLeft = inside.minX + 72
+        let headingWidth = max(0, inside.width - 72)
+        charge.frame = CGRect(x: headingLeft, y: inside.minY, width: headingWidth, height: 50)
+        status.frame = CGRect(x: headingLeft, y: inside.minY + 50, width: headingWidth, height: 18)
+        sampleDate.frame = CGRect(x: headingLeft, y: inside.minY + 70, width: headingWidth, height: 18)
 
-        chargeBar.style = .bar
-        chargeBar.isIndeterminate = false
-        chargeBar.maxValue = 100
-        chargeBar.setAccessibilityLabel("Battery charge")
-        addFullWidth(chargeBar, to: available)
+        estimates.frame = CGRect(x: inside.minX, y: inside.minY + heroHeight + gap,
+                                 width: inside.width, height: estimatesHeight)
+        let estimateArea = estimates.bounds.insetBy(dx: 16, dy: 15)
+        let columnSpacing: CGFloat = 16
+        let columnWidth = max(0, (estimateArea.width - columnSpacing) / 2)
+        for (index, field) in estimateFields.enumerated() {
+            field.layout(in: CGRect(x: estimateArea.minX + CGFloat(index) * (columnWidth + columnSpacing),
+                y: estimateArea.minY, width: columnWidth, height: estimateArea.height))
+        }
 
-        let fullColumn = estimateColumn(fullDurationLabel, value: fullDuration)
-        let estimates = NSStackView(views: [estimateColumn(remainingLabel, value: remaining), fullColumn])
-        estimates.distribution = .fillEqually
-        estimates.spacing = 24
-        estimates.alignment = .top
-        addFullWidth(card(containing: estimates), to: available)
+        let sessionFrame = CGRect(x: inside.minX, y: estimates.frame.maxY + gap, width: inside.width, height: detailsHeight)
+        session.layout(in: sessionFrame)
+        forecast.layout(in: sessionFrame.offsetBy(dx: 0, dy: detailsHeight + gap))
+    }
 
-        let sessionTitle = NSTextField(labelWithString: "Current Session")
-        sessionTitle.font = .systemFont(ofSize: 12, weight: .medium)
-        let details = verticalStack(spacing: 16)
-        let sessionReadings = sessionSection(sessionHeading, rows: [
-            (startLabel, startValue),
-            (NSTextField(labelWithString: "Starting charge"), startCharge),
-            (elapsedLabel, elapsed),
-            (usedLabel, used)
-        ])
-        let forecast = sessionSection(NSTextField(labelWithString: "Forecast"), rows: [
-            (NSTextField(labelWithString: "Forecast start time"), forecastStartTime),
-            (NSTextField(labelWithString: "Charge at forecast start"), forecastStartCharge),
-            (NSTextField(labelWithString: "Forecast elapsed"), forecastElapsed),
-            (rateLabel, rate)
-        ])
-        addFullWidth(sessionReadings, to: details)
-        addFullWidth(forecast, to: details)
-        let session = verticalStack(spacing: 8, views: [sessionTitle])
-        addFullWidth(card(containing: details), to: session)
-        addFullWidth(session, to: available)
+    private static func configureCard(_ card: NSBox) {
+        card.boxType = .custom
+        card.titlePosition = .noTitle
+        card.borderWidth = 0
+        card.cornerRadius = 12
+        card.fillColor = .controlColor
+        card.contentViewMargins = .zero
+    }
 
-        let footer = verticalStack(spacing: 8)
-        for label in [explanation, originNote] {
+    @MainActor
+    private final class Estimate {
+        let view = FlippedSection()
+        private let label = NSTextField(labelWithString: "")
+        private let value = NSTextField(labelWithString: "")
+        private let caption = NSTextField(labelWithString: "")
+
+        init() {
             label.font = .systemFont(ofSize: 12)
             label.textColor = .secondaryLabelColor
-            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            addFullWidth(label, to: footer)
-        }
-        addFullWidth(footer, to: available)
-        progress.style = .spinning
-        progress.controlSize = .small
-        progressRow.addArrangedSubview(progress)
-        let historyLabel = NSTextField(labelWithString: "Reading power history…")
-        historyLabel.font = .systemFont(ofSize: 11)
-        historyLabel.textColor = .secondaryLabelColor
-        progressRow.addArrangedSubview(historyLabel)
-        progressRow.spacing = 8
-
-        compact.orientation = .vertical
-        compact.alignment = .leading
-        compact.spacing = 14
-        compactStatus.font = .systemFont(ofSize: 16, weight: .semibold)
-        compact.addArrangedSubview(compactStatus)
-        compactCharge.textColor = .secondaryLabelColor
-        compact.addArrangedSubview(compactCharge)
-        let batteryLabel = NSTextField(labelWithString: "Battery")
-        batteryLabel.toolTip = "Power flowing into or out of the battery."
-        let inputLabel = NSTextField(labelWithString: "DC In")
-        inputLabel.toolTip = "Power received from the adapter."
-        let powerReadings = readingsGrid([(batteryLabel, batteryWatts), (inputLabel, inputWatts)])
-        powerReadings.rowAlignment = .none
-        powerReadings.yPlacement = .center
-        powerReadings.rowSpacing = 16
-        for label in [batteryLabel, inputLabel] {
-            label.font = .systemFont(ofSize: 14)
-        }
-        for value in [batteryWatts, inputWatts] {
             value.font = .monospacedDigitSystemFont(ofSize: 22, weight: .semibold)
-        }
-        addFullWidth(card(containing: powerReadings), to: compact)
-        powerStatus.font = .systemFont(ofSize: 12)
-        powerStatus.textColor = .secondaryLabelColor
-        addFullWidth(powerStatus, to: compact)
-        addFullWidth(compact, to: root)
-
-        root.addArrangedSubview(progressRow)
-        update(model: DashboardModel(snapshot: nil), isReadingHistory: false)
-    }
-
-    private func sessionSection(_ heading: NSTextField, rows: [(label: NSTextField, value: NSTextField)]) -> NSStackView {
-        heading.font = .systemFont(ofSize: 13, weight: .semibold)
-        let section = verticalStack(spacing: 8, views: [heading])
-        addFullWidth(readingsGrid(rows), to: section)
-        return section
-    }
-
-    private func readingsGrid(_ rows: [(label: NSTextField, value: NSTextField)]) -> NSGridView {
-        let grid = NSGridView(views: rows.map { [$0.label, $0.value] })
-        grid.rowSpacing = 14
-        grid.columnSpacing = 24
-        grid.column(at: 0).xPlacement = .leading
-        grid.column(at: 1).xPlacement = .trailing
-        for (label, value) in rows {
-            label.textColor = .secondaryLabelColor
-            value.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
             value.isSelectable = true
+            caption.font = .systemFont(ofSize: 11)
+            caption.textColor = .secondaryLabelColor
+            for field in [label, value, caption] { view.addSubview(field) }
         }
-        return grid
-    }
 
-    private func estimateColumn(_ label: NSTextField, value: NSTextField) -> NSStackView {
-        label.font = .systemFont(ofSize: 12)
-        label.textColor = .secondaryLabelColor
-        value.font = .monospacedDigitSystemFont(ofSize: 22, weight: .semibold)
-        value.isSelectable = true
-        return verticalStack(spacing: 8, views: [label, value])
-    }
-
-    private func verticalStack(spacing: CGFloat, views: [NSView] = []) -> NSStackView {
-        let stack = NSStackView(views: views)
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = spacing
-        return stack
-    }
-
-    private func addFullWidth(_ view: NSView, to stack: NSStackView) {
-        stack.addArrangedSubview(view)
-        view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-    }
-
-    private func card(containing content: NSView) -> NSView {
-        let wrapper = NSView()
-        let background = NSBox()
-        background.boxType = .custom
-        background.borderWidth = 0
-        background.cornerRadius = 12
-        background.fillColor = .controlColor
-        for child in [background, content] {
-            child.translatesAutoresizingMaskIntoConstraints = false
-            wrapper.addSubview(child)
+        func update(_ model: DashboardField) {
+            label.stringValue = model.label
+            value.stringValue = model.value
+            caption.stringValue = model.caption ?? ""
+            caption.isHidden = model.caption == nil
         }
-        NSLayoutConstraint.activate([
-            background.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
-            background.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
-            background.topAnchor.constraint(equalTo: wrapper.topAnchor),
-            background.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
-            content.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: 16),
-            content.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor, constant: -16),
-            content.topAnchor.constraint(equalTo: wrapper.topAnchor, constant: 16),
-            content.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor, constant: -16)
-        ])
-        return wrapper
+
+        func layout(in frame: CGRect) {
+            view.frame = frame
+            label.frame = CGRect(x: 0, y: 0, width: frame.width, height: 20)
+            value.frame = CGRect(x: 0, y: 24, width: frame.width, height: 32)
+            caption.frame = CGRect(x: 0, y: 60, width: frame.width, height: 18)
+        }
+    }
+
+    @MainActor
+    private final class DetailCard {
+        let view = NSBox()
+        private let section = FlippedSection()
+        private let heading: NSTextField
+        private let rows = (0..<4).map { _ in
+            (label: NSTextField(labelWithString: ""), value: NSTextField(labelWithString: ""))
+        }
+
+        init(title: String) {
+            heading = NSTextField(labelWithString: title)
+            heading.font = .systemFont(ofSize: 14, weight: .semibold)
+            AppKitDashboard.configureCard(view)
+            view.contentView = section
+            section.addSubview(heading)
+            for row in rows {
+                row.label.font = .systemFont(ofSize: 13)
+                row.label.textColor = .secondaryLabelColor
+                row.value.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+                row.value.alignment = .right
+                row.value.isSelectable = true
+                section.addSubview(row.label)
+                section.addSubview(row.value)
+            }
+        }
+
+        func update(_ fields: [DashboardField]) {
+            for (row, field) in zip(rows, fields) {
+                row.label.stringValue = field.label
+                row.value.stringValue = field.value
+            }
+        }
+
+        func layout(in frame: CGRect) {
+            view.frame = frame
+            section.frame = view.bounds
+            let inside = section.bounds.insetBy(dx: 16, dy: 15)
+            let headingHeight: CGFloat = 24
+            let rowHeight = max(0, (inside.height - headingHeight) / CGFloat(rows.count))
+            let columnWidth = max(0, (inside.width - 12) / 2)
+            heading.frame = CGRect(x: inside.minX, y: inside.minY, width: inside.width, height: headingHeight)
+            for (index, row) in rows.enumerated() {
+                let top = heading.frame.maxY + CGFloat(index) * rowHeight + 7
+                let height = max(0, rowHeight - 14)
+                row.label.frame = CGRect(x: inside.minX, y: top, width: columnWidth, height: height)
+                row.value.frame = CGRect(x: inside.maxX - columnWidth, y: top, width: columnWidth, height: height)
+            }
+        }
     }
 }
 
-private final class FlippedDocumentView: NSView {
+private final class FlippedSection: NSView {
     override var isFlipped: Bool { true }
 }

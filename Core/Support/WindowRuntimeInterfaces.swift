@@ -12,10 +12,12 @@ struct WindowFocusConfirmation: Sendable {
 struct WindowActionResult: Sendable {
     let success: Bool
     let focus: WindowFocusConfirmation?
+    let accessDenied: Bool
 
-    init(success: Bool, focus: WindowFocusConfirmation? = nil) {
-        self.success = success
-        self.focus = focus
+    init(success: Bool, focus: WindowFocusConfirmation? = nil, accessDenied: Bool = false) {
+        self.success = success && !accessDenied
+        self.focus = accessDenied ? nil : focus
+        self.accessDenied = accessDenied
     }
 }
 
@@ -35,8 +37,14 @@ extension WindowInventoryTracking {
     func acceptRestoredWindowFocus(_ focus: WindowFocusConfirmation, target: WindowActionIdentity) {}
 }
 
+enum WindowCommandFocus: Equatable, Sendable {
+    case focused
+    case unfocused
+    case accessDenied
+}
+
 protocol WindowActionExecuting: Sendable {
-    func hasNativeFocus(_ record: WindowRecord, cancellation: OperationCancellation) -> Bool
+    func hasNativeFocus(_ record: WindowRecord, cancellation: OperationCancellation) -> WindowCommandFocus
     func execute(_ request: PlatformActionRequest, snapshot: DockSnapshot,
                  forcedMinimizedPrior: Bool,
                  cancellation: OperationCancellation,
@@ -47,8 +55,8 @@ protocol WindowActionExecuting: Sendable {
 }
 
 extension WindowActionExecuting {
-    func hasNativeFocus(_ record: WindowRecord, cancellation: OperationCancellation) -> Bool {
-        !cancellation.isCancelled && record.status == .active
+    func hasNativeFocus(_ record: WindowRecord, cancellation: OperationCancellation) -> WindowCommandFocus {
+        !cancellation.isCancelled && record.status == .active ? .focused : .unfocused
     }
 
     func executeWithFocusConfirmation(_ request: PlatformActionRequest, snapshot: DockSnapshot,

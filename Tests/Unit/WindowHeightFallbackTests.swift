@@ -370,34 +370,28 @@ final class WindowHeightFallbackTests: XCTestCase {
                        CGRect(x: 200, y: 30, width: 700, height: 1018))
     }
 
-    static func verifyCaptureDuringHeldAX(
-        access: RuntimeAccessibilityAccess, during block: @MainActor () async -> Void
-    ) async {
-        let desktop = BehaviorDesktop()
-        let axEntered = Mutex(false)
-        let axRelease = DispatchSemaphore(value: 0)
-        let fixture = Fixture(desktop: desktop, readOverride: { element in
-            axEntered.withLock { $0 = true }
-            _ = axRelease.wait(timeout: .now() + 2)
-            return desktop.heightCommitFrame(element)
-        }, writeOverride: { _, _ in
-            access.call {
-                XCTFail("A held AX correction must not reach the setter after loss")
-                return .success
+    func testWindowScanProgressesDuringHeldAX() async {
+        let fixture = Fixture()
+        let entered = expectation(description: "AX read held")
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal(); fixture.controller.stop() }
+        fixture.inputs.withLock {
+            $0.nextRead = {
+                entered.fulfill()
+                _ = release.wait(timeout: .now() + 2)
             }
-        })
-        defer { axRelease.signal(); fixture.controller.stop() }
-        fixture.frames([(1001, Self.full, Self.full)])
-        await fixture.clock.tick()
-        let deadline = ContinuousClock.now + .seconds(1)
-        while !axEntered.withLock({ $0 }), ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(2))
         }
-        XCTAssertTrue(axEntered.withLock { $0 })
+        fixture.frames([(1001, Self.full, Self.clear)])
+        await fixture.clock.tick()
+        await fulfillment(of: [entered], timeout: 1)
         XCTAssertEqual(fixture.inputs.withLock { $0.snapshots }, 1)
-        await block()
-        axRelease.signal()
+        fixture.frames([(1002, Self.full, Self.full)])
+        await fixture.clock.tick()
+        XCTAssertEqual(fixture.inputs.withLock { $0.snapshots }, 2)
+        XCTAssertTrue(fixture.sizes.isEmpty)
+        release.signal()
         await fixture.controller.drainForTesting()
+        XCTAssertEqual(fixture.desktop.state.withLock { $0.writes }, ["1002:AXSize"])
     }
 
     func testPanelRestoredAfterStaleAdmissionIsRecheckedOnNextTick() async {

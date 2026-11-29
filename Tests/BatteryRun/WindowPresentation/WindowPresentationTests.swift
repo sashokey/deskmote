@@ -5,15 +5,16 @@ import Foundation
 @MainActor
 enum WindowSystem {
     static var activations = 0
-    static var controllerShows = 0
     static var keyShows = 0
     static var fallbackShows = 0
     static var controllers = 0
-    static var refreshes = 0
+    static var openedMonitors = 0
+    static var registeredWindows = 0
+    static var earlyStarts = 0
     static var foreground = false
     static weak var currentWindow: NSWindow?
 
-    static var presentations: Int { controllerShows + keyShows + fallbackShows }
+    static var presentations: Int { keyShows + fallbackShows }
 
     static func runMenuTracking(_ event: (@MainActor @Sendable () -> Void)? = nil) {
         let mode = RunLoop.Mode.eventTracking
@@ -49,8 +50,8 @@ final class NSApplication: NSObject {
 }
 
 @MainActor
-final class BatteryMonitor {
-    func refresh() { WindowSystem.refreshes += 1 }
+final class BatteryRuntimeMonitor {
+    static func production() -> BatteryRuntimeMonitor { BatteryRuntimeMonitor() }
 }
 
 @MainActor
@@ -78,17 +79,18 @@ public final class NSWindow {
 @MainActor
 final class BatteryWindowController {
     let window: NSWindow? = NSWindow()
-    let monitor: BatteryMonitor
 
-    init(monitor: BatteryMonitor) {
-        self.monitor = monitor
+    init(monitor: BatteryRuntimeMonitor) {
         WindowSystem.controllers += 1
         WindowSystem.currentWindow = window
     }
 
-    func showWindow(_ sender: Any?) {
-        WindowSystem.controllerShows += 1
-        WindowSystem.foreground = NSApplication.shared.isActive
+    func didPresent() {
+        WindowSystem.openedMonitors += 1
+        if WindowSystem.presentations != WindowSystem.openedMonitors ||
+            WindowSystem.registeredWindows != WindowSystem.openedMonitors {
+            WindowSystem.earlyStarts += 1
+        }
     }
 }
 
@@ -101,6 +103,7 @@ struct WindowPresentationTest {
         let module = BatteryRunModule(windowPresented: { window in
             if WindowSystem.presentations <= presented.count { failures.append("window was registered before presentation") }
             presented.append(window)
+            WindowSystem.registeredWindows += 1
         })
         let application = NSApplication.shared
 
@@ -154,8 +157,8 @@ struct WindowPresentationTest {
             failures.append("each presentation must register the same exact window once")
         }
 
-        if WindowSystem.refreshes != WindowSystem.presentations {
-            failures.append("refresh must run exactly once per actual presentation")
+        if WindowSystem.openedMonitors != WindowSystem.presentations || WindowSystem.earlyStarts != 0 {
+            failures.append("didPresent must run once after ordering and registration")
         }
 
         for failure in failures { print("FAIL \(failure)") }

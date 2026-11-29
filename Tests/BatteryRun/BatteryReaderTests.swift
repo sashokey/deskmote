@@ -1,65 +1,105 @@
 import Foundation
+import IOKit.ps
 
-let reportedWattsTests = [
-    TestCase(name: "Reported watts interprets encoded signed power and converts units") {
-        for value in [NSNumber(value: -7_800), NSNumber(value: UInt64(bitPattern: -7_800))] {
-            let result = BatteryReader.reportedWatts(
-                from: ["PowerTelemetryData": ["BatteryPower": value, "SystemPowerIn": 15_090]],
-                externalPower: true, isCharging: true, readSMC: { nil }
-            )
-            try expectNear(result.battery, -7.8, "battery milliwatts are signed")
-            try expectNear(result.input, 15.09, "input milliwatts converted to watts")
+let batteryHardwareTests = [
+    TestCase(name: "real IOKit reports internal charge and physical source when available") {
+        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let sources = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef],
+              sources.contains(where: { source in
+                  let description = IOPSGetPowerSourceDescription(info, source)?.takeUnretainedValue() as? [String: Any]
+                  return description?[kIOPSTypeKey] as? String == kIOPSInternalBatteryType
+                      && description?[kIOPSIsPresentKey] as? Bool == true
+              }) else { return }
+
+        let sampledAt = Date()
+        guard let reading = BatteryReader.read(sampledAt: sampledAt) else {
+            throw TestFailure.failed("the system reported an internal battery but the decoder returned no reading")
         }
-    },
-    TestCase(name: "Reported watts selects idle AC sensors and falls back per channel") {
-        let properties = ["PowerTelemetryData": ["BatteryPower": -7_800, "SystemPowerIn": 15_090]]
-        let partial = BatteryReader.reportedWatts(from: properties, externalPower: true, isCharging: false) {
-            PowerWatts(battery: 0, input: -.infinity)
-        }
-        try expectNear(partial.battery, 0, "a reported zero is valid")
-        try expectNear(partial.input, 15.09, "nonfinite input falls back")
-        let other = BatteryReader.reportedWatts(from: properties, externalPower: true, isCharging: false) {
-            PowerWatts(battery: .nan, input: 10)
-        }
-        try expectNear(other.battery, -7.8, "battery fallback is independent")
-        try expectNear(other.input, 10, "reported SMC input takes precedence when idle")
-        let negativeInput = BatteryReader.reportedWatts(from: properties, externalPower: true, isCharging: false) {
-            PowerWatts(battery: nil, input: -1)
-        }
-        try expectNear(negativeInput.input, 15.09, "negative SMC input falls back")
-    },
-    TestCase(name: "Reported watts ignores input and idle AC sensors on battery") {
-        var queriedSMC = false
-        let result = BatteryReader.reportedWatts(
-            from: ["PowerTelemetryData": ["BatteryPower": -7_800, "SystemPowerIn": 0]],
-            externalPower: false, isCharging: false
-        ) {
-            queriedSMC = true
-            return PowerWatts(battery: 15, input: 20)
-        }
-        try expect(!queriedSMC && result.input == nil, "AC sensor data do not apply on battery")
-        try expectNear(result.battery, -7.8, "reported battery power remains available")
-    },
-    TestCase(name: "Reported watts declines invalid telemetry and never multiplies voltage and current") {
-        for input: NSNumber in [NSNumber(value: -1), NSNumber(value: Double.infinity), NSNumber(value: true)] {
-            let result = BatteryReader.reportedWatts(
-                from: ["PowerTelemetryData": ["BatteryPower": true, "SystemPowerIn": input]],
-                externalPower: true, isCharging: true, readSMC: { nil }
-            )
-            try expect(result.battery == nil && result.input == nil, "wrong values are unavailable")
-        }
-        let unreported = BatteryReader.reportedWatts(
-            from: ["Voltage": 4000, "InstantAmperage": 2500],
-            externalPower: true, isCharging: true, readSMC: { nil }
-        )
-        try expect(unreported.battery == nil && unreported.input == nil, "derived power is not reported by the system")
+        try expect((0...100).contains(reading.point.percent) && reading.point.date == sampledAt,
+                   "the present battery supplies a valid current percentage and timestamp")
+        try expect(reading.supply == .battery || reading.supply == .external, "the physical source is recognized")
     },
 ]
 
-let batteryHardwareTests = [
-    TestCase(name: "real IOKit reports finite watt values when available") {
-        let watts = BatteryReader.readWatts()
-        try expect(watts.battery?.isFinite != false, "battery watts are finite when reported")
-        try expect(watts.input.map { $0.isFinite && $0 >= 0 } != false, "input watts are finite and nonnegative when reported")
+private func batteryDescriptor(current: Any = 39, maximum: Any = 65, source: String = kIOPSBatteryPowerValue) -> [String: Any] {
+    [
+        kIOPSTypeKey: kIOPSInternalBatteryType,
+        kIOPSIsPresentKey: true,
+        kIOPSPowerSourceStateKey: source,
+        kIOPSCurrentCapacityKey: current,
+        kIOPSMaxCapacityKey: maximum,
+        kIOPSIsChargingKey: false,
+        kIOPSIsChargedKey: false,
+        kIOPSTimeToEmptyKey: 70,
+        kIOPSTimeToFullChargeKey: 40,
+    ]
+}
+
+private let readerSampleTime = Date(timeIntervalSince1970: 1_705_000_000)
+
+let batteryRewriteReaderTests = [
+    TestCase(name: "Battery Rewrite Reader zero-and-invalid") {
+        let validZero = batteryDescriptor(current: 0, maximum: 100)
+        let booleanCapacity = batteryDescriptor(current: true, maximum: 100)
+        try expect(BatteryReader.decode(validZero, sampledAt: readerSampleTime)?.point.percent == 0, "valid zero is a live reading")
+        try expect(BatteryReader.decode(booleanCapacity, sampledAt: readerSampleTime) == nil, "a Boolean is not a capacity")
+        let invalid: [(Any, Any)] = [(-1, 100), (101, 100), (40, 0), (39.5, 65), (0, true), (0, Int64(Int32.max) + 1)]
+        for (current, maximum) in invalid {
+            let descriptor = batteryDescriptor(current: current, maximum: maximum)
+            try expect(BatteryReader.decode(descriptor, sampledAt: readerSampleTime) == nil, "invalid capacity must be rejected")
+        }
+    },
+    TestCase(name: "Battery Rewrite Reader units-and-timestamp") {
+        let reading = BatteryReader.decode(batteryDescriptor(), sampledAt: readerSampleTime)
+        try expectNear(reading?.point.percent, 60, "valid charge respects the reported maximum capacity")
+        try expect(reading?.point.date == readerSampleTime, "sample time is preserved")
+        try expect(reading?.systemETASeconds == 4200, "positive discharge ETA is reported in minutes")
+    },
+    TestCase(name: "Battery Rewrite Reader internal-only") {
+        var invalid = [[String: Any]]()
+        for (key, value) in [(kIOPSTypeKey, "UPS"), (kIOPSPowerSourceStateKey, "Unknown")] {
+            var descriptor = batteryDescriptor()
+            descriptor[key] = value
+            invalid.append(descriptor)
+        }
+        let values: [Any?] = [nil, false, 1]
+        for presence in values {
+            var descriptor = batteryDescriptor()
+            descriptor[kIOPSIsPresentKey] = presence
+            invalid.append(descriptor)
+        }
+        for descriptor in invalid {
+            try expect(BatteryReader.decode(descriptor, sampledAt: readerSampleTime) == nil, "only a confirmed internal battery is accepted")
+        }
+    },
+    TestCase(name: "Battery Rewrite Reader source-and-eta") {
+        var descriptor = batteryDescriptor()
+        let battery = BatteryReader.decode(descriptor, sampledAt: readerSampleTime)
+        try expect(battery?.supply == .battery && battery?.systemETASeconds == 4200, "on battery uses Time to Empty")
+        descriptor = batteryDescriptor(source: kIOPSACPowerValue)
+        let idle = BatteryReader.decode(descriptor, sampledAt: readerSampleTime)
+        try expect(idle?.supply == .external && idle?.systemETASeconds == nil, "idle AC has no applicable system ETA")
+        descriptor[kIOPSIsChargingKey] = nil
+        try expect(BatteryReader.decode(descriptor, sampledAt: readerSampleTime)?.systemETASeconds == nil, "missing charging flag cannot imply an ETA")
+        descriptor[kIOPSIsChargingKey] = true
+        try expect(BatteryReader.decode(descriptor, sampledAt: readerSampleTime)?.systemETASeconds == 2400, "charging uses Time to Full Charge")
+        let invalid: [Any] = [-1, 0, 0.5, true, Int64(Int32.max) + 1]
+        for value in invalid {
+            descriptor[kIOPSTimeToFullChargeKey] = value
+            let reading = BatteryReader.decode(descriptor, sampledAt: readerSampleTime)
+            try expect(reading?.point.percent == 60 && reading?.systemETASeconds == nil, "invalid ETA does not invalidate the gauge")
+        }
+    },
+    TestCase(name: "Battery Rewrite Reader completion-bit") {
+        var descriptor = batteryDescriptor(current: 100, maximum: 100, source: kIOPSACPowerValue)
+        let incomplete = BatteryReader.decode(descriptor, sampledAt: readerSampleTime)
+        descriptor[kIOPSIsChargedKey] = true
+        let complete = BatteryReader.decode(descriptor, sampledAt: readerSampleTime)
+        try expect(incomplete != complete && incomplete?.isCharged == false && complete?.isCharged == true,
+                   "a change to the completion bit is a change to the reading")
+        descriptor[kIOPSIsChargedKey] = 1
+        descriptor[kIOPSIsChargingKey] = 1
+        let invalid = BatteryReader.decode(descriptor, sampledAt: readerSampleTime)
+        try expect(invalid != nil && invalid?.isCharged == nil && invalid?.isCharging == nil, "numeric flags are unknown")
     },
 ]

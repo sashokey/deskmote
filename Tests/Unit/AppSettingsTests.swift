@@ -4,6 +4,32 @@ import XCTest
 
 @MainActor
 final class SettingsCoordinatorTests: XCTestCase {
+    func testTaskbarTransparencyDefaultsToTrueAndPersistsBothValues() throws {
+        let suite = "DeskMote.Transparency.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("retained", forKey: "legacy-key")
+        let launch = LaunchServiceStub(state: .off)
+        var settings = SettingsCoordinator(launchAtLoginService: launch, defaults: defaults)
+        let key = "deskmote.taskbar.transparent"
+        XCTAssertNil(defaults.object(forKey: key))
+        XCTAssertTrue(settings.isTaskbarTransparent)
+
+        for value in [false, true] {
+            var storedBeforePublication: Bool?
+            let token = settings.$isTaskbarTransparent.dropFirst().sink { _ in
+                storedBeforePublication = defaults.object(forKey: key) as? Bool
+            }
+            settings.setTaskbarTransparent(value)
+            XCTAssertEqual(storedBeforePublication, value)
+            XCTAssertEqual(defaults.object(forKey: key) as? Bool, value)
+            withExtendedLifetime(token) {}
+            settings = SettingsCoordinator(launchAtLoginService: launch, defaults: defaults)
+            XCTAssertEqual(settings.isTaskbarTransparent, value)
+            XCTAssertEqual(defaults.string(forKey: "legacy-key"), "retained")
+        }
+    }
+
     func testLaunchStateWaitsForTheServiceAndTracksItsChanges() async {
         let launch = LaunchServiceStub(state: .off)
         let coordinator = SettingsCoordinator(launchAtLoginService: launch)
@@ -101,7 +127,7 @@ final class SettingsCoordinatorTests: XCTestCase {
 }
 
 @MainActor
-private final class LaunchServiceStub: LaunchAtLoginServicing {
+final class LaunchServiceStub: LaunchAtLoginServicing {
     var state: LaunchAtLoginState
     var stateAfterSet: LaunchAtLoginState?
     var setError: Error?
@@ -193,6 +219,76 @@ final class StatusMenuControllerTests: XCTestCase {
         let coordinator = SettingsCoordinator(launchAtLoginService: launch)
         return StatusMenuController(settingsCoordinator: coordinator,
                                     statusItem: item, modules: modules, quit: quit)
+    }
+
+    func testOnlyBackgroundMenuAddsTheTransparencyItem() async throws {
+        _ = NSApplication.shared
+        let suite = "DeskMote.BackgroundMenu.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let launch = LaunchServiceStub(state: .off)
+        let settings = SettingsCoordinator(launchAtLoginService: launch, defaults: defaults)
+        let item = StatusItem()
+        var moduleStarts = 0
+        var shownUtilities = 0
+        let module = DeskMoteModuleToggle(id: "test-menu", title: "Test Module", defaults: defaults,
+            start: { _ in moduleStarts += 1; return .running }, stop: {})
+        let controller = StatusMenuController(settingsCoordinator: settings, statusItem: item,
+            modules: [.toggle(module), .utility(title: "Test Utility", show: { shownUtilities += 1 })])
+        let status = try XCTUnwrap(item.menu)
+        let background = controller.taskbarBackgroundMenu
+        let transparency = try XCTUnwrap(background.item(withTitle: "Transparent Taskbar"))
+        XCTAssertFalse(status === background)
+        XCTAssertEqual(background.items.prefix(3).map(\.title),
+                       ["Open at Login", "Hide Status Bar Icon", "Transparent Taskbar"])
+        XCTAssertEqual(background.items.filter { $0 !== transparency }.map(\.title), status.items.map(\.title))
+        XCTAssertNil(status.item(withTitle: "Transparent Taskbar"))
+        XCTAssertEqual(transparency.state, .on)
+
+        func send(_ menuItem: NSMenuItem) throws {
+            XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(menuItem.action), to: menuItem.target, from: menuItem))
+        }
+        for value in [false, true] {
+            try send(transparency)
+            XCTAssertEqual(settings.isTaskbarTransparent, value)
+            XCTAssertEqual(transparency.state, value ? .on : .off)
+            controller.menuWillOpen(status)
+            controller.menuWillOpen(background)
+            XCTAssertEqual(settings.isTaskbarTransparent, value)
+        }
+
+        XCTAssertFalse(status.items[0] === background.items[0])
+        XCTAssertFalse(status.items[1] === background.items[1])
+        try send(background.items[1])
+        XCTAssertEqual(status.items[1].state, .on)
+        XCTAssertEqual(background.items[1].state, .on)
+        try send(status.items[1])
+        XCTAssertEqual(status.items[1].state, .off)
+        XCTAssertEqual(background.items[1].state, .off)
+
+        let statusModule = try XCTUnwrap(status.item(withTitle: "Test Module"))
+        let backgroundModule = try XCTUnwrap(background.item(withTitle: "Test Module"))
+        XCTAssertFalse(statusModule === backgroundModule)
+        try send(backgroundModule)
+        XCTAssertEqual(statusModule.state, .on)
+        try send(statusModule)
+        XCTAssertEqual(backgroundModule.state, .off)
+        XCTAssertEqual(moduleStarts, 1)
+        try send(XCTUnwrap(status.item(withTitle: "Test Utility")))
+        try send(XCTUnwrap(background.item(withTitle: "Test Utility")))
+        XCTAssertEqual(shownUtilities, 2)
+
+        for (menu, value) in [(background, true), (status, false)] {
+            let loginItem = menu.items[0]
+            let deadline = ContinuousClock.now + .seconds(1)
+            while !loginItem.isEnabled, ContinuousClock.now < deadline { await Task.yield() }
+            try send(loginItem)
+            let applied = ContinuousClock.now + .seconds(1)
+            while status.items[0].state != (value ? .on : .off), ContinuousClock.now < applied { await Task.yield() }
+            XCTAssertEqual(status.items[0].state, value ? .on : .off)
+            XCTAssertEqual(background.items[0].state, value ? .on : .off)
+        }
+        XCTAssertEqual(launch.requests, [true, false])
     }
 
     func testModuleMenuUsesNativeSectionsAndDispatchesOnlySelectedActions() throws {

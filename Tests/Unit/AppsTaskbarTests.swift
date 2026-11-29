@@ -370,6 +370,57 @@ final class AppsTaskbarTests: XCTestCase {
         XCTAssertGreaterThan(selection.alphaValue, 0)
     }
 
+    func testOpaqueSurfaceKeepsAppsLegibleAndAttached() throws {
+        let rect = CGRect(x: 0, y: 0, width: 200, height: 32)
+        let host = RecordingPopupPanel(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: true)
+        host.isReleasedWhenClosed = false
+        defer { host.close() }
+        host.appearance = NSAppearance(named: .aqua)
+        let bar = TaskbarView(frame: rect)
+        host.contentView = bar
+        let store = makeAppsFixtureStore(applicationDirectories: [], runningApplicationSnapshot: { [] })
+        let popup = makePopup()
+        let module = AppsModule(store: store, appearance: appsTaskbarAppearance,
+            makePanel: { _ in preconditionFailure("Fixture popup owns the panel") },
+            makeMenuItem: TaskbarNativeMenuFactory.actionItem, observeWorkspace: false, reduceMotion: { true },
+            makePopup: { popup })
+        let factory = makeFullLeadingSlotFactory(module: module)
+        var updates: [NSWindow?] = []
+        bar.taskbarContent.installLeadingSlot { slotHost in
+            let slot = factory(slotHost)
+            return TaskbarLeadingSlot(view: slot.view, leadingInset: slot.leadingInset, isPresented: slot.isPresented,
+                update: { bounds, window in
+                    updates.append(window)
+                    slot.update(bounds, window)
+                }, dismiss: slot.dismiss)
+        }
+        let button = try XCTUnwrap(bar.taskbarContent.subviews.compactMap { $0 as? NSButton }
+            .first { $0.accessibilityIdentifier() == "DeskMote.Apps" })
+        updates.removeAll()
+        bar.setTaskbarTransparent(false)
+        bar.layoutSubtreeIfNeeded()
+        XCTAssertEqual(button.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]), .darkAqua)
+        let bitmap = try XCTUnwrap(button.bitmapImageRepForCachingDisplay(in: button.bounds))
+        button.effectiveAppearance.performAsCurrentDrawingAppearance {
+            button.cacheDisplay(in: button.bounds, to: bitmap)
+        }
+        let bright = (0..<bitmap.pixelsHigh).reduce(0) { count, y in
+            count + (0..<bitmap.pixelsWide).filter { x in
+                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+                return color.alphaComponent > 0.5 && color.redComponent > 0.55
+            }.count
+        }
+        XCTAssertGreaterThan(bright, 10)
+        bar.setTaskbarTransparent(true)
+        bar.layoutSubtreeIfNeeded()
+        XCTAssertFalse(updates.isEmpty)
+        XCTAssertTrue(updates.allSatisfy { $0 === host })
+        XCTAssertTrue(button.window === host)
+        XCTAssertTrue(bar.taskbarContent.subviews.contains { $0 === button })
+        XCTAssertEqual(host.appearance?.name, .aqua)
+        XCTAssertFalse(host.isVisible)
+    }
+
     func testAppsButtonGlyphIsCenteredInTheRenderedHoverAtBothScales() throws {
         let content = TaskbarContentView(frame: CGRect(x: 0, y: 0, width: 200, height: 32))
         content.appearance = NSAppearance(named: .darkAqua)

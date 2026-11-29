@@ -1,6 +1,6 @@
 {
-  "version": "v8",
+  "version": "v9",
   "draft": false,
   "prerelease": false,
-  "notes": "- Apps closes on an outside primary click while passing the click through. Choosing an app starts closing the menu as it brings the app forward. An app that quits independently only updates the running row. Apps is included in Full.\n- The taskbar adjusts windows that cover it using a single 100 ms scan. The scan also handles windows that settle lower than the top of the working area. Finder windows are tracked alongside other open windows.\n- Shift–Command now observes its shortcut through a passive event tap. A confirmed Accessibility loss stops new Accessibility operations and triggers DeskMote's shutdown.\n- Show Battery Runtime Estimates uses macOS power-history records and shows the time of the estimate. Refresh rereads the system records on demand.\n- Removed the air quality widget, the development product, built-in diagnostic logging, and the development automation interface.\n\nApple silicon app for macOS 27 or later. The installable ZIP is ad hoc signed."
+  "notes": "- Keep DeskMote running when macOS refuses an Accessibility operation. Command Shift manages its own passive tap.\n- Add the persistent Transparent Taskbar setting for all displays in the taskbar background menu (#5).\n- Animate the lower Apps row as running apps appear and disappear, with matching hit targets and Reduce Motion support.\n- Restore search focus and hover tooltips after quitting the foreground app from Apps (#4).\n- Replace Battery Run with a fixed-size window for live charge, power status, session details, and dated forecasts.\n- Update the repository's maintenance and verification instructions."
 }

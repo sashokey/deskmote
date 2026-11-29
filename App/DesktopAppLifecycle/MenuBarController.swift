@@ -19,25 +19,13 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     private let statusItem: any StatusItemPresenting
     private let quit: @MainActor () -> Void
     private let modules: [DeskMoteModule]
-    private lazy var toggleItems: [NSMenuItem] = modules.compactMap { module in
-        guard case let .toggle(toggle) = module else { return nil }
-        let item = TaskbarNativeMenuFactory.actionItem(title: toggle.title, action: toggle.choose)
-        toggle.$isRunning
-            .sink { [weak item] running in item?.state = running ? .on : .off }
-            .store(in: &subscriptions)
-        return item
-    }
-    private lazy var utilityItems = modules.compactMap { module -> NSMenuItem? in
-        guard case let .utility(title, show) = module else { return nil }
-        return TaskbarNativeMenuFactory.actionItem(title: title, action: show)
-    }
-    private lazy var menu = TaskbarNativeMenuFactory.statusMenu(
-        launchAtLogin: launchAtLoginItem, hideStatusBarIcon: hideStatusBarIconItem,
-        input: toggleItems, utilities: utilityItems, quit: quit
-    )
     private let settingsCoordinator: SettingsCoordinator
-    private let launchAtLoginItem = NSMenuItem(title: String(localized: "Open at Login"), action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
-    private let hideStatusBarIconItem = NSMenuItem(title: String(localized: "Hide Status Bar Icon"), action: #selector(toggleStatusBarIcon), keyEquivalent: "")
+    private lazy var menu = makeMenu()
+    private(set) lazy var taskbarBackgroundMenu = makeMenu(transparentTaskbar: transparencyItem)
+    private let transparencyItem = NSMenuItem(title: String(localized: "Transparent Taskbar"),
+        action: #selector(toggleTaskbarTransparency), keyEquivalent: "")
+    private var launchAtLoginItems: [NSMenuItem] = []
+    private var hideStatusBarIconItems: [NSMenuItem] = []
     private var subscriptions = Set<AnyCancellable>()
     private var refreshTask: Task<Void, Never>?
     private var launchActionTask: Task<Void, Never>?
@@ -59,21 +47,49 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         image?.isTemplate = true
         statusItem.configureButtonImage(image)
         statusItem.menu = menu
-        menu.delegate = self
-        menu.autoenablesItems = false
-
-        launchAtLoginItem.target = self
-        hideStatusBarIconItem.target = self
+        transparencyItem.target = self
+        _ = taskbarBackgroundMenu
         updateStatusBarIconState()
 
+        settingsCoordinator.$isTaskbarTransparent
+            .sink { [weak transparencyItem] value in transparencyItem?.state = value ? .on : .off }
+            .store(in: &subscriptions)
         settingsCoordinator.$launchAtLoginState
             .sink { [weak self] state in self?.updateLaunchAtLogin(state) }
             .store(in: &subscriptions)
         refreshSystemState()
     }
 
+    private func makeMenu(transparentTaskbar: NSMenuItem? = nil) -> NSMenu {
+        let launch = NSMenuItem(title: String(localized: "Open at Login"),
+            action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
+        let hide = NSMenuItem(title: String(localized: "Hide Status Bar Icon"),
+            action: #selector(toggleStatusBarIcon), keyEquivalent: "")
+        launch.target = self
+        hide.target = self
+        launchAtLoginItems.append(launch)
+        hideStatusBarIconItems.append(hide)
+
+        let input: [NSMenuItem] = modules.compactMap { module in
+            guard case let .toggle(toggle) = module else { return nil }
+            let item = TaskbarNativeMenuFactory.actionItem(title: toggle.title, action: toggle.choose)
+            toggle.$isRunning
+                .sink { [weak item] running in item?.state = running ? .on : .off }
+                .store(in: &subscriptions)
+            return item
+        }
+        let utilities: [NSMenuItem] = modules.compactMap { module in
+            guard case let .utility(title, show) = module else { return nil }
+            return TaskbarNativeMenuFactory.actionItem(title: title, action: show)
+        }
+        let menu = TaskbarNativeMenuFactory.statusMenu(launchAtLogin: launch, hideStatusBarIcon: hide,
+            transparentTaskbar: transparentTaskbar, input: input, utilities: utilities, quit: quit)
+        menu.delegate = self
+        return menu
+    }
+
     func popUpFromTaskbar(with event: NSEvent, in view: NSView) {
-        NSMenu.popUpContextMenu(menu, with: event, for: view)
+        NSMenu.popUpContextMenu(taskbarBackgroundMenu, with: event, for: view)
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -95,22 +111,23 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         updateStatusBarIconState()
     }
 
+    @objc private func toggleTaskbarTransparency() {
+        settingsCoordinator.setTaskbarTransparent(!settingsCoordinator.isTaskbarTransparent)
+    }
+
     private func updateStatusBarIconState() {
-        hideStatusBarIconItem.state = statusItem.isVisible ? .off : .on
+        let state: NSControl.StateValue = statusItem.isVisible ? .off : .on
+        hideStatusBarIconItems.forEach { $0.state = state }
     }
 
     private func updateLaunchAtLogin(_ state: LaunchAtLoginState?) {
-        guard let state else {
-            launchAtLoginItem.toolTip = nil
-            launchAtLoginItem.isEnabled = false
-            launchAtLoginItem.state = .off
-            return
+        let presentation = state.map(LaunchAtLoginMenuPresentation.init(state:))
+        for item in launchAtLoginItems {
+            if let presentation { item.title = presentation.title }
+            item.toolTip = presentation?.help
+            item.isEnabled = presentation?.isEnabled ?? false
+            item.state = presentation?.isChecked == true ? .on : .off
         }
-        let presentation = LaunchAtLoginMenuPresentation(state: state)
-        launchAtLoginItem.title = presentation.title
-        launchAtLoginItem.toolTip = presentation.help
-        launchAtLoginItem.isEnabled = presentation.isEnabled
-        launchAtLoginItem.state = presentation.isChecked ? .on : .off
     }
 
     private func refreshSystemState() {

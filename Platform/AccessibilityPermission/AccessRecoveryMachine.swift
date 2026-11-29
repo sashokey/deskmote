@@ -34,8 +34,6 @@ enum PermissionEffect: Equatable {
     case stopPermissionEpisode
     case requestSystemPrompt
     case recheckNow
-    case startWatchdog
-    case stopWatchdog
     case terminateSelf
 }
 
@@ -56,10 +54,10 @@ struct PermissionRecoveryMachine: Equatable {
         switch event {
         case .terminationRequested:
             phase = .terminating
-            return [.stopWatchdog, .stopPermissionEpisode]
+            return [.stopPermissionEpisode]
         case .quitRequested:
             phase = .terminating
-            return [.stopWatchdog, .stopPermissionEpisode, .terminateSelf]
+            return [.stopPermissionEpisode, .terminateSelf]
         case let .launched(location, trusted):
             guard phase == .idle else { return [] }
             if location.isTransient {
@@ -68,7 +66,7 @@ struct PermissionRecoveryMachine: Equatable {
             }
             if trusted {
                 phase = .running
-                return [.setActivationPolicy(.accessory), .startApp, .startWatchdog]
+                return [.setActivationPolicy(.accessory), .startApp]
             }
             episodeCounter &+= 1
             phase = .onboarding(episode: episodeCounter)
@@ -77,7 +75,7 @@ struct PermissionRecoveryMachine: Equatable {
         case let .grantObserved(episode):
             guard phase == .onboarding(episode: episode) else { return [] }
             phase = .running
-            return [.stopPermissionEpisode, .closeGuide, .setActivationPolicy(.accessory), .startApp, .startWatchdog]
+            return [.stopPermissionEpisode, .closeGuide, .setActivationPolicy(.accessory), .startApp]
         case .recheckRequested:
             guard case .onboarding = phase else { return [] }
             return [.recheckNow]

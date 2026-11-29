@@ -326,6 +326,79 @@ final class PanelLifecycleTests: XCTestCase {
         XCTAssertNil(coordinator.visibleTaskbarFrame)
     }
 
+    func testTaskbarTransparencyUpdatesExistingAndReconnectedPanels() async throws {
+        _ = NSApplication.shared
+        guard let screen = NSScreen.main ?? NSScreen.screens.first,
+              let display = DisplayIdentity.uuidString(for: screen) else {
+            throw XCTSkip("An AppKit screen is required by the detached panel fixture")
+        }
+        let defaultsName = "DeskMote.PanelTransparency.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        defaults.set(false, forKey: "deskmote.taskbar.transparent")
+        let settings = SettingsCoordinator(launchAtLoginService: LaunchServiceStub(state: .off), defaults: defaults)
+        let menu = StatusMenuController(settingsCoordinator: settings, statusItem: BehaviorStatusItem())
+        let runtime = AppRuntime(tracker: PanelInventory())
+        let table = WindowDisplayAttribution.Table(displays: [.init(uuid: display, cgFrame: screen.frame)], primaryUUID: nil)
+        let two = ScreenTopologySnapshot(physicalDisplayCount: 2, identifiedDisplayUUIDs: [display], attributionTable: table)
+        var topology = two
+        let layouts: TaskbarSpaceStore.Layouts = ["Main": .init(orderedSpaceIDs: [1], fullscreenSpaceIDs: [], currentSpaceID: 1)]
+        var modesAtPresentation: [Bool] = []
+        let orchestrator = TaskbarScreenOrchestrator(runtime: runtime, stripOrderStore: StripOrderStore(defaults: defaults),
+            displayTopologyStore: DisplayTopologyStore(initialSnapshot: topology),
+            spaceStore: TaskbarSpaceStore(read: { _ in .init(layouts: layouts) }, notifications: NotificationCenter()),
+            topologySnapshotProvider: { topology }, startCoordinator: { coordinator in
+                guard coordinator.setupDockPanel(makeDockPanel: { frame in
+                    let panel = DetachedDockPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: true)
+                    panel.onOrderFront = { [weak coordinator] in
+                        if let mode = coordinator?.taskbarView?.isTaskbarTransparent { modesAtPresentation.append(mode) }
+                    }
+                    return panel
+                }) else { return false }
+                coordinator.presentInitialPanels()
+                return true
+            }, windowAdjustmentEnabled: false)
+        defer { orchestrator.suspendAndRelease(); runtime.stop() }
+        runtime.start()
+        orchestrator.bindTaskbarTransparency(to: settings)
+        orchestrator.start()
+        await waitUntil { modesAtPresentation.count == 2 }
+        XCTAssertEqual(modesAtPresentation, [false, false])
+
+        let firstPanels = try orchestrator.units.map { try XCTUnwrap($0.coordinator.dockPanel) }
+        let contents = try orchestrator.units.map { try XCTUnwrap($0.coordinator.taskbarView?.taskbarContent) }
+        let window = WindowRecord(id: .init(rawValue: "test"), appID: .init(rawValue: "editor"), pid: 42,
+            bundleIdentifier: "test.editor", title: "Editor", bounds: CGRect(x: 0, y: 30, width: 300, height: 200),
+            status: .inactive, cgWindowID: 42, groupID: "test")
+        let presentation = TaskbarWindowPresentation(item: StripItem(record: window), title: window.title, isActive: false)
+        for content in contents {
+            content.update(groups: [.init(id: "editor", name: "Editor", windows: [presentation])])
+        }
+        let buttons = try contents.map { try XCTUnwrap($0.buttonViews.values.first) }
+        let action = try XCTUnwrap(menu.taskbarBackgroundMenu.item(withTitle: "Transparent Taskbar"))
+        for value in [true, false] {
+            XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(action.action), to: action.target, from: action))
+            XCTAssertEqual(settings.isTaskbarTransparent, value)
+            for (i, unit) in orchestrator.units.enumerated() {
+                XCTAssertTrue(unit.coordinator.dockPanel === firstPanels[i])
+                XCTAssertTrue(unit.coordinator.taskbarView?.taskbarContent === contents[i])
+                XCTAssertTrue(contents[i].buttonViews.values.first === buttons[i])
+                XCTAssertEqual(unit.coordinator.taskbarView?.isTaskbarTransparent, value)
+            }
+        }
+
+        topology = ScreenTopologySnapshot(physicalDisplayCount: 1, identifiedDisplayUUIDs: [], attributionTable: .empty)
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        XCTAssertEqual(orchestrator.units.map(\.key), [nil])
+        let beforeReconnect = modesAtPresentation.count
+        topology = two
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        await waitUntil { modesAtPresentation.count > beforeReconnect }
+        XCTAssertEqual(Array(modesAtPresentation.dropFirst(beforeReconnect)), [false])
+        let restored = try XCTUnwrap(orchestrator.units.first(where: { $0.key == display })?.coordinator.dockPanel)
+        XCTAssertFalse(firstPanels.contains { $0 === restored })
+    }
+
     func testDisplayDisconnectAndReconnectRebuildUnitsWithoutShowingPanels() {
         var snapshot = ScreenTopologySnapshot(physicalDisplayCount: 0, identifiedDisplayUUIDs: [], attributionTable: .empty)
         var starts = 0

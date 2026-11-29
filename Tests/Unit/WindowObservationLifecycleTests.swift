@@ -197,6 +197,51 @@ final class WindowObservationLifecycleTests: XCTestCase {
         XCTAssertEqual(fixture.applicationCalls.withLock { $0.filter { $0 == kAXWindowMovedNotification }.count }, 3)
     }
 
+    func testNativeSubscriptionDenialCanRetryWithinTheCurrentSession() async throws {
+        let fixture = ObservationFixture()
+        let now = Mutex<TimeInterval>(100)
+        let callback = Mutex<(@Sendable (AXElementKey, String) -> Void)?>(nil)
+        let observer = AppWindowObserver(pid: 42, clock: { now.withLock { $0 } }, makeSession: { _, receive in
+            callback.withLock { $0 = receive }
+            return fixture
+        })
+        var published = 0
+        observer.onWindowCreated = { _, _ in published += 1 }
+        observer.start()
+        defer { observer.stop() }
+        for task in observer.pendingWorkForTesting { await task.value }
+
+        let established = AXUIElementCreateApplication(42)
+        let pending = AXUIElementCreateApplication(43)
+        _ = observer.registerWindow(established, cgWindowID: 1)
+        for task in observer.pendingWorkForTesting { await task.value }
+        XCTAssertTrue(observer.isCovered(cgWindowID: 1))
+        fixture.windowResults.withLock { $0[kAXTitleChangedNotification] = [.apiDisabled, .success] }
+        _ = observer.registerWindow(pending, cgWindowID: 2)
+        for task in observer.pendingWorkForTesting { await task.value }
+        XCTAssertFalse(observer.isCovered(cgWindowID: 2))
+        XCTAssertTrue(observer.isCovered(cgWindowID: 1))
+
+        now.withLock { $0 += 60 }
+        guard case .retryDue(let candidate) = observer.registerWindow(pending, cgWindowID: 2) else {
+            return XCTFail("A denied registration should be eligible after backoff")
+        }
+        observer.performRetry(candidate)
+        for task in observer.pendingWorkForTesting { await task.value }
+        XCTAssertTrue(observer.isCovered(cgWindowID: 2))
+        XCTAssertTrue(observer.isCovered(cgWindowID: 1))
+        XCTAssertEqual(fixture.attachments, 1)
+        observer.stop()
+        let nativeCalls = fixture.windowCalls.withLock { $0 }
+        let retiredCallback = try XCTUnwrap(callback.withLock { $0 })
+        retiredCallback(AXElementKey(e: pending), kAXWindowCreatedNotification)
+        observer.performRetry(candidate)
+        for task in observer.pendingWorkForTesting { await task.value }
+        await Task.yield()
+        XCTAssertEqual(published, 0)
+        XCTAssertEqual(fixture.windowCalls.withLock { $0 }, nativeCalls)
+    }
+
     func testApplicationObserverFactoryFailureBacksOffThenRecoversOnFallback() async {
         let fixture = ObservationFixture()
         let attempts = Mutex(0)

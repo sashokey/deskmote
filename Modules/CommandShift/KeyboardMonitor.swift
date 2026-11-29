@@ -94,14 +94,10 @@ final class KeyboardMonitor {
             },
             Unmanaged.passUnretained(context).toOpaque()
         )
-        guard let tap = created else { return hasPermission() ? .unavailable : .permissionRequired }
+        guard let tap = created else { return .unavailable }
         self.tap = tap
         callbackContext = context
         let installedMask = installedMask(of: tap, excluding: existingIDs)
-        guard hasPermission() else {
-            stop()
-            return .permissionRequired
-        }
         guard let installedMask, installedMask & mask == mask,
               let source = CFMachPortCreateRunLoopSource(nil, tap, 0) else {
             stop()
@@ -119,10 +115,6 @@ final class KeyboardMonitor {
             return .unavailable
         }
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        guard hasPermission() else {
-            stop()
-            return .permissionRequired
-        }
         sampleCurrentInput()
         return .running
     }
@@ -139,8 +131,9 @@ final class KeyboardMonitor {
     }
 
     private func receive(_ type: CGEventType, event: CGEvent) {
-        guard let tap, checkPermission() else { return }
+        guard let tap else { return }
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            guard checkPermission() else { return }
             recover(tap)
             return
         }
@@ -180,7 +173,6 @@ final class KeyboardMonitor {
         generation &+= 1
         shortcut = ShortcutRecognizer()
         enableTap(tap, true)
-        guard checkPermission() else { return }
         guard CFMachPortIsValid(tap), isTapEnabled(tap) else {
             stopForInterruption(.unavailable)
             return
@@ -198,7 +190,7 @@ final class KeyboardMonitor {
         guard CFMachPortIsValid(tap) else { return nil }
         if isTapEnabled(tap) { enableTap(tap, false) }
         guard !isTapEnabled(tap), let disabled = matchingTaps(excluding: existingIDs),
-              hasPermission(), CFMachPortIsValid(tap) else { return nil }
+              CFMachPortIsValid(tap) else { return nil }
         enableTap(tap, true)
         guard CFMachPortIsValid(tap), isTapEnabled(tap),
               let enabled = matchingTaps(excluding: existingIDs) else { return nil }

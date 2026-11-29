@@ -2,68 +2,73 @@ import AppKit
 import Combine
 
 @MainActor
-final class BatteryWindowController: NSWindowController, NSToolbarDelegate {
+final class BatteryWindowController: NSWindowController, NSToolbarDelegate, NSWindowDelegate {
     let dashboard: AppKitDashboard
-    let monitor: BatteryMonitor
+    private let monitor: BatteryRuntimeMonitor
     private var observation: AnyCancellable?
     private let refreshIdentifier = NSToolbarItem.Identifier("RefreshBattery")
-    private var compact = false
-    private var expandedWidth: CGFloat = 520
+    private static let usableSize = NSSize(width: 520, height: 756)
 
-    init(monitor: BatteryMonitor) {
+    init(monitor: BatteryRuntimeMonitor) {
         self.monitor = monitor
-        let minimumSize = NSSize(width: 460, height: 590)
-        dashboard = AppKitDashboard(frame: NSRect(x: 0, y: 0, width: 520, height: minimumSize.height))
-        let window = NSWindow(contentRect: dashboard.frame, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        let contentRect = NSRect(origin: .zero, size: Self.usableSize)
+        dashboard = AppKitDashboard(frame: contentRect)
+        let window = NSWindow(contentRect: contentRect, styleMask: [.titled, .closable, .miniaturizable],
+                              backing: .buffered, defer: false)
         super.init(window: window)
         window.title = "Show Battery Runtime Estimates"
+        window.delegate = self
         window.contentView = dashboard
-        window.contentMinSize = minimumSize
         window.isReleasedWhenClosed = false
         window.toolbarStyle = .unifiedCompact
+        window.standardWindowButton(.zoomButton)?.isEnabled = false
+
         let toolbar = NSToolbar(identifier: "BatteryToolbar")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
         window.toolbar = toolbar
-        observation = monitor.objectWillChange.sink { [weak self] _ in
-            Task { @MainActor [weak self] in self?.render() }
+        window.layoutIfNeeded()
+        let layout = window.contentLayoutRect
+        window.setContentSize(NSSize(width: dashboard.bounds.width + Self.usableSize.width - layout.width,
+                                     height: dashboard.bounds.height + Self.usableSize.height - layout.height))
+        if let visible = (window.screen ?? NSScreen.main)?.visibleFrame {
+            window.setFrameTopLeftPoint(Self.topLeftPlacement(frameSize: window.frame.size, visibleFrame: visible))
+        } else {
+            window.center()
         }
-        render(opening: true)
+        observation = monitor.$snapshot.sink { [weak self] snapshot in
+            self?.dashboard.update(model: DashboardModel(snapshot: snapshot))
+        }
     }
 
     required init?(coder: NSCoder) { nil }
 
-    private func fitWindow(_ window: NSWindow, opening: Bool) {
-        let visibleFrame = (window.screen ?? NSScreen.main)?.visibleFrame
-        let maximum = visibleFrame.map { window.contentRect(forFrameRect: $0).size } ?? NSSize(width: CGFloat.infinity, height: CGFloat.infinity)
-        let minimum = compact ? NSSize(width: 420, height: 220) : NSSize(width: 460, height: 590)
-        let previousFrame = window.frame
-        window.contentMinSize = NSSize(width: min(minimum.width, maximum.width), height: min(minimum.height, maximum.height))
-        let compactWidth = max(minimum.width, expandedWidth - 60)
-        let width = min(compact ? compactWidth : expandedWidth, maximum.width)
-        window.setContentSize(NSSize(width: width, height: window.contentMinSize.height))
-        let height = max(ceil(dashboard.requiredContentHeight), window.contentMinSize.height)
-        let limitedHeight = min(height, maximum.height)
-        if compact { window.contentMinSize.height = limitedHeight }
-        window.setContentSize(NSSize(width: width, height: limitedHeight))
-        if let visibleFrame {
-            let size = window.frame.size
-            let x = opening ? visibleFrame.midX - size.width / 2 : previousFrame.minX
-            let y = opening ? visibleFrame.midY - size.height / 2 : previousFrame.maxY - size.height
-            window.setFrameOrigin(NSPoint(
-                x: max(visibleFrame.minX, min(x, visibleFrame.maxX - size.width)),
-                y: max(visibleFrame.minY, min(y, visibleFrame.maxY - size.height))
-            ))
-        } else if opening {
-            window.center()
-        } else {
-            window.setFrameTopLeftPoint(NSPoint(x: previousFrame.minX, y: previousFrame.maxY))
-        }
+    func didPresent() {
+        ensureTitleBarIsReachable()
+        if monitor.isOpen { monitor.refresh() }
+        else { monitor.start() }
     }
 
-    @objc func refreshBatteryData(_ sender: Any?) {
-        monitor.refresh()
+    func windowWillClose(_ notification: Notification) {
+        monitor.stop()
     }
+
+    static func topLeftPlacement(frameSize: NSSize, visibleFrame: NSRect) -> NSPoint {
+        NSPoint(x: frameSize.width <= visibleFrame.width ? visibleFrame.midX - frameSize.width / 2 : visibleFrame.minX,
+                y: frameSize.height <= visibleFrame.height ? visibleFrame.midY + frameSize.height / 2 : visibleFrame.maxY)
+    }
+
+    private func ensureTitleBarIsReachable() {
+        guard let window else { return }
+        let frame = window.frame
+        let titleHeight = max(1, frame.height - window.contentLayoutRect.height)
+        let titleBar = NSRect(x: frame.minX, y: frame.maxY - titleHeight, width: frame.width, height: titleHeight)
+        guard !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(titleBar) }),
+              let visible = (window.screen ?? NSScreen.main)?.visibleFrame else { return }
+        window.setFrameTopLeftPoint(Self.topLeftPlacement(frameSize: frame.size, visibleFrame: visible))
+    }
+
+    @objc func refreshBatteryData(_ sender: Any?) { monitor.refresh() }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [.flexibleSpace, refreshIdentifier]
@@ -82,14 +87,5 @@ final class BatteryWindowController: NSWindowController, NSToolbarDelegate {
         item.target = self
         item.action = #selector(refreshBatteryData(_:))
         return item
-    }
-
-    private func render(opening: Bool = false) {
-        let model = DashboardModel(snapshot: monitor.snapshot)
-        dashboard.update(model: model, isReadingHistory: monitor.isReadingHistory)
-        guard let window, opening || model.isCompact != compact else { return }
-        if !compact && model.isCompact { expandedWidth = dashboard.bounds.width }
-        compact = model.isCompact
-        fitWindow(window, opening: opening)
     }
 }

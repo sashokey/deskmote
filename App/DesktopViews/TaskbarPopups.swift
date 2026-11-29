@@ -122,12 +122,13 @@ enum TaskbarNativeMenuFactory {
     }
 
     static func statusMenu(launchAtLogin: NSMenuItem, hideStatusBarIcon: NSMenuItem,
-                           input: [NSMenuItem] = [], utilities: [NSMenuItem] = [],
+                           transparentTaskbar: NSMenuItem? = nil, input: [NSMenuItem] = [], utilities: [NSMenuItem] = [],
                            quit: @escaping @MainActor () -> Void) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.addItem(launchAtLogin)
         menu.addItem(hideStatusBarIcon)
+        if let transparentTaskbar { menu.addItem(transparentTaskbar) }
         addSection(String(localized: "Input"), items: input, to: menu)
         addSection(String(localized: "Utilities"), items: utilities, to: menu)
         menu.addItem(.separator())

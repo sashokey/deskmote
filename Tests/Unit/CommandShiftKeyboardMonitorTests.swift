@@ -56,6 +56,41 @@ final class KeyboardMonitorTests: XCTestCase {
         }
     }
 
+    func testOrdinaryEventsDoNotRecheckAccessibility() throws {
+        try MainActor.assumeIsolated {
+            let fixture = try TapFixture()
+            var permissionChecks = 0
+            var granted = true
+            var switches = 0
+            let monitor = fixture.makeMonitor(hasPermission: {
+                permissionChecks += 1
+                return granted
+            }, onShortcut: { switches += 1 })
+            defer { monitor.stop() }
+            XCTAssertEqual(monitor.start(), .running)
+            let afterStart = permissionChecks
+
+            for event in [CGEventType.keyDown, .keyUp, .leftMouseDown, .leftMouseUp, .scrollWheel] {
+                try fixture.send(event, flags: [])
+            }
+            XCTAssertEqual(permissionChecks, afterStart)
+
+            try fixture.send(.flagsChanged, flags: [.maskCommand, .maskShift])
+            try fixture.send(.flagsChanged, flags: [])
+            XCTAssertEqual(permissionChecks, afterStart)
+            Self.drainQueue()
+            XCTAssertEqual(permissionChecks, afterStart + 1)
+            XCTAssertEqual(switches, 1)
+
+            try fixture.send(.flagsChanged, flags: [.maskCommand, .maskShift])
+            try fixture.send(.flagsChanged, flags: [])
+            granted = false
+            Self.drainQueue()
+            XCTAssertEqual(permissionChecks, afterStart + 2)
+            XCTAssertEqual(switches, 1)
+        }
+    }
+
     func testStopOrRevocationCancelsAnAlreadyQueuedSwitch() throws {
         try MainActor.assumeIsolated {
             for revoke in [true, false] {

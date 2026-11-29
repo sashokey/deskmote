@@ -1,54 +1,69 @@
 import Foundation
 import IOKit.ps
 
-struct PowerWatts: Sendable {
-    let battery: Double?
-    let input: Double?
+enum BatterySupply: Equatable, Sendable {
+    case battery
+    case external
+}
+
+struct BatteryPoint: Equatable, Sendable {
+    let date: Date
+    let percent: Double
+}
+
+struct BatteryReading: Equatable, Sendable {
+    let point: BatteryPoint
+    let supply: BatterySupply
+    let isCharging: Bool?
+    let isCharged: Bool?
+    let systemETASeconds: TimeInterval?
 }
 
 enum BatteryReader {
-    static func readWatts() -> PowerWatts {
+    static func decode(_ description: [String: Any], sampledAt: Date) -> BatteryReading? {
+        guard description[kIOPSTypeKey] as? String == kIOPSInternalBatteryType,
+              boolean(description[kIOPSIsPresentKey]) == true,
+              let current = integer(description[kIOPSCurrentCapacityKey]),
+              let maximum = integer(description[kIOPSMaxCapacityKey]), maximum > 0,
+              (0...maximum).contains(current) else { return nil }
+
+        let supply: BatterySupply
+        switch description[kIOPSPowerSourceStateKey] as? String {
+        case kIOPSBatteryPowerValue: supply = .battery
+        case kIOPSACPowerValue: supply = .external
+        default: return nil
+        }
+        let charging = boolean(description[kIOPSIsChargingKey])
+        let charged = boolean(description[kIOPSIsChargedKey])
+        let etaKey: String?
+        switch (supply, charging) {
+        case (.battery, false?): etaKey = kIOPSTimeToEmptyKey
+        case (.external, true?): etaKey = kIOPSTimeToFullChargeKey
+        default: etaKey = nil
+        }
+        let seconds = etaKey.flatMap { integer(description[$0]) }.flatMap { $0 > 0 ? TimeInterval($0) * 60 : nil }
+        let percent = Double(current) / Double(maximum) * 100
+        return BatteryReading(point: .init(date: sampledAt, percent: percent), supply: supply,
+                              isCharging: charging, isCharged: charged, systemETASeconds: seconds)
+    }
+
+    static func read(sampledAt: Date) -> BatteryReading? {
         guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
-              let sources = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef],
-              let battery = sources.lazy.compactMap({
-                  IOPSGetPowerSourceDescription(info, $0)?.takeUnretainedValue() as? [String: Any]
-              }).first(where: { $0[kIOPSTypeKey] as? String == kIOPSInternalBatteryType }),
-              battery[kIOPSIsPresentKey] as? Bool != false,
-              let source = battery[kIOPSPowerSourceStateKey] as? String,
-              source == kIOPSBatteryPowerValue || source == kIOPSACPowerValue else {
-            return PowerWatts(battery: nil, input: nil)
+              let sources = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] else { return nil }
+        for source in sources {
+            if let description = IOPSGetPowerSourceDescription(info, source)?.takeUnretainedValue() as? [String: Any],
+               let reading = decode(description, sampledAt: sampledAt) { return reading }
         }
-        return reportedWatts(
-            from: readPowerProperties(),
-            externalPower: source == kIOPSACPowerValue,
-            isCharging: battery[kIOPSIsChargingKey] as? Bool != false,
-            readSMC: SMCPowerReader.read
-        )
+        return nil
     }
 
-    static func reportedWatts(
-        from properties: [String: Any], externalPower: Bool, isCharging: Bool,
-        readSMC: () -> PowerWatts?
-    ) -> PowerWatts {
-        let telemetry = properties["PowerTelemetryData"] as? [String: Any] ?? [:]
-        let reportedBattery = number(telemetry["BatteryPower"]).map { Double($0.int64Value) / 1000 }
-        let reportedInput = number(telemetry["SystemPowerIn"])?.doubleValue
-        let live = externalPower && !isCharging ? readSMC() : nil
-        let battery = live?.battery.flatMap { $0.isFinite ? $0 : nil } ?? reportedBattery
-        let input = live?.input.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
-            ?? reportedInput.flatMap { $0 >= 0 ? $0 / 1000 : nil }
-        return PowerWatts(battery: battery, input: externalPower ? input : nil)
+    private static func boolean(_ value: Any?) -> Bool? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+        return number.boolValue
     }
 
-    private static func readPowerProperties() -> [String: Any] {
-        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
-        guard service != IO_OBJECT_NULL else { return [:] }
-        defer { IOObjectRelease(service) }
-        let key = "PowerTelemetryData"
-        guard let value = IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() else {
-            return [:]
-        }
-        return [key: value]
+    private static func integer(_ value: Any?) -> Int32? {
+        number(value).flatMap { Int32(exactly: $0.doubleValue) }
     }
 
     private static func number(_ value: Any?) -> NSNumber? {

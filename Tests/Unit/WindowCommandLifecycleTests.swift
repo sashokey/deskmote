@@ -100,7 +100,7 @@ final class WindowCommandLifecycleTests: XCTestCase {
         let tracker = AppTracker(reader: AXWindowReader(accessibility: desktop),
             processProvider: CommandTestProcess(desktop: desktop), cgSnapshotProvider: { cg },
             onScreenWindowIDsProvider: { [1001, 1002] }, frontmostPIDProvider: { desktop.app(pid)?.isActive == true ? pid : -42000 },
-            workspaceNotifications: NotificationCenter(), isAccessibilityTrusted: { true },
+            workspaceNotifications: NotificationCenter(),
             makeWindowObserver: { AppWindowObserver(pid: $0, makeSession: { _, _ in nil }) })
         tracker.runAdmissionForTesting(source: "seed", application: .init(bundleIdentifier: "test.exclude",
             appName: "Fixture", activationPolicy: .prohibited, executablePath: nil))

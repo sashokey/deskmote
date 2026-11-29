@@ -82,6 +82,127 @@ struct AppsAlphabeticalLayout {
 }
 
 @MainActor
+struct AppsQuitFocusEnvironment {
+    let workspaceNotifications: NotificationCenter
+    let windowNotifications: NotificationCenter
+    let frontmost: () -> NSRunningApplication?
+    let now: () -> TimeInterval
+    let schedule: (TimeInterval, @escaping @MainActor @Sendable () -> Void) -> @MainActor () -> Void
+    let presentMenu: (NSMenu, CGPoint, NSView) -> Bool
+
+    static let production = AppsQuitFocusEnvironment(workspaceNotifications: NSWorkspace.shared.notificationCenter,
+        windowNotifications: .default, frontmost: { NSWorkspace.shared.frontmostApplication },
+        now: { ProcessInfo.processInfo.systemUptime }, schedule: { delay, action in
+            let timer = Timer(timeInterval: max(delay, 0), repeats: false) { _ in
+                MainActor.assumeIsolated { action() }
+            }
+            RunLoop.main.add(timer, forMode: .default)
+            return { timer.invalidate() }
+        }, presentMenu: { menu, point, view in menu.popUp(positioning: nil, at: point, in: view) })
+}
+
+struct AppsQuitFocusRecovery {
+    enum Event {
+        case menuClosed
+        case keyResigned
+        case handoff(at: TimeInterval)
+        case targetTerminated(at: TimeInterval)
+    }
+
+    enum Effect: Equatable {
+        case none
+        case restore
+        case expired
+    }
+
+    static let correlationInterval: TimeInterval = 0.5
+
+    private var menuClosed = false
+    private var keyResigned = false
+    private var handoff: TimeInterval?
+    private var termination: TimeInterval?
+    private var finished = false
+
+    var unmatchedDate: TimeInterval? {
+        guard !finished, (handoff == nil) != (termination == nil) else { return nil }
+        return handoff ?? termination
+    }
+
+    mutating func receive(_ event: Event) -> Effect {
+        guard !finished else { return .none }
+        switch event {
+        case .menuClosed: menuClosed = true
+        case .keyResigned: keyResigned = true
+        case let .handoff(time): if handoff == nil { handoff = time }
+        case let .targetTerminated(time): if termination == nil { termination = time }
+        }
+        guard let handoff, let termination else { return .none }
+        if abs(handoff - termination) > Self.correlationInterval {
+            finished = true
+            return .expired
+        }
+        guard menuClosed, keyResigned else { return .none }
+        finished = true
+        return .restore
+    }
+}
+
+@MainActor
+private final class AppsRunningRootMenu: NSMenu, NSMenuDelegate {
+    let identity = UUID()
+    weak var intendedPanel: NSWindow?
+    var presentationRevision: UInt64?
+    var isClosed = false
+    var onOpen: ((AppsRunningRootMenu) -> Void)?
+    var onClose: ((AppsRunningRootMenu) -> Void)?
+
+    init() {
+        super.init(title: "")
+        delegate = self
+    }
+
+    required init(coder: NSCoder) {
+        super.init(coder: coder)
+        delegate = self
+    }
+
+    func menuWillOpen(_ menu: NSMenu) { onOpen?(self) }
+    func menuDidClose(_ menu: NSMenu) { onClose?(self) }
+}
+
+@MainActor
+private final class AppsPendingQuitFocus {
+    let identity = UUID()
+    let menuIdentity: UUID
+    let presentationRevision: UInt64
+    weak var panel: NSWindow?
+    let target: NSRunningApplication
+    var successor: NSRunningApplication?
+    var recovery = AppsQuitFocusRecovery()
+    var awaitingAcceptance = true
+    var bufferedEvents: [AppsQuitFocusRecovery.Event] = []
+    var observers: [(NotificationCenter, any NSObjectProtocol)] = []
+    var cancelExpiry: (@MainActor () -> Void)?
+    var cancelRestore: (@MainActor () -> Void)?
+
+    init(menu: AppsRunningRootMenu, panel: NSWindow, revision: UInt64, target: NSRunningApplication) {
+        menuIdentity = menu.identity
+        presentationRevision = revision
+        self.panel = panel
+        self.target = target
+    }
+
+    func cancel() {
+        cancelExpiry?()
+        cancelRestore?()
+        cancelExpiry = nil
+        cancelRestore = nil
+        for (center, observer) in observers { center.removeObserver(observer) }
+        observers.removeAll()
+    }
+}
+
+@MainActor
 private final class AppsAllViewport {
     typealias Item = AppsAlphabeticalLayout.Item
 
@@ -240,6 +361,10 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     private let makeMenuItem: AppsMenuItemFactory
     private let buttonTransition: TimeInterval
     private let reorderTransition: TimeInterval
+    private let runningFooterFrameSource: AppsFrameSource
+    private let quitFocusEnvironment: AppsQuitFocusEnvironment
+    private var runningRootIdentity: UUID?
+    private var pendingQuitFocus: AppsPendingQuitFocus?
     private let dismiss: () -> Void
     private let surface = AppsMenuCanvas()
     private let searchBacking = AppsMenuBox(radius: 16, fill: .white.withAlphaComponent(0.08),
@@ -257,6 +382,11 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     private let runningDocument = AppsMenuCanvas()
     private var runningTiles: [RunningFooterKey: RunningFooterTile] = [:]
     private var runningExits: [RunningFooterKey: AppsMenuRunningExit] = [:]
+    private var runningFooterOrder: [RunningFooterKey] = []
+    private var runningFooterMotion: RunningFooterMotion?
+    private var runningFooterFrameGeneration: UInt64 = 0
+    private var runningFooterDocumentAlignment: CGFloat = 0
+    private var stopRunningFooterFrames: (@MainActor () -> Void)?
     private var runningFooterSettled = false
     private var reconcilingRunningFooter = false
     private var runningTooltip: AppsMenuRunningTooltip?
@@ -326,6 +456,74 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
         case application(String)
     }
 
+    private struct RunningFooterGeometry: Equatable {
+        var scrollFrame: CGRect
+        var documentFrame: CGRect
+        var clipOriginX: CGFloat
+        var buttonFrames: [RunningFooterKey: CGRect]
+
+        func constrainedClipX(_ x: CGFloat) -> CGFloat {
+            min(max(0, x), max(0, documentFrame.width - scrollFrame.width))
+        }
+    }
+
+    private struct RunningFooterMotion {
+        let source: RunningFooterGeometry
+        var target: RunningFooterGeometry
+        let startsAt: TimeInterval
+        let endsAt: TimeInterval
+        let entering: Set<RunningFooterKey>
+        var lastFrame: TimeInterval
+        var lastClipX: CGFloat
+        var clipStartsAt: TimeInterval
+        var clipStartX: CGFloat
+
+        init(source: RunningFooterGeometry, target: RunningFooterGeometry, startsAt: TimeInterval,
+             endsAt: TimeInterval, entering: Set<RunningFooterKey>) {
+            self.source = source
+            self.target = target
+            self.startsAt = startsAt
+            self.endsAt = endsAt
+            self.entering = entering
+            lastFrame = startsAt
+            lastClipX = source.clipOriginX
+            clipStartsAt = startsAt
+            clipStartX = source.clipOriginX
+        }
+
+        mutating func rebaseClip(to x: CGFloat) {
+            guard x != lastClipX else { return }
+            lastClipX = x
+            clipStartX = x
+            clipStartsAt = lastFrame
+            target.clipOriginX = target.constrainedClipX(x)
+        }
+
+        func geometry(at time: TimeInterval) -> RunningFooterGeometry {
+            let fraction = Self.easeOut(elapsed: time - startsAt, duration: endsAt - startsAt)
+            let clipFraction = Self.easeOut(elapsed: time - clipStartsAt, duration: endsAt - clipStartsAt)
+            func interpolate(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * fraction }
+            func frame(_ a: CGRect, _ b: CGRect) -> CGRect {
+                CGRect(x: interpolate(a.minX, b.minX), y: interpolate(a.minY, b.minY),
+                       width: interpolate(a.width, b.width), height: interpolate(a.height, b.height))
+            }
+            var frames: [RunningFooterKey: CGRect] = [:]
+            for (key, destination) in target.buttonFrames {
+                frames[key] = frame(source.buttonFrames[key] ?? destination, destination)
+            }
+            return RunningFooterGeometry(scrollFrame: frame(source.scrollFrame, target.scrollFrame),
+                documentFrame: frame(source.documentFrame, target.documentFrame),
+                clipOriginX: clipStartX + (target.clipOriginX - clipStartX) * clipFraction,
+                buttonFrames: frames)
+        }
+
+        private static func easeOut(elapsed: TimeInterval, duration: TimeInterval) -> CGFloat {
+            guard duration > 0 else { return 1 }
+            let remaining = 1 - min(1, max(0, elapsed / duration))
+            return 1 - remaining * remaining * remaining
+        }
+    }
+
     private struct RunningFooterContent {
         let name: String
         let url: URL?
@@ -355,6 +553,8 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
          reduceMotion: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion },
          runningWindows: @escaping (pid_t) -> [AppsWindowAction] = { _ in [] },
          buttonTransition: TimeInterval = 0.12, reorderTransition: TimeInterval = 0.16,
+         runningFooterFrameSource: @escaping AppsFrameSource = startAppsFrames,
+         quitFocusEnvironment: AppsQuitFocusEnvironment = .production,
          deferCatalog: Bool = false,
          dismiss: @escaping () -> Void) {
         self.observeWorkspace = observeWorkspace
@@ -365,6 +565,8 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
         self.makeMenuItem = makeMenuItem
         self.buttonTransition = buttonTransition
         self.reorderTransition = reorderTransition
+        self.runningFooterFrameSource = runningFooterFrameSource
+        self.quitFocusEnvironment = quitFocusEnvironment
         hoverEffects = [AppsMenuHoverEffect(duration: buttonTransition), AppsMenuHoverEffect(duration: buttonTransition)]
         self.dismiss = dismiss
         catalogDeferredUntilFrame = deferCatalog
@@ -390,10 +592,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
         catalogScroll.onClipChanged = { [weak self] in self?.reconcileCatalogClip() }
         catalogScroll.onWheel = { [weak self] event in self?.recordPointer(event) }
         runningScroll.onWheel = { [weak self] event in self?.recordPointer(event) }
-        runningScroll.onClipChanged = { [weak self] in
-            guard let self, !reconcilingRunningFooter else { return }
-            refreshHover()
-        }
+        runningScroll.onClipChanged = { [weak self] in self?.runningFooterClipChanged() }
         searchField.cell = AppsMenuSearchFieldCell(textCell: "")
         searchField.isEditable = true
         searchField.controlSize = .large
@@ -425,6 +624,8 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     required init?(coder: NSCoder) { nil }
 
     isolated deinit {
+        pendingQuitFocus?.cancel()
+        stopRunningFooterFrames?()
         stopObservingApplications()
         catalogTask?.cancel()
         viewModePreparation?.cancel()
@@ -440,10 +641,12 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        invalidateRunningQuitIntent()
         clearPointer()
         stopObservingApplications()
         if window == nil {
             runningFooterSettled = false
+            stopRunningFooterMotion(settle: true)
             clearRunningFooterAnimations()
         }
         guard window != nil, !catalogDeferredUntilFrame else {
@@ -455,7 +658,10 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
 
     override func viewDidHide() {
         super.viewDidHide()
+        invalidateRunningQuitIntent()
         clearPointer()
+        stopRunningFooterMotion(settle: true)
+        clearRunningFooterAnimations()
     }
 
     override func setFrameOrigin(_ newOrigin: NSPoint) {
@@ -490,11 +696,13 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     fileprivate private(set) var presentationRevision: UInt64 = 0
 
     func prepareForPresentation(size: CGSize) {
+        invalidateRunningQuitIntent()
         presentationRevision &+= 1
         clearPointer()
         allViewport.clearAccessibilityItems()
         acceptsMenuActions = true
         runningFooterSettled = false
+        stopRunningFooterMotion(settle: false)
         clearRunningFooterAnimations()
         var rebuild = false
         if hasPresented {
@@ -509,6 +717,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
             clearFolder()
         }
         if !catalogDeferredUntilFrame {
+            runningApps = store.runningEntries()
             if let latest = store.catalogSnapshot, catalog != latest {
                 applyCatalog(latest)
                 rebuild = true
@@ -520,8 +729,9 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
         setFrameSize(size)
         if size != lastSize {
             layoutContents()
-        } else if rebuild {
-            rebuildCatalog(position: .zero)
+        } else {
+            if rebuild { rebuildCatalog(position: .zero) }
+            if !catalogDeferredUntilFrame { rebuildRunningFooter() }
         }
         if catalogScroll.contentView.bounds.origin != .zero { scroll(catalogScroll, to: .zero) }
         if runningScroll.contentView.bounds.origin != .zero { scroll(runningScroll, to: .zero) }
@@ -550,8 +760,10 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
 
     func stopMenuActions() {
         acceptsMenuActions = false
+        invalidateRunningQuitIntent()
         clearPointer()
         runningFooterSettled = false
+        stopRunningFooterMotion(settle: false)
         clearRunningFooterAnimations()
         refreshCatalogAfterOpening = false
         catalogTask?.cancel()
@@ -563,6 +775,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     }
 
     func refreshRunningApps() {
+        guard acceptsMenuActions else { return }
         let new = store.runningEntries()
         guard new != runningApps else { return }
         runningApps = new
@@ -661,7 +874,10 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
         let hidesFooter = !query.isEmpty
         if footer.isHidden != hidesFooter {
             footer.isHidden = hidesFooter
-            if hidesFooter { clearRunningFooterAnimations() }
+            if hidesFooter {
+                stopRunningFooterMotion(settle: true)
+                clearRunningFooterAnimations()
+            }
         }
         let scrollFrame = CGRect(x: 0, y: Self.searchBottom, width: surface.bounds.width,
                                  height: max(0, height - Self.searchBottom))
@@ -1430,6 +1646,8 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
         guard acceptsMenuActions, button.isEnabled, !button.isHiddenOrHasHiddenAncestor,
               button.isDescendant(of: self), folderGlass.map({ button.isDescendant(of: $0) }) ?? true else { return }
         acceptsMenuActions = false
+        invalidateRunningQuitIntent()
+        stopRunningFooterMotion(settle: false)
         dismiss()
         open()
     }
@@ -1744,7 +1962,11 @@ private extension AppsMenuView {
         searchField.setAccessibilityHidden(hidden)
         catalogScroll.setAccessibilityHidden(hidden)
         footer.setAccessibilityHidden(hidden)
-        if hidden { clearRunningFooterAnimations() }
+        if hidden {
+            invalidateRunningQuitIntent()
+            stopRunningFooterMotion(settle: true)
+            clearRunningFooterAnimations()
+        }
     }
 
     func observeApplicationPolicies() {
@@ -1783,78 +2005,206 @@ private extension AppsMenuView {
     }
 
     func rebuildRunningFooter(animateChanges: Bool = false) {
-        reconcilingRunningFooter = true
-        defer {
-            reconcilingRunningFooter = false
-            refreshHover()
+        guard acceptsMenuActions else { return }
+        reconcileRunningFooter {
+            let current = currentRunningFooterGeometry()
+            let oldOrder = runningFooterOrder
+            let manager = catalogDeferredUntilFrame ? nil : store.systemFileManager
+            let managerProcess = manager.flatMap { manager in
+                runningApps.first { $0.bundleIdentifier == manager.id }?.application
+            }
+            let applications = runningApps.filter { manager == nil || $0.bundleIdentifier != manager?.id }
+            let nextOrder = (manager == nil ? [] : [RunningFooterKey.fileManager])
+                + applications.map { .application($0.id) }
+            let nextKeys = Set(nextOrder)
+            let memberChanged = Set(oldOrder) != nextKeys
+            let animate = animateChanges && canAnimateRunningFooter
+            if !animate { clearRunningFooterAnimations() }
+            let inserted = animate ? nextKeys.subtracting(oldOrder) : []
+            for key in inserted { runningExits.removeValue(forKey: key)?.removeFromSuperview() }
+            for key in oldOrder where !nextKeys.contains(key) {
+                guard let tile = runningTiles.removeValue(forKey: key) else { continue }
+                if animate, key != .fileManager { animateRunningExit(key, button: tile.button) }
+                tile.button.removeFromSuperview()
+            }
+
+            let target = runningFooterGeometry(for: nextOrder, preferredClipOriginX: current.clipOriginX)
+            let pitch: CGFloat = 46
+            let iconSize = Self.tileIconSize
+            let dotSize: CGFloat = 3
+            let dotGap: CGFloat = 2
+            let iconTop = (footer.bounds.height - iconSize - dotGap - dotSize - 3) / 2 - target.scrollFrame.minY
+            let iconFrame = CGRect(x: (pitch - iconSize) / 2, y: iconTop, width: iconSize, height: iconSize)
+            let dotFrame = CGRect(x: (pitch - dotSize) / 2, y: iconFrame.maxY + dotGap, width: dotSize, height: dotSize)
+            if let manager {
+                let content = RunningFooterContent(name: manager.name, url: manager.url,
+                                                   process: managerProcess, fileManager: manager)
+                let button = updateRunningTile(.fileManager, content: content, iconFrame: iconFrame, dotFrame: dotFrame)
+                if button.superview == nil { footer.addSubview(button) }
+            }
+            for app in applications {
+                let content = RunningFooterContent(name: app.name, url: app.url, process: app.application)
+                _ = updateRunningTile(.application(app.id), content: content, iconFrame: iconFrame, dotFrame: dotFrame)
+            }
+            runningFooterOrder = nextOrder
+
+            let active = runningFooterMotion
+            if animate, active != nil, nextOrder == oldOrder { return }
+            var source = current
+            source.buttonFrames = target.buttonFrames
+            for key in nextOrder {
+                if let frame = current.buttonFrames[key] { source.buttonFrames[key] = frame }
+            }
+            guard animate, source != target, memberChanged || active != nil, reorderTransition > 0 else {
+                stopRunningFooterMotion(settle: false)
+                setRunningFooterSubviewOrder()
+                applyRunningFooterGeometry(target)
+                fadeRunningInsertions(inserted, in: target)
+                return
+            }
+
+            if !memberChanged, let active {
+                runningFooterMotion = RunningFooterMotion(source: source, target: target, startsAt: active.lastFrame,
+                    endsAt: active.endsAt, entering: active.entering)
+                setRunningFooterSubviewOrder(entering: active.entering)
+                applyRunningFooterGeometry(source)
+                return
+            }
+
+            stopRunningFooterMotion(settle: false)
+            runningFooterMotion = RunningFooterMotion(source: source, target: target, startsAt: 0,
+                endsAt: reorderTransition, entering: inserted)
+            setRunningFooterSubviewOrder(entering: inserted)
+            applyRunningFooterGeometry(source)
+            fadeRunningInsertions(inserted, in: target)
+            startRunningFooterMotion()
         }
+    }
+
+    private var canAnimateRunningFooter: Bool {
+        runningFooterSettled && acceptsMenuActions && !footer.isHidden && !isHiddenOrHasHiddenAncestor
+            && folderID == nil && window?.isVisible == true && !reduceMotion()
+    }
+
+    private func reconcileRunningFooter(_ update: () -> Void) {
+        let wasReconciling = reconcilingRunningFooter
+        reconcilingRunningFooter = true
+        update()
+        reconcilingRunningFooter = wasReconciling
+        if !wasReconciling { refreshHover() }
+    }
+
+    private func currentRunningFooterGeometry() -> RunningFooterGeometry {
+        var frames = runningTiles.mapValues { $0.button.frame }
+        for key in frames.keys where key != .fileManager {
+            frames[key] = frames[key]?.offsetBy(dx: -runningFooterDocumentAlignment, dy: 0)
+        }
+        return RunningFooterGeometry(scrollFrame: runningScroll.frame, documentFrame: runningDocument.frame,
+            clipOriginX: runningScroll.contentView.bounds.origin.x, buttonFrames: frames)
+    }
+
+    private func runningFooterGeometry(for keys: [RunningFooterKey], preferredClipOriginX: CGFloat) -> RunningFooterGeometry {
         let pitch: CGFloat = 46
         let available = max(0, surface.bounds.width - horizontal(108))
-        let manager = catalogDeferredUntilFrame ? nil : store.systemFileManager
-        let managerProcess = manager.flatMap { manager in
-            runningApps.first { $0.bundleIdentifier == manager.id }?.application
-        }
-        let applications = runningApps.filter { manager == nil || $0.bundleIdentifier != manager?.id }
-        var liveKeys = Set(applications.map { RunningFooterKey.application($0.id) })
-        if manager != nil { liveKeys.insert(.fileManager) }
-        let animate = animateChanges && runningFooterSettled && acceptsMenuActions && !footer.isHidden &&
-            folderID == nil && window?.isVisible == true && !reduceMotion()
-        if !animate { clearRunningFooterAnimations() }
-        let inserted = animate ? liveKeys.subtracting(runningTiles.keys) : []
-        for key in inserted { runningExits.removeValue(forKey: key)?.removeFromSuperview() }
-        for key in runningTiles.keys where !liveKeys.contains(key) {
-            guard let tile = runningTiles.removeValue(forKey: key) else { continue }
-            if animate, key != .fileManager { animateRunningExit(key, button: tile.button) }
-            tile.button.removeFromSuperview()
-        }
-        let fixedWidth = manager == nil ? 0 : min(pitch, available)
+        let scrolling = keys.filter { $0 != .fileManager }
+        let fixedWidth = keys.contains(.fileManager) ? min(pitch, available) : 0
         let scrollAvailable = available - fixedWidth
-        let total = CGFloat(applications.count) * pitch
+        let total = CGFloat(scrolling.count) * pitch
         let nextIconPreview: CGFloat = 28
         let width = total > scrollAvailable && scrollAvailable >= pitch + nextIconPreview
             ? floor((scrollAvailable - nextIconPreview) / pitch) * pitch + nextIconPreview
             : min(total, scrollAvailable)
-        let position = runningScroll.contentView.bounds.origin
         let left = (surface.bounds.width - width - fixedWidth) / 2
         let scrollFrame = CGRect(x: left + fixedWidth, y: 6, width: width, height: 56)
-        if runningScroll.frame != scrollFrame { runningScroll.frame = scrollFrame }
         let documentFrame = CGRect(x: 0, y: 0, width: total, height: 56)
-        if runningDocument.frame != documentFrame { runningDocument.frame = documentFrame }
-        let iconSize = Self.tileIconSize
-        let iconTopInset: CGFloat = 3
-        let dotSize: CGFloat = 3
-        let dotGap: CGFloat = 2
-        let pairHeight = iconSize + dotGap + dotSize
-        let iconTop = (footer.bounds.height - pairHeight - iconTopInset) / 2 - runningScroll.frame.minY
-        let iconFrame = CGRect(x: (pitch - iconSize) / 2, y: iconTop, width: iconSize, height: iconSize)
-        let dotFrame = CGRect(x: (pitch - dotSize) / 2, y: iconFrame.maxY + dotGap, width: dotSize, height: dotSize)
-        if let manager {
-            let content = RunningFooterContent(name: manager.name, url: manager.url,
-                                               process: managerProcess, fileManager: manager)
-            let button = updateRunningTile(.fileManager, content: content, iconFrame: iconFrame, dotFrame: dotFrame)
-            let frame = CGRect(x: left, y: scrollFrame.minY, width: fixedWidth, height: 50)
-            if button.frame != frame { button.frame = frame }
-            button.isHidden = fixedWidth == 0
-            if button.superview == nil { footer.addSubview(button) }
+        var frames: [RunningFooterKey: CGRect] = [:]
+        for (index, key) in scrolling.enumerated() {
+            frames[key] = CGRect(x: CGFloat(index) * pitch, y: 0, width: pitch, height: 50)
         }
-        let buttons = applications.enumerated().map { index, app in
-            let content = RunningFooterContent(name: app.name, url: app.url, process: app.application)
-            let button = updateRunningTile(.application(app.id), content: content, iconFrame: iconFrame, dotFrame: dotFrame)
-            let frame = CGRect(x: CGFloat(index) * pitch, y: 0, width: pitch, height: 50)
-            if button.frame != frame { button.frame = frame }
-            return button
+        if keys.contains(.fileManager) {
+            frames[.fileManager] = CGRect(x: left, y: scrollFrame.minY, width: fixedWidth, height: 50)
         }
-        if !runningDocument.subviews.elementsEqual(buttons, by: { $0 === $1 }) { runningDocument.subviews = buttons }
-        let scrollable = total > width && width > 0
+        var geometry = RunningFooterGeometry(scrollFrame: scrollFrame, documentFrame: documentFrame,
+            clipOriginX: 0, buttonFrames: frames)
+        geometry.clipOriginX = geometry.constrainedClipX(preferredClipOriginX)
+        return geometry
+    }
+
+    private func applyRunningFooterGeometry(_ geometry: RunningFooterGeometry) {
+        if runningScroll.frame != geometry.scrollFrame { runningScroll.frame = geometry.scrollFrame }
+        if runningDocument.frame != geometry.documentFrame { runningDocument.frame = geometry.documentFrame }
+        let scrollable = geometry.documentFrame.width > geometry.scrollFrame.width && geometry.scrollFrame.width > 0
         if runningScroll.hasHorizontalScroller != scrollable { runningScroll.hasHorizontalScroller = scrollable }
-        scroll(runningScroll, to: position)
-        if !inserted.isEmpty {
-            let visible = runningScroll.documentVisibleRect
-            for key in inserted where key != .fileManager {
-                guard let button = runningTiles[key]?.button, button.frame.intersects(visible) else { continue }
-                animateRunningOpacity(button, from: 0, to: 1, key: "apps-running-appear")
-            }
+        let clip = runningScroll.contentView
+        scroll(runningScroll, to: CGPoint(x: geometry.clipOriginX, y: clip.bounds.origin.y))
+        let expectedOrigin = geometry.scrollFrame.minX - clip.bounds.minX
+        runningFooterDocumentAlignment = expectedOrigin - footer.convert(NSPoint.zero, from: runningDocument).x
+        for (key, frame) in geometry.buttonFrames {
+            guard let button = runningTiles[key]?.button else { continue }
+            let aligned = key == .fileManager ? frame : frame.offsetBy(dx: runningFooterDocumentAlignment, dy: 0)
+            if button.frame != aligned { button.frame = aligned }
+            if key == .fileManager { button.isHidden = frame.width == 0 }
         }
+    }
+
+    private func setRunningFooterSubviewOrder(entering: Set<RunningFooterKey> = []) {
+        let scrolling = runningFooterOrder.filter { $0 != .fileManager }
+        let staged = scrolling.filter { entering.contains($0) } + scrolling.filter { !entering.contains($0) }
+        let buttons = staged.compactMap { runningTiles[$0]?.button }
+        if !runningDocument.subviews.elementsEqual(buttons, by: { $0 === $1 }) { runningDocument.subviews = buttons }
+    }
+
+    private func fadeRunningInsertions(_ keys: Set<RunningFooterKey>, in target: RunningFooterGeometry) {
+        let visible = CGRect(x: target.clipOriginX, y: 0, width: target.scrollFrame.width, height: target.scrollFrame.height)
+        for key in keys where key != .fileManager {
+            guard target.buttonFrames[key]?.intersects(visible) == true, let button = runningTiles[key]?.button else { continue }
+            animateRunningOpacity(button, from: 0, to: 1, key: "apps-running-appear")
+        }
+    }
+
+    private func startRunningFooterMotion() {
+        let generation = runningFooterFrameGeneration
+        let stop = runningFooterFrameSource(footer) { [weak self] time in
+            guard let self, self.runningFooterFrameGeneration == generation else { return }
+            self.updateRunningFooterMotion(at: time)
+        }
+        if runningFooterFrameGeneration == generation { stopRunningFooterFrames = stop }
+        else { stop() }
+    }
+
+    private func updateRunningFooterMotion(at time: TimeInterval) {
+        guard var motion = runningFooterMotion, time >= motion.lastFrame else { return }
+        guard canAnimateRunningFooter, time < motion.endsAt else {
+            stopRunningFooterMotion(settle: acceptsMenuActions)
+            if !canAnimateRunningFooter { clearRunningFooterAnimations() }
+            return
+        }
+        reconcileRunningFooter {
+            applyRunningFooterGeometry(motion.geometry(at: time))
+            motion.lastFrame = time
+            motion.lastClipX = runningScroll.contentView.bounds.origin.x
+            runningFooterMotion = motion
+        }
+    }
+
+    private func stopRunningFooterMotion(settle: Bool) {
+        guard let motion = runningFooterMotion else { return }
+        runningFooterMotion = nil
+        runningFooterFrameGeneration &+= 1
+        let stop = stopRunningFooterFrames
+        stopRunningFooterFrames = nil
+        stop?()
+        guard settle else { return }
+        reconcileRunningFooter {
+            setRunningFooterSubviewOrder()
+            applyRunningFooterGeometry(motion.target)
+        }
+    }
+
+    private func runningFooterClipChanged() {
+        guard !reconcilingRunningFooter else { return }
+        runningFooterMotion?.rebaseClip(to: runningScroll.contentView.bounds.origin.x)
+        refreshHover()
     }
 
     private func clearRunningFooterAnimations() {
@@ -1957,6 +2307,7 @@ private extension AppsMenuView {
                 completeAppSelection(from: button) { store.reopen(process) }
             }
         }
+        button.presentContextMenu = quitFocusEnvironment.presentMenu
         button.contextMenu = { [weak self, weak button] in
             guard let self, let button, let tile = runningTiles[key], tile.button === button,
                   let process = tile.content.process else { return nil }
@@ -1973,8 +2324,10 @@ private extension AppsMenuView {
             return process.isEqual(app) && !app.isTerminated
         }
         guard isCurrent() else { return nil }
-        let menu = NSMenu()
+        let menu = AppsRunningRootMenu()
         menu.autoenablesItems = false
+        menu.onOpen = { [weak self] menu in self?.runningMenuOpened(menu) }
+        menu.onClose = { [weak self] menu in self?.runningMenuClosed(menu) }
         let windows = runningWindows(app.processIdentifier)
         for window in windows {
             let entry = makeMenuItem(window.title) { [weak self] in
@@ -2006,12 +2359,159 @@ private extension AppsMenuView {
             if show { app.activate(options: []) } else { app.hide() }
         })
         if key != .fileManager {
-            menu.addItem(makeMenuItem(String(localized: "Quit", table: "Apps")) { [store] in
-                guard isCurrent() else { return }
-                app.terminate()
+            menu.addItem(makeMenuItem(String(localized: "Quit", table: "Apps")) { [weak self, weak menu] in
+                guard let self, isCurrent() else { return }
+                quitRunningApplication(app, from: menu)
             })
         }
         return menu
+    }
+
+    private func runningMenuOpened(_ menu: AppsRunningRootMenu) {
+        invalidateRunningQuitIntent()
+        runningRootIdentity = menu.identity
+        menu.isClosed = false
+        menu.intendedPanel = nil
+        menu.presentationRevision = nil
+        guard acceptsMenuActions, let window, window.isVisible, window.isKeyWindow,
+              let editor = searchField.currentEditor(), window.firstResponder === editor else { return }
+        menu.intendedPanel = window
+        menu.presentationRevision = presentationRevision
+    }
+
+    private func runningMenuClosed(_ menu: AppsRunningRootMenu) {
+        menu.isClosed = true
+        guard let attempt = pendingQuitFocus, attempt.menuIdentity == menu.identity else { return }
+        receiveQuitFocus(.menuClosed, for: attempt)
+    }
+
+    private func quitRunningApplication(_ app: NSRunningApplication, from menu: AppsRunningRootMenu?) {
+        guard let menu, runningRootIdentity == menu.identity, menu.presentationRevision == presentationRevision,
+              let panel = menu.intendedPanel, panel === window, panel.isVisible, canRestoreSearch(in: panel),
+              quitFocusEnvironment.frontmost()?.isEqual(app) == true else {
+            _ = app.terminate()
+            return
+        }
+
+        cancelPendingQuitFocus()
+        let attempt = AppsPendingQuitFocus(menu: menu, panel: panel, revision: presentationRevision, target: app)
+        pendingQuitFocus = attempt
+        if menu.isClosed { receiveQuitFocus(.menuClosed, for: attempt) }
+        if !panel.isKeyWindow { receiveQuitFocus(.keyResigned, for: attempt) }
+        observeQuitFocus(attempt, panel: panel)
+        let accepted = app.terminate()
+        guard pendingQuitFocus === attempt else { return }
+        guard accepted else { cancelPendingQuitFocus(); return }
+        attempt.awaitingAcceptance = false
+        let events = attempt.bufferedEvents
+        attempt.bufferedEvents.removeAll()
+        for event in events { receiveQuitFocus(event, for: attempt) }
+    }
+
+    private func observeQuitFocus(_ attempt: AppsPendingQuitFocus, panel: NSWindow) {
+        let workspace = quitFocusEnvironment.workspaceNotifications
+        let windows = quitFocusEnvironment.windowNotifications
+        let identity = attempt.identity
+        let activation = workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) {
+            [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            MainActor.assumeIsolated { self?.quitFocusAppActivated(app, attemptID: identity) }
+        }
+        let termination = workspace.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) {
+            [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            MainActor.assumeIsolated { self?.quitFocusAppTerminated(app, attemptID: identity) }
+        }
+        let resignation = windows.addObserver(forName: NSWindow.didResignKeyNotification, object: panel, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let attempt = self.pendingQuitFocus, attempt.identity == identity else { return }
+                self.receiveQuitFocus(.keyResigned, for: attempt)
+            }
+        }
+        attempt.observers = [(workspace, activation), (workspace, termination), (windows, resignation)]
+    }
+
+    private func quitFocusAppActivated(_ app: NSRunningApplication?, attemptID: UUID) {
+        guard let attempt = pendingQuitFocus, attempt.identity == attemptID, let app else { return }
+        if let successor = attempt.successor {
+            if !successor.isEqual(app) { cancelPendingQuitFocus() }
+            return
+        }
+        if attempt.target.isEqual(app) { return }
+        guard app.processIdentifier != attempt.target.processIdentifier else { cancelPendingQuitFocus(); return }
+        attempt.successor = app
+        receiveQuitFocus(.handoff(at: quitFocusEnvironment.now()), for: attempt)
+    }
+
+    private func quitFocusAppTerminated(_ app: NSRunningApplication?, attemptID: UUID) {
+        guard let attempt = pendingQuitFocus, attempt.identity == attemptID, let app else { return }
+        if attempt.target.isEqual(app) {
+            receiveQuitFocus(.targetTerminated(at: quitFocusEnvironment.now()), for: attempt)
+        } else if app.processIdentifier == attempt.target.processIdentifier {
+            cancelPendingQuitFocus()
+        }
+    }
+
+    private func receiveQuitFocus(_ event: AppsQuitFocusRecovery.Event, for attempt: AppsPendingQuitFocus) {
+        guard pendingQuitFocus === attempt else { return }
+        if attempt.awaitingAcceptance {
+            attempt.bufferedEvents.append(event)
+            return
+        }
+        let identity = attempt.identity
+        switch attempt.recovery.receive(event) {
+        case .none:
+            if let unmatched = attempt.recovery.unmatchedDate {
+                if attempt.cancelExpiry == nil {
+                    let delay = AppsQuitFocusRecovery.correlationInterval - (quitFocusEnvironment.now() - unmatched)
+                    attempt.cancelExpiry = quitFocusEnvironment.schedule(max(0, delay)) { [weak self] in
+                        guard let self, let attempt = self.pendingQuitFocus, attempt.identity == identity,
+                              attempt.recovery.unmatchedDate != nil else { return }
+                        self.cancelPendingQuitFocus()
+                    }
+                }
+            } else {
+                attempt.cancelExpiry?()
+                attempt.cancelExpiry = nil
+            }
+        case .expired:
+            cancelPendingQuitFocus()
+        case .restore:
+            attempt.cancelExpiry?()
+            attempt.cancelExpiry = nil
+            attempt.cancelRestore = quitFocusEnvironment.schedule(0) { [weak self] in self?.restoreQuitFocus(attemptID: identity) }
+        }
+    }
+
+    private func restoreQuitFocus(attemptID: UUID) {
+        guard let attempt = pendingQuitFocus, attempt.identity == attemptID else { return }
+        defer { if pendingQuitFocus === attempt { cancelPendingQuitFocus() } }
+        guard acceptsMenuActions, presentationRevision == attempt.presentationRevision,
+              runningRootIdentity == attempt.menuIdentity, !isHiddenOrHasHiddenAncestor,
+              let panel = attempt.panel, panel === window, panel.isVisible, canRestoreSearch(in: panel),
+              let successor = attempt.successor, quitFocusEnvironment.frontmost()?.isEqual(successor) == true else { return }
+
+        cancelPendingQuitFocus()
+        if !panel.isKeyWindow { panel.makeKey() }
+        if searchField.currentEditor() == nil || panel.firstResponder !== searchField.currentEditor() { focusSearch() }
+    }
+
+    private func canRestoreSearch(in panel: NSWindow) -> Bool {
+        guard folderID == nil, !searchField.isHiddenOrHasHiddenAncestor else { return false }
+        guard let responder = panel.firstResponder else { return true }
+        if responder === panel || responder === searchField { return true }
+        return searchField.currentEditor() === responder
+    }
+
+    private func invalidateRunningQuitIntent() {
+        runningRootIdentity = nil
+        cancelPendingQuitFocus()
+    }
+
+    private func cancelPendingQuitFocus() {
+        let pending = pendingQuitFocus
+        pendingQuitFocus = nil
+        pending?.cancel()
     }
 
     func setDocument(_ document: NSView, height: CGFloat, in scroller: NSScrollView, position: CGPoint) {
@@ -2404,6 +2904,7 @@ private final class AppsMenuButton: NSButton {
 
     private var onActivate: (AppsMenuButton) -> Void
     private(set) var catalogBindingRevision: UInt64 = 0
+    var presentContextMenu: ((NSMenu, CGPoint, NSView) -> Bool)?
     var contextMenu: (() -> NSMenu?)?
     var onPointerChanged: ((NSEvent) -> Void)?
     var onDrag: ((CGPoint, NSEvent, Bool) -> Void)?
@@ -2594,7 +3095,9 @@ private final class AppsMenuButton: NSButton {
 
     override func accessibilityPerformShowMenu() -> Bool {
         guard let menu = contextMenu?() else { return false }
-        return menu.popUp(positioning: nil, at: CGPoint(x: bounds.midX, y: bounds.maxY), in: self)
+        let point = CGPoint(x: bounds.midX, y: bounds.maxY)
+        if let presentContextMenu { return presentContextMenu(menu, point, self) }
+        return menu.popUp(positioning: nil, at: point, in: self)
     }
 
     override func viewDidChangeEffectiveAppearance() {

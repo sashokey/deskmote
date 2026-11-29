@@ -16,6 +16,7 @@ extension PanelCoordinator {
         configurePanel(panel, backgroundColor: .clear)
         panel.isReleasedWhenClosed = false
         let view = makeTaskbarView(CGRect(origin: .zero, size: frame.size))
+        view.setTaskbarTransparent(isTaskbarTransparent)
         view.taskbarContent.admitWindowList = { [weak self] openedByClick in
             guard let self else { return false }
             return self.onAccessoryInteraction?(self, openedByClick ? .explicit : .implicit) ?? true

@@ -134,9 +134,12 @@ struct AccessibilityWindowActionExecutor: Sendable {
         self.authorization = authorization
     }
 
+    var isCurrent: Bool { !cancellation.isCancelled && !reader.wasDenied }
+
     func withCancellation(_ cancellation: OperationCancellation, budget: OperationReadBudget? = nil,
+                          reader scopedReader: AXWindowReader? = nil,
                           authorization: @escaping @Sendable (pid_t, CGWindowID?, AXUIElement?) -> Bool) -> Self {
-        Self(reader: reader, focusBackend: focusBackend, system: system,
+        Self(reader: scopedReader ?? reader, focusBackend: focusBackend, system: system,
              cancellation: cancellation, budget: budget, authorization: authorization)
     }
 
@@ -147,15 +150,15 @@ struct AccessibilityWindowActionExecutor: Sendable {
 
     private func prepare(_ element: AXUIElement) -> Bool {
         let remaining = budget?.remaining ?? 0.1
-        guard !cancellation.isCancelled, remaining > 0,
+        guard isCurrent, remaining > 0,
               reader.accessibility.setTimeout(element, Float(min(0.1, remaining))) == .success else { return false }
-        return !cancellation.isCancelled && budget?.canContinue != false
+        return isCurrent && budget?.canContinue != false
     }
 
     private func canAct(pid: pid_t, windowID: CGWindowID? = nil, element: AXUIElement? = nil) -> Bool {
-        !cancellation.isCancelled && budget?.canContinue != false
+        isCurrent && budget?.canContinue != false
             && authorization(pid, windowID, element)
-            && !cancellation.isCancelled && budget?.canContinue != false
+            && isCurrent && budget?.canContinue != false
     }
 
     fileprivate func canAct(on handle: WindowHandle) -> Bool {
@@ -206,13 +209,13 @@ struct AccessibilityWindowActionExecutor: Sendable {
         bounds: CGRect?,
         expectedElement: AXElementKey? = nil
     ) -> WindowHandle? {
-        guard !cancellation.isCancelled, budget?.canContinue != false else { return nil }
+        guard isCurrent, budget?.canContinue != false else { return nil }
         guard let element = AXElementCache.shared.element(pid: pid, cgWindowID: cgWindowID) else {
             return nil
         }
         if let expectedElement, AXElementKey(e: element) != expectedElement { return nil }
         let matches = reader.matchesCGWindowID(cgWindowID, element: element, messagingTimeout: 0.05)
-        guard !cancellation.isCancelled else { return nil }
+        guard isCurrent else { return nil }
         switch matches {
         case .some(true):
             return WindowHandle(pid: pid, title: title, bounds: bounds, element: element, cgWindowID: cgWindowID)
@@ -231,7 +234,7 @@ struct AccessibilityWindowActionExecutor: Sendable {
         bounds: CGRect?,
         expectedElement: AXElementKey? = nil
     ) -> WindowHandle? {
-        guard !cancellation.isCancelled, budget?.canContinue != false else { return nil }
+        guard isCurrent, budget?.canContinue != false else { return nil }
         let captureBudget = budget?.limited(to: 0.1)
             ?? OperationReadBudget(maximumDuration: 0.1, cancellation: cancellation)
         guard let handle = reader.withOperationBudget(captureBudget).captureHandle(
@@ -300,7 +303,7 @@ struct AccessibilityWindowActionExecutor: Sendable {
         for _ in 0..<2 {
             guard canAct(on: handle), prepare(handle.element) else { return nil }
             let (result, value) = reader.accessibility.copy(handle.element, kAXMinimizeButtonAttribute as CFString)
-            guard !cancellation.isCancelled, budget?.canContinue != false else { return nil }
+            guard isCurrent, budget?.canContinue != false else { return nil }
             if result == .success {
                 return AXWindowReader.validatedElement(value)
             }
@@ -377,7 +380,7 @@ struct AccessibilityWindowActionExecutor: Sendable {
 
         func revalidateHandle() -> Bool {
             if canAct(on: handle) { return true }
-            guard canRebind, !cancellation.isCancelled else { return false }
+            guard canRebind, isCurrent else { return false }
             let readBudget = OperationReadBudget(maximumDuration: 0.05, cancellation: cancellation)
             guard let number = reader.withOperationBudget(readBudget).cgWindowID(
                 for: handle.element, maxAttempts: 1, messagingTimeout: 0.05
@@ -395,7 +398,7 @@ struct AccessibilityWindowActionExecutor: Sendable {
 
         func waitsForCurrentHandle() -> Bool {
             while !revalidateHandle() {
-                guard !cancellation.isCancelled else { return false }
+                guard isCurrent else { return false }
                 let now = ProcessInfo.processInfo.systemUptime
                 if canRebind {
                     guard now < rebindDeadline else { return false }
@@ -418,7 +421,7 @@ struct AccessibilityWindowActionExecutor: Sendable {
                 postSkyLightFrontSwitchOnly(pid: handle.pid, windowID: wid, element: handle.element)
             }
             let restored = setMinimized(false, for: handle)
-            if rebindAfterRestore, !cancellation.isCancelled {
+            if rebindAfterRestore, isCurrent {
                 let readBudget = OperationReadBudget(maximumDuration: 0.05, cancellation: cancellation)
                 canRebind = restored || reader.withOperationBudget(readBudget)
                     .boolAttribute(kAXMinimizedAttribute as CFString, from: handle.element, maxAttempts: 1) == false
@@ -465,7 +468,7 @@ struct AccessibilityWindowActionExecutor: Sendable {
     private func waitForWindowOnScreen(windowNumber: () -> CGWindowID?, cap: TimeInterval = 0.9) -> Bool {
         let deadline = ProcessInfo.processInfo.systemUptime + cap
         repeat {
-            guard !cancellation.isCancelled else { return false }
+            guard isCurrent else { return false }
             if let windowID = windowNumber(), let list = system.windowDescriptions(for: [windowID]),
                let info = list.first,
                (info[kCGWindowIsOnscreen as String] as? Bool) == true,
@@ -522,7 +525,7 @@ struct AccessibilityWindowActionExecutor: Sendable {
     ) -> Bool {
         let deadline = ProcessInfo.processInfo.systemUptime + max(0, timeout)
         repeat {
-            guard !cancellation.isCancelled else { return false }
+            guard isCurrent else { return false }
             let windowID = restoredWindowNumber.map { $0() } ?? windowID
             let remaining = max(0.001, deadline - ProcessInfo.processInfo.systemUptime)
             let observedAt = onRestoredFocus.map { _ in ProcessInfo.processInfo.systemUptime }
@@ -555,7 +558,7 @@ struct AccessibilityWindowActionExecutor: Sendable {
                     if restored, canAct(pid: pid, windowID: windowID, element: focused),
                        system.app(pid)?.isActive == true || isCurrentActiveOwner(owningApplication) {
                         if let onRestoredFocus, let observedAt, let windowID, windowID != 0,
-                           let element, CFEqual(focused, element), !cancellation.isCancelled {
+                           let element, CFEqual(focused, element), isCurrent {
                             onRestoredFocus(WindowFocusConfirmation(pid: pid, windowID: windowID, element: AXElementKey(e: focused),
                                                                     observedAt: observedAt))
                         }
@@ -563,6 +566,7 @@ struct AccessibilityWindowActionExecutor: Sendable {
                     }
                 }
             }
+            guard isCurrent else { return false }
             let wait = min(Double(pollIntervalMicroseconds) / 1_000_000,
                            deadline - ProcessInfo.processInfo.systemUptime)
             if wait > 0 { usleep(useconds_t(wait * 1_000_000)) }
@@ -584,7 +588,7 @@ struct AccessibilityWindowActionExecutor: Sendable {
         var focused: AXUIElement?
         var readError = AXError.success
         repeat {
-            guard !cancellation.isCancelled else { return .none }
+            guard isCurrent else { return .none }
             var raw: CFTypeRef?
             (readError, raw) = reader.accessibility.copy(appElement, kAXFocusedWindowAttribute as CFString)
             if readError == .success {
@@ -627,7 +631,7 @@ struct AccessibilityWindowActionExecutor: Sendable {
         let deadline = Date().addingTimeInterval(deactivationCap)
         var stillFrontmost: Bool? = true
         repeat {
-            guard !cancellation.isCancelled else { return false }
+            guard isCurrent else { return false }
             var raw: CFTypeRef?
             let axError: AXError
             (axError, raw) = reader.accessibility.copy(targetApp, kAXFrontmostAttribute as CFString)
@@ -653,7 +657,7 @@ struct AccessibilityWindowActionExecutor: Sendable {
             guard reader.accessibility.pid(element) == candidate.pid,
                   reader.matchesCGWindowID(windowID, element: element, messagingTimeout: 0.05) == true else { return false }
         }
-        guard !cancellation.isCancelled, budget?.canContinue != false else { return false }
+        guard isCurrent, budget?.canContinue != false else { return false }
         let descriptions = system.windowDescriptions(for: [candidate.cgWindowID, originalAXID].compactMap { $0 })
         guard reader.accessibility.pid(source.element) == original.pid else { return false }
         let candidateOwner = WindowCommandIdentity.ownerPID(for: windowID, in: descriptions)
@@ -662,7 +666,7 @@ struct AccessibilityWindowActionExecutor: Sendable {
                     accessibilityOwnerPID: element.flatMap { reader.accessibility.pid($0) }, accessibilityWindowID: element == nil ? nil : windowID)
             && WindowCommandIdentity.permits(original, currentGeneration: system.generation(original.pid), ownerPID: originalOwner,
                     accessibilityOwnerPID: original.pid, accessibilityWindowID: originalAXID)
-            && !cancellation.isCancelled && budget?.canContinue != false
+            && isCurrent && budget?.canContinue != false
     }
 
     private func activateApplicationViaAccessibility(pid: pid_t, authorized: () -> Bool) -> Bool {
@@ -732,19 +736,46 @@ struct ActionExecutionSwitches: Equatable {
     }
 }
 
+enum WindowHandleCaptureOutcome<Handle> {
+    case found(Handle)
+    case notFound
+    case accessDenied
+
+    init(_ handle: Handle?, accessDenied: Bool = false) {
+        if accessDenied { self = .accessDenied }
+        else if let handle { self = .found(handle) }
+        else { self = .notFound }
+    }
+
+    var handle: Handle? {
+        if case .found(let handle) = self { return handle }
+        return nil
+    }
+}
+
 enum WindowHandleCapturePlan {
     static func capture<Handle>(
         cachedEnabled: Bool,
         fastEnabled: Bool,
         cgWindowID: CGWindowID?,
         justUnhid: Bool,
-        cached: (CGWindowID) -> Handle?,
-        fast: (CGWindowID) -> Handle?,
-        fallback: (CGWindowID?) -> Handle?
-    ) -> Handle? {
+        cached: (CGWindowID) -> WindowHandleCaptureOutcome<Handle>,
+        fast: (CGWindowID) -> WindowHandleCaptureOutcome<Handle>,
+        fallback: (CGWindowID?) -> WindowHandleCaptureOutcome<Handle>
+    ) -> WindowHandleCaptureOutcome<Handle> {
         if let cgWindowID, !justUnhid {
-            if cachedEnabled, let handle = cached(cgWindowID) { return handle }
-            if fastEnabled, let handle = fast(cgWindowID) { return handle }
+            if cachedEnabled {
+                switch cached(cgWindowID) {
+                case .notFound: break
+                case let outcome: return outcome
+                }
+            }
+            if fastEnabled {
+                switch fast(cgWindowID) {
+                case .notFound: break
+                case let outcome: return outcome
+                }
+            }
         }
         return fallback(cgWindowID)
     }
@@ -784,24 +815,28 @@ struct PlatformActionExecutor: WindowActionExecuting {
             focusBackend: focusBackend, system: system)
     }
 
-    func hasNativeFocus(_ record: WindowRecord, cancellation: OperationCancellation) -> Bool {
+    func hasNativeFocus(_ record: WindowRecord, cancellation: OperationCancellation) -> WindowCommandFocus {
         guard !cancellation.isCancelled, let windowID = record.cgWindowID,
-              WindowCommandIdentity.validateProcess(record, system: system) else { return false }
+              WindowCommandIdentity.validateProcess(record, system: system) else { return .unfocused }
+        let (reader, tracking) = self.reader.trackingDenial()
         let focused: AXElementKey?
         if system.app(record.pid)?.isActive == true {
             let observation = reader.focusedWindowRead(forPID: record.pid, messagingTimeout: 0.05,
                                                        cancellation: cancellation)
-            guard observation.result == .window(windowID), system.app(record.pid)?.isActive == true else { return false }
+            if observation.result == .unread(.apiDisabled) || tracking.wasDenied { return .accessDenied }
+            guard observation.result == .window(windowID), system.app(record.pid)?.isActive == true else { return .unfocused }
             focused = observation.windowElement
         } else if windowExecutor.isCurrentActiveOwner(record.owningApplication) {
             let observation = reader.systemFocusedWindowRead(messagingTimeout: 0.05, cancellation: cancellation)
+            if observation.result == .unread(.apiDisabled) || tracking.wasDenied { return .accessDenied }
             guard observation.result == .window(pid: record.pid, windowID: windowID),
-                  windowExecutor.isCurrentActiveOwner(record.owningApplication) else { return false }
+                  windowExecutor.isCurrentActiveOwner(record.owningApplication) else { return .unfocused }
             focused = observation.windowElement
         } else {
-            return false
+            return .unfocused
         }
         return !cancellation.isCancelled && (record.actionTarget.map { $0.element == focused } ?? true)
+            ? .focused : .unfocused
     }
 
     @discardableResult
@@ -812,8 +847,10 @@ struct PlatformActionExecutor: WindowActionExecuting {
         cancellation: OperationCancellation,
         onHandoffTarget: (@Sendable (WindowID) -> Void)?
     ) -> Bool {
-        execute(request, snapshot: snapshot, forcedMinimizedPrior: forcedMinimizedPrior,
-                cancellation: cancellation, onHandoffTarget: onHandoffTarget, onRestoredFocus: nil)
+        let (reader, tracking) = self.reader.trackingDenial()
+        let success = execute(request, snapshot: snapshot, forcedMinimizedPrior: forcedMinimizedPrior,
+            cancellation: cancellation, onHandoffTarget: onHandoffTarget, onRestoredFocus: nil, reader: reader)
+        return success && !tracking.wasDenied
     }
 
     func executeWithFocusConfirmation(
@@ -823,10 +860,12 @@ struct PlatformActionExecutor: WindowActionExecuting {
         cancellation: OperationCancellation,
         onHandoffTarget: (@Sendable (WindowID) -> Void)?
     ) -> WindowActionResult {
+        let (reader, tracking) = self.reader.trackingDenial()
         var focus: WindowFocusConfirmation?
         let success = execute(request, snapshot: snapshot, forcedMinimizedPrior: forcedMinimizedPrior,
-            cancellation: cancellation, onHandoffTarget: onHandoffTarget, onRestoredFocus: { focus = $0 })
-        return WindowActionResult(success: success, focus: success && !cancellation.isCancelled ? focus : nil)
+            cancellation: cancellation, onHandoffTarget: onHandoffTarget, onRestoredFocus: { focus = $0 }, reader: reader)
+        return WindowActionResult(success: success, focus: success && !cancellation.isCancelled ? focus : nil,
+                                  accessDenied: tracking.wasDenied)
     }
 
     private func execute(
@@ -835,7 +874,8 @@ struct PlatformActionExecutor: WindowActionExecuting {
         forcedMinimizedPrior: Bool,
         cancellation: OperationCancellation,
         onHandoffTarget: (@Sendable (WindowID) -> Void)?,
-        onRestoredFocus: ((WindowFocusConfirmation) -> Void)?
+        onRestoredFocus: ((WindowFocusConfirmation) -> Void)?,
+        reader: AXWindowReader
     ) -> Bool {
         let commandBudget: OperationReadBudget? = request.kind == .activateWindow ? nil
             : OperationReadBudget(maximumDuration: 3, cancellation: cancellation)
@@ -843,7 +883,7 @@ struct PlatformActionExecutor: WindowActionExecuting {
               let record = snapshot.windows[windowID], WindowCommandIdentity.validateProcess(record, system: system) else {
             return false
         }
-        let windowExecutor = windowExecutor.withCancellation(cancellation, budget: commandBudget) { pid, windowID, element in
+        let windowExecutor = windowExecutor.withCancellation(cancellation, budget: commandBudget, reader: reader) { pid, windowID, element in
             let authorizationRecord: WindowRecord
             if pid == record.pid {
                 var selected = record
@@ -887,7 +927,7 @@ struct PlatformActionExecutor: WindowActionExecuting {
         let target = AccessibilityWindowActionExecutor.WindowTarget(
             pid: record.pid, title: record.title, bounds: record.bounds, cgWindowID: record.cgWindowID,
             expectedElement: record.actionTarget?.element)
-        let handle = WindowHandleCapturePlan.capture(
+        let capture = WindowHandleCapturePlan.capture(
             cachedEnabled: switches.axElementCacheEnabled,
             fastEnabled: switches.fastWindowHandleEnabled,
             cgWindowID: record.cgWindowID,
@@ -900,7 +940,7 @@ struct PlatformActionExecutor: WindowActionExecuting {
                     bounds: record.bounds,
                     expectedElement: target.expectedElement
                 )
-                return h
+                return WindowHandleCaptureOutcome(h, accessDenied: reader.wasDenied)
             },
             fast: {
                 let h = windowExecutor.captureHandleByCGWindowID(
@@ -910,7 +950,7 @@ struct PlatformActionExecutor: WindowActionExecuting {
                     bounds: record.bounds,
                     expectedElement: target.expectedElement
                 )
-                return h
+                return WindowHandleCaptureOutcome(h, accessDenied: reader.wasDenied)
             },
             fallback: { expectedCGWindowID in
                 let h = windowExecutor.captureHandle(
@@ -920,13 +960,14 @@ struct PlatformActionExecutor: WindowActionExecuting {
                     attempts: isFinderWindow ? 3 : 1,
                     retryIntervalMicroseconds: isFinderWindow ? 150_000 : 0
                 )
-                return h
+                return WindowHandleCaptureOutcome(h, accessDenied: reader.wasDenied)
             }
         )
 
-        guard !cancellation.isCancelled else { return false }
-        guard let handle else {
-            guard !hiddenFinder, target.expectedElement == nil, WindowHandleCapturePlan.usesAppFallbackAfterCaptureFailure(
+        guard windowExecutor.isCurrent else { return false }
+        guard case .found(let handle) = capture else {
+            guard case .notFound = capture, !hiddenFinder, target.expectedElement == nil,
+                  WindowHandleCapturePlan.usesAppFallbackAfterCaptureFailure(
                 requestKind: request.kind,
                 isFinderWindow: isFinderWindow,
 
@@ -943,10 +984,10 @@ struct PlatformActionExecutor: WindowActionExecuting {
                 ?? OperationReadBudget(maximumDuration: 0.05, cancellation: cancellation)
             guard WindowCommandIdentity.validate(record, element: handle.element,
                 reader: reader.withOperationBudget(identityBudget), system: system),
-                !cancellation.isCancelled else { return false }
+                windowExecutor.isCurrent else { return false }
             system.unhide(record.pid)
             let deadline = ContinuousClock.now + .milliseconds(200)
-            while !cancellation.isCancelled, system.app(record.pid)?.isHidden == true, ContinuousClock.now < deadline {
+            while windowExecutor.isCurrent, system.app(record.pid)?.isHidden == true, ContinuousClock.now < deadline {
                 usleep(20_000)
             }
         }
@@ -983,15 +1024,16 @@ struct PlatformActionExecutor: WindowActionExecuting {
             let handoff = beginHandoff(handle: handle, record: record, snapshot: snapshot,
                                        onHandoffTarget: onHandoffTarget, executor: windowExecutor, patience: .minimize)
 
-            func finishSuccessfulMinimize(_ exec: AccessibilityWindowActionExecutor.ActionExecution) -> Bool {
+            func finishSuccessfulMinimize() -> Bool {
                 finishHandoff(handoff, executor: windowExecutor)
                 return true
             }
 
             let minExec = windowExecutor.minimize(handle)
             if minExec.success {
-                return finishSuccessfulMinimize(minExec)
+                return finishSuccessfulMinimize()
             }
+            guard windowExecutor.isCurrent else { return false }
             if hiddenFinder {
                 usleep(100_000)
                 if let h = windowExecutor.captureHandle(for: target, attempts: 2, retryIntervalMicroseconds: 100_000) {
@@ -1001,13 +1043,13 @@ struct PlatformActionExecutor: WindowActionExecuting {
             }
             if minExec.verifiedMinimized != true {
                 for _ in 1...8 {
-                    guard !cancellation.isCancelled, commandBudget?.canContinue != false else { return false }
+                    guard windowExecutor.isCurrent, commandBudget?.canContinue != false else { return false }
                     let wait = min(0.12, commandBudget?.remaining ?? 0.12)
                     if wait > 0 { usleep(useconds_t(wait * 1_000_000)) }
-                    guard !cancellation.isCancelled, commandBudget?.canContinue != false else { return false }
+                    guard windowExecutor.isCurrent, commandBudget?.canContinue != false else { return false }
                     let retryExec = windowExecutor.minimize(handle)
                     if retryExec.success {
-                        return finishSuccessfulMinimize(retryExec)
+                        return finishSuccessfulMinimize()
                     }
                 }
             }
@@ -1019,6 +1061,7 @@ struct PlatformActionExecutor: WindowActionExecuting {
                 finishHandoff(handoff, executor: windowExecutor)
                 return true
             }
+            guard windowExecutor.isCurrent else { return false }
             if hiddenFinder {
                 usleep(100_000)
                 if let h = windowExecutor.captureHandle(for: target, attempts: 2, retryIntervalMicroseconds: 100_000) {
@@ -1082,9 +1125,10 @@ struct PlatformActionExecutor: WindowActionExecuting {
     }
 
     private func finishHandoff(_ handoff: Handoff?, executor windowExecutor: AccessibilityWindowActionExecutor) {
-        guard let handoff else { return }
+        guard let handoff, windowExecutor.isCurrent else { return }
         if handoff.preSwitched, windowExecutor.makeKeyAfterHandoff(pid: handoff.pid, windowID: handoff.windowID,
             element: handoff.element) { return }
+        guard windowExecutor.isCurrent else { return }
         usleep(Self.postMinimizeActivateDelayMicroseconds)
         _ = windowExecutor.activateApplication(pid: handoff.pid, windowID: handoff.windowID, element: handoff.element)
     }

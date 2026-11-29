@@ -1,4 +1,5 @@
 import AppKit
+import Synchronization
 import XCTest
 @testable import DeskMoteApps
 
@@ -8,10 +9,12 @@ final class AppsMenuViewTests: XCTestCase {
         var pointer = CGPoint.zero
         var simulatedBackingScale: CGFloat?
         var simulatesVisibility = false
+        var simulatesKey = true
+        private(set) var makeKeyCalls = 0
 
         override func orderFrontRegardless() {}
-        override func makeKey() {}
-        override var isKeyWindow: Bool { true }
+        override func makeKey() { makeKeyCalls += 1; simulatesKey = true }
+        override var isKeyWindow: Bool { simulatesKey }
         override var isVisible: Bool { simulatesVisibility || super.isVisible }
         override var backingScaleFactor: CGFloat { simulatedBackingScale ?? super.backingScaleFactor }
     }
@@ -29,6 +32,7 @@ final class AppsMenuViewTests: XCTestCase {
         var activateRequests = 0
         var terminateRequests = 0
         var acceptsTermination = true
+        var onTerminate: (() -> Void)?
         var terminatedState = false
         var activeState = false
         var hiddenState = false
@@ -47,7 +51,11 @@ final class AppsMenuViewTests: XCTestCase {
         override var bundleURL: URL? { location }
         override func hide() -> Bool { hideRequests += 1; return true }
         override func activate(options: NSApplication.ActivationOptions) -> Bool { activateRequests += 1; return true }
-        override func terminate() -> Bool { terminateRequests += 1; return acceptsTermination }
+        override func terminate() -> Bool {
+            terminateRequests += 1
+            onTerminate?()
+            return acceptsTermination
+        }
         override func isEqual(_ object: Any?) -> Bool { self === (object as? RunningFixture) }
         override var hash: Int { ObjectIdentifier(self).hashValue }
     }
@@ -391,6 +399,354 @@ final class AppsMenuViewTests: XCTestCase {
         }
     }
 
+    @MainActor
+    private final class FooterClock {
+        private var callbacks: [@MainActor (TimeInterval) -> Void] = []
+        private(set) var cancellations = 0
+        var starts: Int { callbacks.count }
+
+        func start(_ view: NSView, tick: @escaping @MainActor (TimeInterval) -> Void) -> @MainActor () -> Void {
+            callbacks.append(tick)
+            return { [weak self] in self?.cancellations += 1 }
+        }
+
+        func step(_ time: TimeInterval, run: Int? = nil) {
+            let index = run ?? callbacks.count - 1
+            if callbacks.indices.contains(index) { callbacks[index](time) }
+        }
+    }
+
+    private final class FooterInventory {
+        var running: [RunningFixture]
+        var reduceMotion = false
+        var opened: [URL] = []
+
+        init(running: [RunningFixture]) { self.running = running }
+    }
+
+    private struct FooterFixture {
+        let panel: PointerPanel
+        let view: AppsMenuView
+        let clock: FooterClock
+        let inventory: FooterInventory
+        let store: AppsMenuStore
+        let finder: AppsMenuApplication
+    }
+
+    private func footerFixture(_ running: [RunningFixture], width: CGFloat = 642) -> FooterFixture {
+        let inventory = FooterInventory(running: running)
+        let clock = FooterClock()
+        let finder = AppsMenuApplication(id: "test.finder", name: "Finder Fixture",
+            url: URL(fileURLWithPath: "/fixture/Finder.app"), category: "utilities")
+        let frame = CGRect(x: 0, y: 0, width: width, height: 676)
+        let panel = PointerPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.simulatesVisibility = true
+        let store = makeAppsFixtureStore(applicationDirectories: [], runningApplicationSnapshot: { inventory.running },
+            systemFileManager: finder, openApplication: { url, _ in inventory.opened.append(url) })
+        let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
+            frame: frame, store: store, reduceMotion: { inventory.reduceMotion },
+            runningFooterFrameSource: clock.start) {}
+        view.prepareForPresentation(size: frame.size)
+        panel.contentView = view
+        view.presentedOpeningFinished()
+        return FooterFixture(panel: panel, view: view, clock: clock, inventory: inventory, store: store, finder: finder)
+    }
+
+    func testRunningFooterMembershipStartsAtCurrentGeometry() throws {
+        let apps = makeRunningFixtures(count: 3)
+        let fixture = footerFixture(apps)
+        defer { fixture.panel.close() }
+        let a = try XCTUnwrap(button(apps[0].name, in: fixture.view))
+        let c = try XCTUnwrap(button(apps[2].name, in: fixture.view))
+        let fixed = try XCTUnwrap(button(fixture.finder.name, in: fixture.view))
+        let scroll = try XCTUnwrap(a.enclosingScrollView)
+        let footer = try XCTUnwrap(scroll.superview)
+
+        func assertCenters(_ x: CGFloat, _ z: CGFloat, _ f: CGFloat, line: UInt = #line) {
+            XCTAssertEqual(footer.convert(a.bounds, from: a).midX, x, accuracy: 0.01, line: line)
+            XCTAssertEqual(footer.convert(c.bounds, from: c).midX, z, accuracy: 0.01, line: line)
+            XCTAssertEqual(footer.convert(fixed.bounds, from: fixed).midX, f, accuracy: 0.01, line: line)
+        }
+
+        fixture.inventory.running.remove(at: 1)
+        fixture.view.refreshRunningApps()
+        XCTAssertNil(button(apps[1].name, in: fixture.view))
+        assertCenters(298, 390, 252)
+        fixture.clock.step(0.08)
+        XCTAssertEqual(scroll.frame.minX, 295.125, accuracy: 0.01)
+        XCTAssertEqual(scroll.contentView.bounds.minX, 0, accuracy: 0.01)
+        assertCenters(318.125, 369.875, 272.125)
+        fixture.clock.step(0.16)
+        assertCenters(321, 367, 275)
+        XCTAssertEqual(fixture.clock.starts, 1)
+        XCTAssertEqual(fixture.clock.cancellations, 1)
+
+        fixture.inventory.running.insert(apps[1], at: 1)
+        fixture.view.refreshRunningApps()
+        assertCenters(321, 367, 275)
+        fixture.clock.step(0.08)
+        assertCenters(300.875, 387.125, 254.875)
+        let b = try XCTUnwrap(button(apps[1].name, in: fixture.view))
+        let document = try XCTUnwrap(scroll.documentView)
+        let intersection = b.frame.intersection(c.frame)
+        XCTAssertFalse(intersection.isEmpty)
+        let point = document.convert(CGPoint(x: intersection.midX, y: intersection.midY), to: document.superview)
+        XCTAssertTrue(document.hitTest(point) === c)
+        fixture.clock.step(0.16)
+        assertCenters(298, 390, 252)
+        XCTAssertEqual(fixture.clock.starts, 2)
+        XCTAssertEqual(fixture.clock.cancellations, 2)
+        XCTAssertTrue(button(apps[0].name, in: fixture.view) === a)
+        XCTAssertTrue(button(apps[2].name, in: fixture.view) === c)
+    }
+
+    func testRunningFooterFadesInsertVisibleOnlyInDestination() throws {
+        let apps = makeRunningFixtures(count: 3)
+        let fixture = footerFixture([apps[0]])
+        defer { fixture.panel.close() }
+        let a = try XCTUnwrap(button(apps[0].name, in: fixture.view))
+        let scroll = try XCTUnwrap(a.enclosingScrollView)
+        let oldFrame = scroll.frame
+        let oldVisible = scroll.documentVisibleRect
+        fixture.inventory.running = apps
+        fixture.view.refreshRunningApps()
+        let c = try XCTUnwrap(button(apps[2].name, in: fixture.view))
+        XCTAssertEqual(scroll.frame, oldFrame)
+        XCTAssertFalse(c.frame.intersects(oldVisible))
+        XCTAssertNotNil(c.layer?.animation(forKey: "apps-running-appear"))
+        fixture.clock.step(0.16)
+        XCTAssertTrue(scroll.documentVisibleRect.contains(c.frame))
+    }
+
+    func testRunningFooterUsesAnimatedHitTargets() throws {
+        let apps = makeRunningFixtures(count: 3)
+        apps[0].location = URL(fileURLWithPath: "/fixture/App-A.app")
+        let fixture = footerFixture(apps)
+        defer { fixture.panel.close() }
+        let a = try XCTUnwrap(button(apps[0].name, in: fixture.view))
+        let footer = try XCTUnwrap(a.enclosingScrollView?.superview)
+        let y = footer.convert(a.bounds, from: a).midY
+        let point = CGPoint(x: 296, y: y)
+        let windowPoint = footer.convert(point, to: nil)
+        fixture.panel.pointer = windowPoint
+        let move = try XCTUnwrap(NSEvent.mouseEvent(with: .mouseMoved, location: windowPoint, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: fixture.panel.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
+        a.mouseMoved(with: move)
+        fixture.inventory.running.remove(at: 1)
+        fixture.view.refreshRunningApps()
+        fixture.clock.step(0.08)
+        XCTAssertFalse(CGRect(x: 298, y: y - 25, width: 46, height: 50).contains(point))
+        let hit = a.hitTest(footer.convert(point, to: a.superview))
+        XCTAssertTrue(hit === a)
+
+        let tooltip = try XCTUnwrap(descendants(of: fixture.view, as: NSTextField.self).first {
+            $0.stringValue == apps[0].name && !$0.isHiddenOrHasHiddenAncestor
+        })
+        let anchor = footer.convert(tooltip.bounds, from: tooltip)
+        XCTAssertEqual(anchor.midX, footer.convert(a.bounds, from: a).midX, accuracy: 0.5)
+        let quit = try runningMenuItem("Quit", on: a)
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(quit.action), to: quit.target, from: quit))
+        XCTAssertEqual(apps.map(\.terminateRequests), [1, 0, 0])
+        let action = try XCTUnwrap(a.action)
+        fixture.view.withTrackedPressForTest(on: a) {
+            XCTAssertTrue(NSApp.sendAction(action, to: a.target, from: a))
+        }
+        XCTAssertEqual(fixture.inventory.opened, [try XCTUnwrap(apps[0].location)])
+    }
+
+    func testRunningFooterRetargetsWithoutJumpingOrRestartingForRebind() throws {
+        let apps = makeRunningFixtures(count: 3)
+        let fixture = footerFixture(apps)
+        defer { fixture.panel.close() }
+        let a = try XCTUnwrap(button(apps[0].name, in: fixture.view))
+        let c = try XCTUnwrap(button(apps[2].name, in: fixture.view))
+        let finder = try XCTUnwrap(button(fixture.finder.name, in: fixture.view))
+        let footer = try XCTUnwrap(a.enclosingScrollView?.superview)
+        func frames() -> [CGRect] { [a, c, finder].map { footer.convert($0.bounds, from: $0) } }
+        let original = frames()
+        fixture.inventory.running.remove(at: 1)
+        fixture.view.refreshRunningApps()
+        fixture.clock.step(0.04)
+        let intermediate = frames()
+        let exit = try XCTUnwrap(footer.subviews.compactMap { $0 as? NSImageView }.first)
+        let replacement = RunningFixture()
+        replacement.name = "Replacement"
+        replacement.identifier = apps[0].identifier
+        replacement.pid = apps[0].pid + 400
+        replacement.location = apps[0].location
+        fixture.inventory.running[0] = replacement
+        fixture.view.refreshRunningApps()
+        XCTAssertEqual(fixture.clock.starts, 1)
+        XCTAssertEqual(frames(), intermediate)
+        XCTAssertTrue(button(replacement.name, in: fixture.view) === a)
+        let quit = try runningMenuItem("Quit", on: a)
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(quit.action), to: quit.target, from: quit))
+        XCTAssertEqual(replacement.terminateRequests, 1)
+        XCTAssertEqual(apps[0].terminateRequests, 0)
+
+        fixture.inventory.running.insert(apps[1], at: 1)
+        fixture.view.refreshRunningApps()
+        XCTAssertEqual(frames(), intermediate)
+        XCTAssertNil(exit.superview)
+        fixture.clock.step(0.16, run: 0)
+        XCTAssertEqual(frames(), intermediate)
+        fixture.clock.step(0.16)
+        XCTAssertEqual(frames(), original)
+
+        fixture.inventory.running.swapAt(0, 2)
+        fixture.view.refreshRunningApps()
+        XCTAssertEqual(fixture.clock.starts, 2)
+        XCTAssertEqual(footer.convert(a.bounds, from: a).midX, 390, accuracy: 0.01)
+
+        fixture.inventory.running.remove(at: 1)
+        fixture.view.refreshRunningApps()
+        fixture.clock.step(0.04)
+        let reordered = frames()
+        fixture.inventory.running.reverse()
+        fixture.view.refreshRunningApps()
+        XCTAssertEqual(frames(), reordered)
+        fixture.clock.step(0.16)
+        XCTAssertEqual(footer.convert(a.bounds, from: a).midX, 321, accuracy: 0.01)
+        XCTAssertEqual(fixture.clock.cancellations, fixture.clock.starts)
+    }
+
+    func testRunningFooterKeepsNativeScrollDuringAnimatedClamp() throws {
+        let apps = makeRunningFixtures(count: 12)
+        let fixture = footerFixture(apps, width: 430)
+        defer { fixture.panel.close() }
+        let a = try XCTUnwrap(button(apps[0].name, in: fixture.view))
+        let finder = try XCTUnwrap(button(fixture.finder.name, in: fixture.view))
+        let scroll = try XCTUnwrap(a.enclosingScrollView)
+        let clip = scroll.contentView
+        let document = try XCTUnwrap(scroll.documentView)
+        func scrollTo(_ x: CGFloat) {
+            clip.scroll(to: CGPoint(x: x, y: 0))
+            scroll.reflectScrolledClipView(clip)
+        }
+        scrollTo(60)
+        XCTAssertTrue(scroll.hasHorizontalScroller)
+        fixture.inventory.running.removeLast()
+        fixture.view.refreshRunningApps()
+        fixture.clock.step(0.04)
+        scrollTo(40)
+        fixture.clock.step(0.08)
+        XCTAssertEqual(clip.bounds.origin.x, 40, accuracy: 0.01)
+        let viewport = scroll.documentVisibleRect
+        let outside = CGPoint(x: viewport.minX - 2, y: a.frame.midY)
+        XCTAssertTrue(a.frame.contains(outside))
+        let outsideInFooter = document.convert(outside, to: scroll.superview)
+        XCTAssertFalse(scroll.hitTest(outsideInFooter) === a)
+        fixture.clock.step(0.16)
+        XCTAssertEqual(clip.bounds.origin.x, 40, accuracy: 0.01)
+
+        fixture.inventory.running = [apps[0]]
+        fixture.view.refreshRunningApps()
+        fixture.clock.step(0.04)
+        XCTAssertTrue(scroll.hasHorizontalScroller)
+        XCTAssertNotNil(clip.layer?.mask)
+        fixture.clock.step(0.16)
+        XCTAssertEqual(clip.bounds.origin.x, 0, accuracy: 0.01)
+        XCTAssertFalse(scroll.hasHorizontalScroller)
+        XCTAssertTrue(scroll.documentView === document)
+        XCTAssertTrue(button(fixture.finder.name, in: fixture.view) === finder)
+        XCTAssertNil(finder.enclosingScrollView)
+        let footer = try XCTUnwrap(scroll.superview)
+        XCTAssertEqual(footer.convert(a.bounds, from: a).midX, 238, accuracy: 0.01)
+    }
+
+    func testRunningFooterSettlesWhenMotionIsUnavailable() async throws {
+        let apps = makeRunningFixtures(count: 3)
+        let fixture = footerFixture(apps)
+        defer { fixture.panel.close() }
+        let view = fixture.view
+        let clock = fixture.clock
+        let inventory = fixture.inventory
+        let search = try XCTUnwrap(descendants(of: view, as: NSSearchField.self).first)
+        let a = try XCTUnwrap(button(apps[0].name, in: view))
+        let c = try XCTUnwrap(button(apps[2].name, in: view))
+        let finder = try XCTUnwrap(button(fixture.finder.name, in: view))
+        let footer = try XCTUnwrap(a.enclosingScrollView?.superview)
+
+        XCTAssertEqual(clock.starts, 0)
+        inventory.running.remove(at: 1)
+        view.refreshRunningApps()
+        clock.step(0.04)
+        search.stringValue = "query"
+        view.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))
+        XCTAssertEqual(clock.cancellations, 1)
+        XCTAssertEqual(footer.convert(a.bounds, from: a).midX, 321, accuracy: 0.01)
+        inventory.running = apps
+        view.refreshRunningApps()
+        XCTAssertEqual(clock.starts, 1)
+
+        view.prepareForPresentation(size: view.frame.size)
+        view.presentedOpeningFinished()
+        inventory.running.remove(at: 1)
+        view.refreshRunningApps()
+        clock.step(0.04)
+        let closing = footer.convert(a.bounds, from: a)
+        view.stopMenuActions()
+        inventory.running = [apps[0]]
+        view.refreshRunningApps()
+        XCTAssertEqual(footer.convert(a.bounds, from: a), closing)
+        XCTAssertTrue(button(apps[2].name, in: view) === c)
+        view.prepareForPresentation(size: view.frame.size)
+        XCTAssertNil(button(apps[2].name, in: view))
+        XCTAssertEqual(footer.convert(a.bounds, from: a).midX, 344, accuracy: 0.01)
+        let resumed = footer.convert(a.bounds, from: a)
+        clock.step(0.16, run: 1)
+        XCTAssertEqual(footer.convert(a.bounds, from: a), resumed)
+
+        view.presentedOpeningFinished()
+        inventory.running = apps
+        view.refreshRunningApps()
+        inventory.reduceMotion = true
+        clock.step(0.03)
+        XCTAssertEqual(footer.convert(a.bounds, from: a).midX, 298, accuracy: 0.01)
+        XCTAssertEqual(clock.cancellations, clock.starts)
+
+        inventory.reduceMotion = false
+        inventory.running.remove(at: 1)
+        view.refreshRunningApps()
+        clock.step(0.04)
+        view.setFrameSize(NSSize(width: 620, height: 676))
+        view.needsLayout = true
+        view.layoutSubtreeIfNeeded()
+        let nextC = try XCTUnwrap(button(apps[2].name, in: view))
+        XCTAssertEqual(footer.convert(a.bounds, from: a).midX, 310, accuracy: 0.01)
+        XCTAssertEqual(footer.convert(nextC.bounds, from: nextC).midX, 356, accuracy: 0.01)
+        XCTAssertEqual(footer.convert(finder.bounds, from: finder).midX, 264, accuracy: 0.01)
+        XCTAssertEqual(clock.cancellations, clock.starts)
+
+        inventory.running = apps
+        view.refreshRunningApps()
+        clock.step(0.04)
+        fixture.panel.contentView = NSView()
+        XCTAssertEqual(clock.cancellations, clock.starts)
+        XCTAssertEqual(footer.convert(a.bounds, from: a).midX, 287, accuracy: 0.01)
+        fixture.panel.contentView = view
+        view.prepareForPresentation(size: NSSize(width: 620, height: 676))
+        XCTAssertEqual(footer.convert(a.bounds, from: a).midX, 287, accuracy: 0.01)
+
+        fixture.store.pin(fixture.finder)
+        let folderID = try XCTUnwrap(fixture.store.createFolder(from: XCTUnwrap(fixture.store.pins.last?.id)))
+        fixture.store.renameFolder(folderID, to: "Footer Fixture Folder")
+        view.prepareForPresentation(size: view.frame.size)
+        view.presentedOpeningFinished()
+        try await waitForButton("Footer Fixture Folder", in: view)
+        inventory.running.remove(at: 1)
+        view.refreshRunningApps()
+        clock.step(0.04)
+        let folder = try XCTUnwrap(descendants(of: view, as: NSButton.self).first {
+            $0.identifier?.rawValue == "pin-\(folderID)"
+        })
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(folder.action), to: folder.target, from: folder))
+        XCTAssertEqual(clock.cancellations, clock.starts)
+        XCTAssertEqual(footer.convert(a.bounds, from: a).midX, 310, accuracy: 0.01)
+    }
+
     func testRunningFooterKeepsDocumentButtonsAndScrollPosition() throws {
         let fixtures = makeRunningFixtures(count: 12)
         let manager = AppsMenuApplication(id: "test.file.manager", name: "File Manager Fixture",
@@ -545,6 +901,345 @@ final class AppsMenuViewTests: XCTestCase {
         XCTAssertNil(try appearance(fixtures[4]))
     }
 
+    func testQuitFocusRecoveryOrdersEventsAndRestoresOnce() {
+        let events: [AppsQuitFocusRecovery.Event] = [.handoff(at: 10), .targetTerminated(at: 10.004), .menuClosed, .keyResigned]
+        func permutations<T>(_ source: [T]) -> [[T]] {
+            guard !source.isEmpty else { return [[]] }
+            return source.indices.flatMap { index in
+                var rest = source
+                let first = rest.remove(at: index)
+                return permutations(rest).map { [first] + $0 }
+            }
+        }
+        let orders = permutations(events)
+        XCTAssertEqual(orders.count, 24)
+        for order in orders {
+            var recovery = AppsQuitFocusRecovery()
+            XCTAssertEqual(order.map { recovery.receive($0) }, [.none, .none, .none, .restore])
+            XCTAssertEqual(order.map { recovery.receive($0) }, [.none, .none, .none, .none])
+        }
+        var delayed = AppsQuitFocusRecovery()
+        let reverseOrder: [AppsQuitFocusRecovery.Event] = [
+            .menuClosed, .handoff(at: 10), .keyResigned, .targetTerminated(at: 10.007),
+        ]
+        XCTAssertEqual(reverseOrder.map { delayed.receive($0) }, [.none, .none, .none, .restore])
+    }
+
+    func testQuitFocusRecoveryRejectsUncorrelatedHandoff() {
+        for exitFirst in [false, true] {
+            let pairs: [(TimeInterval, AppsQuitFocusRecovery.Effect)] = [(0.499, .restore), (0.501, .expired)]
+            for (gap, expected) in pairs {
+                var recovery = AppsQuitFocusRecovery()
+                let handoff = AppsQuitFocusRecovery.Event.handoff(at: 10)
+                let exit = AppsQuitFocusRecovery.Event.targetTerminated(at: 10 + gap)
+                XCTAssertEqual(recovery.receive(exitFirst ? exit : handoff), .none)
+                XCTAssertEqual(recovery.receive(exitFirst ? handoff : exit), expected == .expired ? .expired : .none)
+                XCTAssertEqual(recovery.receive(.menuClosed), .none)
+                XCTAssertEqual(recovery.receive(.keyResigned), expected == .expired ? .none : .restore)
+            }
+        }
+    }
+
+    private final class CountedNotifications: NotificationCenter, @unchecked Sendable {
+        private let observers = Mutex<Set<ObjectIdentifier>>([])
+        var active: Int { observers.withLock { $0.count } }
+
+        override func addObserver(forName name: NSNotification.Name?, object obj: Any?, queue: OperationQueue?,
+                                  using block: @escaping @Sendable (Notification) -> Void) -> any NSObjectProtocol {
+            let token = super.addObserver(forName: name, object: obj, queue: queue, using: block)
+            _ = observers.withLock { $0.insert(ObjectIdentifier(token)) }
+            return token
+        }
+
+        override func removeObserver(_ observer: Any) {
+            _ = observers.withLock { $0.remove(ObjectIdentifier(observer as AnyObject)) }
+            super.removeObserver(observer)
+        }
+    }
+
+    @MainActor
+    private final class QuitClock {
+        struct Work {
+            let date: TimeInterval
+            let action: @MainActor @Sendable () -> Void
+            var pending = true
+        }
+
+        var now: TimeInterval = 10
+        private(set) var calls: [Work] = []
+
+        func schedule(after delay: TimeInterval, _ action: @escaping @MainActor @Sendable () -> Void) -> @MainActor () -> Void {
+            let index = calls.count
+            calls.append(Work(date: now + delay, action: action))
+            return { [weak self] in self?.calls[index].pending = false }
+        }
+
+        func drain() {
+            let ready = calls.indices.filter { calls[$0].pending && calls[$0].date <= now }
+            for index in ready where calls[index].pending {
+                calls[index].pending = false
+                calls[index].action()
+            }
+        }
+
+        func deliverEvenIfCancelled(_ indices: [Int]) {
+            for i in indices { calls[i].action() }
+        }
+    }
+
+    @MainActor
+    private final class QuitFocusFixture {
+        let workspace = CountedNotifications()
+        let windows = CountedNotifications()
+        let clock = QuitClock()
+        let footerClock = FooterClock()
+        let panel: PointerPanel
+        let apps: [RunningFixture]
+        var running: [RunningFixture]
+        var frontmost: RunningFixture?
+        var popup: NSMenu?
+        var view: AppsMenuView!
+        var store: AppsMenuStore!
+
+        init(apps: [RunningFixture]) {
+            self.apps = apps
+            running = apps
+            frontmost = apps[1]
+            let frame = CGRect(x: 0, y: 0, width: 642, height: 676)
+            panel = PointerPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+            panel.isReleasedWhenClosed = false
+            panel.simulatesVisibility = true
+        }
+
+        func activate(_ app: RunningFixture) {
+            frontmost = app
+            workspace.post(name: NSWorkspace.didActivateApplicationNotification, object: nil,
+                           userInfo: [NSWorkspace.applicationUserInfoKey: app])
+        }
+
+        func terminate(_ app: RunningFixture) {
+            app.terminatedState = true
+            running.removeAll { $0 === app }
+            workspace.post(name: NSWorkspace.didTerminateApplicationNotification, object: nil,
+                           userInfo: [NSWorkspace.applicationUserInfoKey: app])
+            view.refreshRunningApps()
+        }
+
+        func resignKey() {
+            panel.simulatesKey = false
+            _ = panel.makeFirstResponder(nil)
+            windows.post(name: NSWindow.didResignKeyNotification, object: panel)
+        }
+    }
+
+    private func quitFocusFixture() -> QuitFocusFixture {
+        let fixture = QuitFocusFixture(apps: makeRunningFixtures(count: 3))
+        let finder = AppsMenuApplication(id: "test.quit.finder", name: "Finder Fixture",
+            url: URL(fileURLWithPath: "/fixture/Finder.app"), category: "utilities")
+        let store = makeAppsFixtureStore(applicationDirectories: [], runningApplicationSnapshot: { [weak fixture] in
+            fixture?.running ?? []
+        }, systemFileManager: finder)
+        let environment = AppsQuitFocusEnvironment(workspaceNotifications: fixture.workspace, windowNotifications: fixture.windows,
+            frontmost: { [weak fixture] in fixture?.frontmost }, now: { [clock = fixture.clock] in clock.now },
+            schedule: fixture.clock.schedule, presentMenu: { [weak fixture] menu, _, _ in
+                fixture?.popup = menu
+                menu.delegate?.menuWillOpen?(menu)
+                return true
+            })
+        let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
+            frame: CGRect(x: 0, y: 0, width: 642, height: 676), store: store, reduceMotion: { false },
+            runningFooterFrameSource: fixture.footerClock.start, quitFocusEnvironment: environment) {}
+        fixture.store = store
+        fixture.view = view
+        view.prepareForPresentation(size: view.frame.size)
+        fixture.panel.contentView = view
+        view.presentedOpeningFinished()
+        view.focusSearch()
+        return fixture
+    }
+
+    private func openRunningMenu(on button: NSButton, fixture: QuitFocusFixture, accessible: Bool = false) throws -> NSMenu {
+        if accessible {
+            XCTAssertTrue(button.accessibilityPerformShowMenu())
+            return try XCTUnwrap(fixture.popup)
+        }
+        let click = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [],
+            timestamp: fixture.clock.now, windowNumber: fixture.panel.windowNumber,
+            context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        let menu = try XCTUnwrap(button.menu(for: click))
+        menu.delegate?.menuWillOpen?(menu)
+        return menu
+    }
+
+    private func choose(_ title: String, in menu: NSMenu) throws {
+        let item = try XCTUnwrap(menu.item(withTitle: title))
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
+    }
+
+    func testForegroundQuitRestoresSearchAndSurvivingTooltip() throws {
+        for accessible in [false, true] {
+            for exitBeforeResign in [false, true] {
+                let fixture = quitFocusFixture()
+                defer { fixture.panel.close() }
+                let search = try XCTUnwrap(descendants(of: fixture.view, as: NSSearchField.self).first)
+                XCTAssertTrue(fixture.panel.firstResponder === search.currentEditor())
+                let target = fixture.apps[1]
+                let selected = try XCTUnwrap(button(target.name, in: fixture.view))
+                let menu = try openRunningMenu(on: selected, fixture: fixture, accessible: accessible)
+                if exitBeforeResign {
+                    let successor = fixture.apps[2]
+                    if accessible {
+                        target.onTerminate = { [weak fixture, weak target] in
+                            guard let fixture, let target else { return }
+                            fixture.activate(successor)
+                            fixture.clock.now = 10.004
+                            fixture.terminate(target)
+                        }
+                    }
+                    try choose("Quit", in: menu)
+                    if !accessible {
+                        fixture.activate(successor)
+                        fixture.clock.now = 10.004
+                        fixture.terminate(target)
+                    }
+                    fixture.clock.now = 11
+                    fixture.clock.drain()
+                    XCTAssertEqual(fixture.panel.makeKeyCalls, 0)
+                    menu.delegate?.menuDidClose?(menu)
+                    fixture.resignKey()
+                } else {
+                    fixture.resignKey()
+                    menu.delegate?.menuDidClose?(menu)
+                    try choose("Quit", in: menu)
+                    fixture.terminate(target)
+                    fixture.clock.now = 10.007
+                    fixture.activate(fixture.apps[2])
+                }
+                XCTAssertEqual(fixture.panel.makeKeyCalls, 0)
+                XCTAssertEqual(target.terminateRequests, 1)
+                fixture.clock.drain()
+                fixture.clock.drain()
+                XCTAssertEqual(fixture.panel.makeKeyCalls, 1)
+                XCTAssertTrue(fixture.view.window === fixture.panel)
+                let editor = try XCTUnwrap(search.currentEditor())
+                XCTAssertTrue(fixture.panel.firstResponder === editor)
+                XCTAssertNil(button(target.name, in: fixture.view))
+
+                fixture.footerClock.step(0.08)
+                let survivor = try XCTUnwrap(button(fixture.apps[2].name, in: fixture.view))
+                let point = survivor.convert(CGPoint(x: survivor.bounds.midX, y: survivor.bounds.midY), to: nil)
+                fixture.panel.pointer = point
+                let movement = try XCTUnwrap(NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: fixture.panel.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
+                survivor.mouseMoved(with: movement)
+                XCTAssertTrue(descendants(of: fixture.view, as: NSTextField.self).contains {
+                    $0.stringValue == fixture.apps[2].name && !$0.isHiddenOrHasHiddenAncestor
+                })
+            }
+        }
+    }
+
+    func testQuitFocusRecoveryDoesNotRestoreStaleIntent() async throws {
+        let cases = ["background", "unselected", "external", "rejected", "cancelled", "pid reused",
+                     "new successor", "reopened", "new root", "rename"]
+        for scenario in cases {
+            let fixture = quitFocusFixture()
+            defer { fixture.panel.close() }
+            let target = fixture.apps[1]
+            let successor = fixture.apps[2]
+            let search = try XCTUnwrap(descendants(of: fixture.view, as: NSSearchField.self).first)
+            let searchEditor = try XCTUnwrap(search.currentEditor())
+            if scenario == "rename" {
+                fixture.store.pin(try XCTUnwrap(fixture.store.systemFileManager))
+                let folder = try XCTUnwrap(fixture.store.createFolder(from: XCTUnwrap(fixture.store.pins.last?.id)))
+                fixture.store.renameFolder(folder, to: "Quit Fixture Folder")
+                fixture.view.prepareForPresentation(size: fixture.view.frame.size)
+                fixture.view.presentedOpeningFinished()
+                try await waitForButton("Quit Fixture Folder", in: fixture.view)
+                fixture.view.focusSearch()
+            }
+            if scenario == "background" { fixture.frontmost = successor }
+            if scenario == "rejected" {
+                target.acceptsTermination = false
+                target.onTerminate = { [weak fixture] in fixture?.activate(successor) }
+            }
+            let buttonA = try XCTUnwrap(button(target.name, in: fixture.view))
+            let menu = scenario == "external" ? nil : try openRunningMenu(on: buttonA, fixture: fixture)
+            if let menu, scenario != "unselected" { try choose("Quit", in: menu) }
+            if let menu { menu.delegate?.menuDidClose?(menu) }
+            fixture.resignKey()
+            fixture.activate(successor)
+            fixture.clock.now = scenario == "cancelled" ? 10.501 : 10.004
+
+            if scenario == "cancelled" {
+                fixture.clock.drain()
+                XCTAssertEqual(fixture.workspace.active, 0)
+                XCTAssertEqual(fixture.windows.active, 0)
+            }
+            if scenario == "pid reused" {
+                let replacement = RunningFixture()
+                replacement.pid = target.pid
+                fixture.terminate(replacement)
+            } else {
+                fixture.terminate(target)
+            }
+
+            if scenario == "new successor" { fixture.activate(fixture.apps[0]) }
+            if scenario == "reopened" {
+                fixture.view.stopMenuActions()
+                fixture.view.prepareForPresentation(size: fixture.view.frame.size)
+            }
+            if scenario == "new root" {
+                _ = try openRunningMenu(on: XCTUnwrap(button(successor.name, in: fixture.view)), fixture: fixture)
+            }
+            if scenario == "rename" {
+                let folder = try XCTUnwrap(button("Quit Fixture Folder", in: fixture.view))
+                let renameMenu = try openRunningMenu(on: folder, fixture: fixture)
+                try choose("Rename Folder", in: renameMenu)
+                let field = try XCTUnwrap(descendants(of: fixture.view, as: NSTextField.self).first {
+                    $0.accessibilityLabel() == "Rename Folder"
+                })
+                let current = try XCTUnwrap(field.currentEditor())
+                XCTAssertTrue(current === searchEditor)
+                fixture.clock.drain()
+                XCTAssertTrue(field.currentEditor() === fixture.panel.firstResponder)
+                XCTAssertNil(search.currentEditor())
+            }
+            fixture.clock.drain()
+            fixture.clock.drain()
+            XCTAssertEqual(fixture.panel.makeKeyCalls, 0, scenario)
+            XCTAssertEqual(target.terminateRequests, ["unselected", "external"].contains(scenario) ? 0 : 1, scenario)
+        }
+
+        let fixture = quitFocusFixture()
+        defer { fixture.panel.close() }
+        let first = fixture.apps[1]
+        let second = fixture.apps[2]
+        let menu = try openRunningMenu(on: XCTUnwrap(button(first.name, in: fixture.view)), fixture: fixture)
+        try choose("Quit", in: menu)
+        fixture.activate(second)
+        fixture.terminate(first)
+        menu.delegate?.menuDidClose?(menu)
+        fixture.resignKey()
+        let obsolete = Array(fixture.clock.calls.indices)
+        XCTAssertGreaterThanOrEqual(obsolete.count, 2)
+        fixture.panel.simulatesKey = true
+        fixture.view.focusSearch()
+        let secondMenu = try openRunningMenu(on: XCTUnwrap(button(second.name, in: fixture.view)), fixture: fixture)
+        try choose("Quit", in: secondMenu)
+        XCTAssertEqual(second.terminateRequests, 1)
+        fixture.clock.deliverEvenIfCancelled(obsolete)
+        XCTAssertEqual(fixture.panel.makeKeyCalls, 0)
+        XCTAssertEqual(fixture.workspace.active, 2)
+        secondMenu.delegate?.menuDidClose?(secondMenu)
+        fixture.activate(fixture.apps[0])
+        fixture.terminate(second)
+        fixture.resignKey()
+        fixture.clock.drain()
+        XCTAssertEqual(fixture.panel.makeKeyCalls, 1)
+    }
+
     func testRunningFooterAnimationUsesOldClipAndClearsOnDismiss() throws {
         let fixtures = makeRunningFixtures(count: 12)
         var running = fixtures
@@ -553,8 +1248,9 @@ final class AppsMenuViewTests: XCTestCase {
         panel.isReleasedWhenClosed = false
         panel.simulatesVisibility = true
         defer { panel.close() }
+        let clock = FooterClock()
         let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem, frame: frame, store: makeAppsFixtureStore(applicationDirectories: [],
-            runningApplicationSnapshot: { running }), reduceMotion: { false }) {}
+            runningApplicationSnapshot: { running }), reduceMotion: { false }, runningFooterFrameSource: clock.start) {}
         view.prepareForPresentation(size: frame.size)
         panel.contentView = view
         view.presentedOpeningFinished()
@@ -593,8 +1289,9 @@ final class AppsMenuViewTests: XCTestCase {
         view.presentedOpeningFinished()
         running = []
         view.refreshRunningApps()
-        XCTAssertEqual(scroll.frame.width, 0)
         XCTAssertEqual(exitImages().count, 1)
+        clock.step(0.16)
+        XCTAssertEqual(scroll.frame.width, 0)
         view.stopMenuActions()
         XCTAssertTrue(exitImages().isEmpty)
     }

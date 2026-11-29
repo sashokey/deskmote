@@ -190,12 +190,58 @@ final class TaskbarRendererTests: XCTestCase {
         return view
     }
 
-    func testSurfaceUsesThePublicGlassContentHierarchy() {
+    func testSurfaceUsesThePublicGlassContentHierarchy() throws {
         let view = makeView()
-        XCTAssertEqual(view.style, .regular)
-        XCTAssertEqual(view.cornerRadius, 0)
-        XCTAssertNil(view.tintColor)
-        XCTAssertTrue(view.contentView === view.taskbarContent)
+        let glass = try XCTUnwrap(view.subviews.compactMap { $0 as? NSGlassEffectView }.first)
+        XCTAssertEqual(glass.style, .regular)
+        XCTAssertEqual(glass.cornerRadius, 0)
+        XCTAssertNil(glass.tintColor)
+        XCTAssertTrue(glass.contentView === view.taskbarContent)
+    }
+
+    func testOpaqueContentIsLegibleWithoutChangingWindowAppearance() throws {
+        for appearanceName in [NSAppearance.Name.aqua, .darkAqua, .accessibilityHighContrastAqua] {
+            let window = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 800, height: 32),
+                                 styleMask: .borderless, backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.appearance = try XCTUnwrap(NSAppearance(named: appearanceName))
+            let view = makeView()
+            let host = ManualPanelHost(contentView: view, in: window)
+            let content = view.taskbarContent
+            content.update(groups: groups())
+            let caption = try XCTUnwrap(content.buttonViews["window:window-0"]?.titleLabel)
+            let appearance = window.appearance
+            view.setTaskbarTransparent(false)
+            view.layoutSubtreeIfNeeded()
+            XCTAssertTrue(window.appearance === appearance)
+            XCTAssertTrue(caption.window === window)
+            XCTAssertEqual(content.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]), .darkAqua)
+            var effectiveColor: NSColor?
+            caption.effectiveAppearance.performAsCurrentDrawingAppearance {
+                effectiveColor = caption.textColor?.usingColorSpace(.sRGB)
+            }
+            let color = try XCTUnwrap(effectiveColor)
+            XCTAssertGreaterThan(min(color.redComponent, color.greenComponent, color.blueComponent), 0.55)
+
+            let container = try XCTUnwrap(window.contentView)
+            container.setFrameSize(NSSize(width: 60, height: 32))
+            host.layoutContent()
+            XCTAssertEqual(view.bounds.width, 60)
+            XCTAssertEqual(content.bounds.width, 60)
+            let overflow = try XCTUnwrap(content.overflowButton)
+            XCTAssertTrue(overflow.window === window)
+            XCTAssertEqual(overflow.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]), .darkAqua)
+            for transparent in [false, true] {
+                view.setTaskbarTransparent(transparent)
+                view.layoutSubtreeIfNeeded()
+                let gap = content.convert(CGPoint(x: 3, y: 31.75), to: view.superview)
+                let overflowPoint = content.convert(CGPoint(x: overflow.frame.midX, y: 31.75), to: view.superview)
+                XCTAssertTrue(view.hitTest(gap) === content)
+                XCTAssertTrue(view.hitTest(overflowPoint) === overflow)
+            }
+            XCTAssertTrue(window.appearance === appearance)
+        }
     }
 
     func testRendererGivesEveryUncombinedWindowItsOwnButtonAndTitle() {

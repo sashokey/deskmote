@@ -15,7 +15,7 @@ Use default branch `master` for explicitly authorized direct commits. Preserve e
 - Build for macOS 27 or later and Apple silicon. Use Xcode 27.2 (27B52), Swift 6, Git, Python 3 and Node.js.
 - Use GitHub Actions `xcode-27` runner. Scripts select same Xcode locally and in CI. Set `DEVELOPER_DIR` to its `Contents/Developer` only for a different install path. On hosted runners, make that Xcode command-line default so XCTest child processes select same toolchain.
 - Keep only `README.md` and this file as repository Markdown files.
-- Automate macOS tests with injected or offscreen fixtures. Use physical Macs for separately authorized native verification. Never look for, provision, launch, or use virtual machines for DeskMote.
+- Automate macOS tests with injected or offscreen fixtures. Use the DeskMote build already installed on a physical Mac for separately authorized native verification. Never look for, provision, launch, or use virtual machines for DeskMote.
 - Run all local tests outside sandbox, including Xcode tests, standalone test binaries, Python unit tests and Node test suites. Escalate specific test command. Sign, package and run static checks in sandbox.
 - Run DeskMote Xcode 27.2 (27B52) builds outside sandbox when they export `Resources/AppIcon.icon`. Sandboxed `actool` export fails with `Icon export exited with status 255`. Verify Xcode version and icon export before escalating build command.
 
@@ -169,11 +169,11 @@ Render latest accepted window title on next presenter update, including rapid ta
 
 Follow-up measurement kept five Terminal, two File Explorer and fifteen Notepad windows separate in 1,676-pixel button area. Compressed long buttons painted at 74–75 pixels with 2-pixel gaps. Another Notepad window combined Terminal. Short Clock caption painted at 66 pixels with space available. Separate Windows Terminal window titled exactly `.` used 39-pixel button and 41-pixel pitch to next icon. Label starts at 28 with 8-pixel trailing inset. Keep natural caption width separate from compression limit. Distribute fractional widths across buttons without accumulating empty pixels. Treat values as configured reference measurements, not Microsoft-documented universal constants.
 
-Use AppKit NSMenu and ordinary NSMenuItem rendering for right-click. Build shared app menu from common controls and available module sections. Base menu has Open at Login, Hide Status Bar Icon, separator and Quit. Internal reorder moves existing button views within taskbar. No detached system drag image. Use same constrained group bounds for insertion when leading edge crosses left neighbor's midpoint or trailing edge crosses right neighbor's midpoint. Pointer needn't enter another button. Compare complete neighboring groups and current layout slots. Keep result stable through animation and repeated pointer events. Never persist reorder on return to original slot. Hover and active transitions respect Reduce Motion. Keep Windows-shaped neutral highlight and lower active underline/inactive dot. No accent-filled macOS toggle or pill.
+Use AppKit NSMenu and ordinary NSMenuItem rendering for right-click. Build shared app menu from common controls and available module sections. The Base status menu has Open at Login, Hide Status Bar Icon, separator and Quit. Its background menu also has Transparent Taskbar below Hide Status Bar Icon. Internal reorder moves existing button views within taskbar. No detached system drag image. Use same constrained group bounds for insertion when leading edge crosses left neighbor's midpoint or trailing edge crosses right neighbor's midpoint. Pointer needn't enter another button. Compare complete neighboring groups and current layout slots. Keep result stable through animation and repeated pointer events. Never persist reorder on return to original slot. Hover and active transitions respect Reduce Motion. Keep Windows-shaped neutral highlight and lower active underline/inactive dot. No accent-filled macOS toggle or pill.
 
 In Windows reference, inactive hover and unhovered active have similar body fill. Active has stronger edge and longer colored indicator. Active hover increases fill and softens edge. Holding press darkens it. Preserve distinctions with native neutral selection and separator colors over Apple material. No opaque accent fill or hover override of active. Settled lossless capture puts active underline at 11 by 2 pixels, one pixel above button bottom. Translate to points. Inactive indicator stays 4 by 2. Align its horizontal center exactly with 16-point icon. An 11-point underline needs half-point left coordinate at 1x. Rounding shifts its center. Preserve dimensions and vertical placement. Verify rendered centers at 1x and 2x. Immediate transition frame doesn't establish final width.
 
-Taskbar and combined/overflow list use Apple's public [NSGlassEffectView](https://developer.apple.com/documentation/appkit/nsglasseffectview), content inside `contentView`. Buttons compose public NSButton, NSTextField, NSImageView, and NSBox. AppKit draws controls. DeskMote supplies measured Windows geometry and interaction state. Highlight uses `unemphasizedSelectedContentBackgroundColor`, original four-point corner radius, no filled accent. Only lower active indicator uses system accent. No separate Liquid Glass layers on buttons. Use text field alignment rectangle for measured label insets without adding intrinsic margins. Center rectangle vertically on icon and visible button. Ignore enlarged bottom-edge hit target when centering. Use native backing-pixel alignment, no whole-point rounding. At 2x center 15-point line exactly. At 1x keep AppKit nearest-pixel placement. List uses NSTableView, native row selection, NSScrollView and standard symbol close buttons over glass. Keep intervening backgrounds clear. Permission-recovery hint uses SwiftUI GroupBox. Never restore private glass selectors, fake blur layer, or former floating capsule/resize grip. Preserve window tracking, native tabs, display attribution, fullscreen visibility and maximized-window avoidance.
+The transparent taskbar and combined/overflow list use Apple's public [NSGlassEffectView](https://developer.apple.com/documentation/appkit/nsglasseffectview), with views inside `contentView`. Transparent Taskbar defaults on. One preference drives all displays, including reconnects and relaunch. Off uses full-opacity sRGB black with a Dark Aqua surface. The swap retains the same panel and taskbar content. Check both modes with native background menu dispatch, offscreen 1×/2× pixels and an attached Apps button. Buttons compose public NSButton, NSTextField, NSImageView, and NSBox. AppKit draws controls. DeskMote supplies measured Windows geometry and interaction state. Highlight uses `unemphasizedSelectedContentBackgroundColor`, original four-point corner radius, no filled accent. Only lower active indicator uses system accent. No separate Liquid Glass layers on buttons. Use text field alignment rectangle for measured label insets without adding intrinsic margins. Center rectangle vertically on icon and visible button. Ignore enlarged bottom-edge hit target when centering. Use native backing-pixel alignment, no whole-point rounding. At 2x center 15-point line exactly. At 1x keep AppKit nearest-pixel placement. List uses NSTableView, native row selection, NSScrollView and standard symbol close buttons over glass. Keep intervening backgrounds clear. The installation guide uses SwiftUI GroupBox. Never restore private glass selectors, fake blur layer, or former floating capsule/resize grip. Preserve window tracking, native tabs, display attribution, fullscreen visibility and maximized-window avoidance.
 
 Status icon uses public [NSStatusItem.isVisible](https://developer.apple.com/documentation/appkit/nsstatusitem/isvisible) and stable autosave name `DeskMote.StatusBarIcon` so AppKit preserves visibility across launches. Never reset visibility on startup or ordinary activation. Handle [Finder reopen events](https://developer.apple.com/documentation/appkit/nsapplicationdelegate/applicationshouldhandlereopen(_:hasvisiblewindows:)) by showing existing status item and returning false to suppress default window creation. Reopening running installed app restores icon and saved visible state without restarting taskbar. Keep transient-install guidance unchanged.
 
@@ -193,13 +193,21 @@ All follows system Apps catalog. Query Spotlight application index within catalo
 
 Lower running-app row uses system application identity. Resolve Finder from system bundle metadata and reserve leading slot outside running scroller even if process absent. For running app with bundle URL, use native application-open/reopen so Finder and similar apps can open a window. Tie running indicator and context actions to live state.
 
+Animate running-app membership changes with the actual viewport and control frames over 160 ms. Preserve hit targets, tooltips, native scrolling and Finder outside the scroller. Rebinding a process with the same identity updates actions without restarting motion. Retarget from displayed frames. Reduce Motion, size changes, search, folders and detachment settle the row. Freeze the displayed row during close and rebuild from the current snapshot before reuse. Run the Apps tests with an injected frame source to verify geometry, scroll, action routing and interruption.
+
+After foreground Quit, restore Search for apps once on the same presentation after the native menu closes, the panel loses key status and the exact target exit and foreground handoff pair within 500 ms. Honor a newer menu, presentation, foreground app or responder. Keep background Quit and other native context actions independent.
+
 Reuse one prepared `AppsMenuView` per panel. Release cache on display disconnect. Cold click shows container before loading catalog. Reset search and transient menu state on reuse. Warm open shows current snapshot. Request refresh when opening animation settles or after present with Reduce Motion. Cancel pending refresh on close. On List, Category or Grid switch, reconcile visible content and hover once at final scroll position. Keep AppKit scroll reflection active. Retain last rendered List bitmap while detached. Refresh on actual window scale or appearance change, or source artwork change. Preserve 190 ms open/close animations and Reduce Motion. Slide prepared view vertically, hit-test visible portion at current position, reverse from there on early close. Cover cold/warm open, in-motion click, close and reopen. Isolate catalog fixtures from shared preferences.
 
-## Permission startup and recovery
+## Battery Run
+
+Keep one registered, movable window with 520 × 756 pt of usable content and the native refresh toolbar. Use dated internal-battery readings for the live gauge and eligible journal or live intervals for measured forecasts. Confirm completion only on AC at 100% with the completion bit. Use Calculating… for unavailable values. Refresh independently on power and window events while open. Close removes observers, sleep and clock rollback retire pending evidence, and reopening starts from a fresh gauge. Run the hardware-free Battery Run and presentation harnesses for layout, session timing, coalescing and placed-window identity.
+
+## Accessibility startup and runtime
 
 On normal installed launch without Accessibility grant, remain accessory app and request only native system prompt. Poll for grant without opening DeskMote guide or repeating prompt. Elapsed time, initial denial or missing grant doesn't prove broken permission record. Late grant starts taskbar once in same process. Quit while waiting prevents later grant from starting taskbar.
 
-Keep installation guide for transient or read-only copies and system Accessibility prompt on initial trusted-app setup. Once runtime starts, native `.apiDisabled` or negative sample from current probe seals AX admission and retires pending results. Five-second trust timer and 100 ms window scan progress independently. Physical probe holds slot until return, including across stop and restart. Current positive result establishes readiness. Command Shift uses passive tap. Confirmed loss requests normal termination and arms existing three-second exit fallback. Exercise probe, loss, sleep and wake with injected states and blocked main thread.
+Keep the installation guide for transient or read-only copies and the native Accessibility prompt at startup. After authorization, run AX work on existing triggers. Native `.apiDisabled` fails the affected operation. Keep the last confirmed inventory after an unread result and leave DeskMote running through repeated refusals. Command Shift checks its own access at tap startup, interruption, recovery and deferred shortcut delivery. Saved Accessibility toggles wait for initial authorization and an active session. Exercise refusal, retry, sleep, wake and held AX reads with injected states.
 
 ## Embedded helper windows
 
@@ -257,7 +265,7 @@ May cache unresolved app icons between renders. Invalidate unresolved result on 
 
 ## Window height and native Fill
 
-Only 100 ms window scan triggers height correction. Existing scan queue owns timer and CG snapshots. Existing serial AX worker uses latest valid snapshot and never replays superseded rows. Eligible window top is exactly visible work area top or that top plus visible panel height. Window bottom crosses panel top. Use current width for AXSize or preserve X and size for AXPosition. Keep exact owning display, Desktop, window identity and trust checks. No input observation, cooldown or audits of CG-negative windows. Preserve corrected frame on quit.
+Only 100 ms window scan triggers height correction. Existing scan queue owns timer and CG snapshots. Existing serial AX worker uses latest valid snapshot and never replays superseded rows. Eligible window top is exactly visible work area top or that top plus visible panel height. Window bottom crosses panel top. Use current width for AXSize or preserve X and size for AXPosition. Validate the exact owning display, Desktop and window identity. Require successful AX prerequisites for each correction. No input observation, cooldown or audits of CG-negative windows. Preserve corrected frame on quit.
 
 Bind timing and resource checks to exact Release revision. Use injected or external measurement tools. Verify focus and window inventory progression independently of window height correction.
 
@@ -309,7 +317,7 @@ Use pinned Xcode for local builds and tests. Repeat native checks on available s
 
 Maintain coverage for these behaviors.
 
-- Window identity, inventory admission, minimized/hidden retention, native tabs, activation, focus handoff and permission recovery.
+- Window identity, inventory admission, minimized/hidden retention, native tabs, activation, focus handoff, initial Accessibility authorization and operation-local AX refusals.
 - Ordered window commands, cancellation between external operations, rapid minimize/activate replacement, independent close requests and in-flight command draining across runtime stop/restart. Assert external effects and published state.
 - Background AX observer creation and registration, window discovery during registration, stop or window retirement/replacement during blocked call, subscription cleanup, and rejection of late callbacks from replaced session.
 - Confirmed managed layout drives panel visibility. Missing layouts suspend affected projections. Test Desktop return during blocked membership read, typed diagnostic failures, stale results and quiet-state call counts.
@@ -317,7 +325,7 @@ Maintain coverage for these behaviors.
 - Native transient panels hide in Mission Control. Active Space type governs later panel visibility.
 - No-screen startup, display disconnect/reconnect and distinct handling of missing display UUIDs. Replace native panel creation in lifecycle tests so no window appears.
 - Bounded process-generation caching and cleanup after process termination.
-- System-only initial permission prompt, waiting without guide or repeated prompt, late grants, grants during startup and quit before grant. Cover confirmed runtime recovery and transient-install guides separately.
+- System-only initial permission prompt, waiting without guide or repeated prompt, late grants, grants during startup and quit before grant. Cover operation-local refusals and transient-install guides separately.
 - Display attribution, topology changes, state-based fullscreen visibility and clearance for focused windows aligned to working-area top and entering panel.
 - Separate labeled buttons, content-sized short captions including exact `.` reference, measured 74-point compressed width for long captions, pixel rounding, combining under crowding, expansion when space returns and accessible overflow.
 - Whole-app group moves via dragged leading/trailing edge crossing neighbor midpoint. Test unequal widths, varied grab positions, stable repeated events, round trips without persistence, preserved member order, mouse-up outside and changes to windows/apps or width during drag.
@@ -342,7 +350,7 @@ Replay repeated browser tab open/close titles and chat/application-name transiti
 
 `WindowHeightFallbackTests` injects snapshots, AX operations and ticks for two vertical geometries, stale results, held reads, exact AX writes and progress from latest snapshot.
 
-`ApplicationBehaviorTests` uses AppDelegate for first launch, late grants, reopen, permission suspension, recovery and termination. Replace native presentation and app/process operations. Never open windows, modify TCC, terminate other processes or change user's desktop in these checks. Keep runtime, panel orchestration and permission coordination real.
+`ApplicationBehaviorTests` uses AppDelegate for first launch, late grants, reopen, continued operation after native refusal and explicit Quit. Replace native presentation and app/process operations. Never open windows, modify TCC, terminate other processes or change user's desktop in these checks. Keep runtime, panel orchestration and permission coordination real.
 
 When changing these paths, prove regression test rejects missing action or write. Cover disconnected toggle/activate/close/reorder, omitted normal termination, unconditional command failure, skipped unminimize, skipped lift write and skipped reopen icon restoration. Compilation failure doesn't count. Restore implementation and run authorized verification.
 
@@ -358,7 +366,7 @@ Verify candidate builds with injected Accessibility operations in automated test
 | --- | --- |
 | First launch | Native Accessibility prompt only. No DeskMote permission window, extra Dock presence or Screen Recording request. |
 | Initial permission still missing | Waiting, denial and elapsed time trigger no guide or repeat system prompt. Late grant starts taskbar once without relaunch. Quit prevents delayed startup. |
-| Transient installation or confirmed recovery failure | Explain actual problem. Initial waiting alone doesn't imply broken permission record. |
+| Transient installation | Show the installation guide. Initial permission waiting uses the native startup path. |
 | Embedded helper application | Steam shows main app icon/group. Activate, minimize, restore and close target selected native window. Quit exits main app normally. No extra permission request. |
 | Independent settings window | Terminal Profiles appears alongside main window and supports activate/close. Child modal sheet gets no separate button. |
 | Running app without windows | No launcher or pinned button. |
@@ -379,7 +387,7 @@ Verify candidate builds with injected Accessibility operations in automated test
 | Fixed bar geometry | Full display width, flush bottom, 32 points high. First button starts 10 points from left. |
 | Pointer at the bottom display edge | Last screen pixel supports highlight, click, context menu and file hover, including combined/overflow. Visible buttons stay y=2, height=28. Extra two points serve interaction only. Horizontal gaps and empty taskbar remain background targets. |
 | Retina, light/dark, accessibility display options | Geometry follows scale. System font and public Liquid Glass stay legible. |
-| Background/menu-bar menu | Open at Login and Hide Status Bar Icon precede installed module sections. Quit stays last and exits normally. Base menu has common controls only. |
+| Background and menu-bar menus | Both keep Open at Login, Hide Status Bar Icon, available module sections and Quit. The background menu and overflow entry offer checked Transparent Taskbar immediately after Hide Status Bar Icon. |
 | Hide status icon and restart | Icon hides while taskbar keeps running. Choice survives app restart and login/reboot. |
 | Reopen the running app from Applications | Restore same status item and save visible state. No second taskbar instance or new document window. |
 | Open the taskbar menu while the icon is hidden | Hide Status Bar Icon stays enabled and checked. Select to restore icon and clear checkmark, again to hide. Opening or refreshing menu alone preserves visibility. Open at Login and Quit stay independent. |
@@ -388,7 +396,7 @@ Verify candidate builds with injected Accessibility operations in automated test
 | Mission Control from Desktop or fullscreen | Native AppKit transient-window behavior hides taskbar on both monitors. On exit, show on regular Desktops and keep hidden on fullscreen Spaces. No input observation. |
 | Disconnect/reconnect, sleep/wake | No stale panels, duplicate buttons or inaccessible windows after attribution settles. |
 | Fullscreen and Spaces transitions | Bar follows actual window/Space state and returns after transition. Cancel pending popups/actions. Brief appearance during transition animation is possible after removal of input-based prehiding. |
-| Accessibility revoked while running | Deny new AX work, discard stale results and request termination. Held probe keeps slot across restart. Tests inject loss and hangs. |
+| Accessibility refused while running | The affected operation fails. Repeated refusals leave the app running and unread inventory retains its last confirmed entries. Identity and lifecycle checks still reject stale results. |
 | Native Dock | Preserve its preferences and process. |
 
 For production failures, record OS, scale, display arrangement, version, source revision, steps and observations. De-identify repository examples and results. Exclude local account names, personal paths, dates and timestamps. Describe user's computer only as a MacBook with Apple silicon.
@@ -399,7 +407,7 @@ For production failures, record OS, scale, display arrangement, version, source 
 | --- | --- |
 | Start the base app with Accessibility and use the taskbar | Activate, minimize, restore and close work. Status menu has common commands only. |
 | Open the full status menu | `Open at Login`, `Hide Status Bar Icon`, `Input`, `Utilities` and `Quit` appear in order with specified separators. Section headers ignore clicks. |
-| Open `Show Battery Runtime Estimates` twice | Open or raise existing Battery Run window. Taskbar button appears on its display and Space. Reopen keeps single button. |
+| Open `Show Battery Runtime Estimates` twice | Raise the same fixed-size Battery Run window. Its live gauge and estimates update while open, the taskbar shows one button on its display and Space, and closing removes the observers. |
 | First launch and deny Accessibility when enabling Command Shift | Both input toggles initially unchecked. Denial keeps Command Shift unchecked and shortcut inactive. No Input Monitoring request. |
 | Grant Accessibility and use `Use Shift–Command to Switch Input Sources` | Start succeeds, checkmark appears, chord switches configured sources. Disable stops action. |
 | Toggle `Auto-Switch Scroll Direction` with an external mouse and trackpad | Enabled module selects direction as devices change. Disable stops updates. |
@@ -426,7 +434,7 @@ Use production lifecycle controllers, injected AX sessions and monotonic clock. 
 - On last window close, retain app observer without synthetic card. Process churn releases mutation generations. Late response from old process cannot consume replacement's in-flight read.
 - Verify unresolved icon lookup retries on launch and activation, renders reuse cache, resolver lifetime stays independent of notifications, and icon recovery refreshes existing button without inventory update.
 
-Constrained Swift-executor pass covers geometry observation, height adjustment and icons. Keep coverage for window order, native tabs, actions, rendering, display attribution and permission recovery.
+Constrained Swift-executor pass covers geometry observation, height adjustment and icons. Keep coverage for window order, native tabs, actions, rendering, display attribution, initial Accessibility authorization and operation-local AX refusals.
 
 ### Review regression boundaries
 

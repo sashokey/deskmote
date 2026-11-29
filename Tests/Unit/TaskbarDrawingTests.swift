@@ -63,6 +63,34 @@ final class TaskbarDrawingTests: XCTestCase {
         return contrast
     }
 
+    func testOpaqueSurfaceRendersBlackAndKeepsContent() throws {
+        let view = TaskbarView(frame: CGRect(x: 0, y: 0, width: 150, height: 32))
+        let content = view.taskbarContent
+        let root = NSView(frame: view.frame)
+        root.addSubview(view)
+        view.setTaskbarTransparent(false)
+        XCTAssertFalse(view.isTaskbarTransparent)
+        for scale: CGFloat in [1, 2] {
+            let bitmap = try render(view, scale: scale)
+            let samples = [(0, 0), (bitmap.pixelsWide - 1, bitmap.pixelsHigh - 1),
+                           (bitmap.pixelsWide / 2, bitmap.pixelsHigh / 2)]
+            for (x, y) in samples {
+                let color = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+                XCTAssertEqual(color.redComponent, 0, accuracy: 1.0 / 255)
+                XCTAssertEqual(color.greenComponent, 0, accuracy: 1.0 / 255)
+                XCTAssertEqual(color.blueComponent, 0, accuracy: 1.0 / 255)
+                XCTAssertEqual(color.alphaComponent, 1, accuracy: 1.0 / 255)
+            }
+        }
+        XCTAssertTrue(view.taskbarContent === content)
+        view.setTaskbarTransparent(true)
+        let glass = try XCTUnwrap(view.subviews.compactMap { $0 as? NSGlassEffectView }.first)
+        XCTAssertTrue(glass.contentView === content)
+        XCTAssertEqual(glass.style, .regular)
+        XCTAssertEqual(glass.cornerRadius, 0)
+        XCTAssertNil(glass.tintColor)
+    }
+
     func testExplicitLineSeparatorsRenderOneCaptionWithoutChangingTheTitle() throws {
         let expectedTitle = "Find in page Your Repositories"
         for separator in ["\n", "\r\n", "\r", "\u{2028}", "\u{2029}"] {

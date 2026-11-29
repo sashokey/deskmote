@@ -30,8 +30,8 @@ private final class RuntimeExecutor: WindowActionExecuting {
         self.gateDeadline = gateDeadline
     }
 
-    func hasNativeFocus(_ record: WindowRecord, cancellation: OperationCancellation) -> Bool {
-        !cancellation.isCancelled && (nativeFocus?(record) ?? (record.status == .active))
+    func hasNativeFocus(_ record: WindowRecord, cancellation: OperationCancellation) -> WindowCommandFocus {
+        !cancellation.isCancelled && (nativeFocus?(record) ?? (record.status == .active)) ? .focused : .unfocused
     }
 
     func execute(_ request: PlatformActionRequest, snapshot: DockSnapshot,

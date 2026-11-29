@@ -9,12 +9,7 @@ import SwiftUI
 struct ApplicationEnvironment {
     var bundleURL = Bundle.main.bundleURL
     var permissionService = PermissionService()
-    var permissionProbe: @Sendable () -> Bool = { PermissionService().hasRequiredPermissions() }
-    var runtimeAccessibilityAccess = RuntimeAccessibilityAccess()
     var makeModules: (@MainActor (@escaping UtilityWindowRegistration) -> [DeskMoteModule])?
-    var permissionClock: @Sendable () -> DispatchTime = DispatchTime.now
-    var schedulePermissionDeadline: RuntimePermissionWatchdog.Schedule?
-    var forceExit: @Sendable () -> Void = {}
     var moduleSessionIsActive: @MainActor () -> Bool = {
         let session = CGSessionCopyCurrentDictionary() as? [String: Any]
         return session?["kCGSSessionOnConsoleKey"] as? Bool ?? true
@@ -48,7 +43,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let environment: ApplicationEnvironment
     let displayTopologyStore: DisplayTopologyStore
     private(set) lazy var runtime = AppRuntime(
-        accessibilityAccess: environment.runtimeAccessibilityAccess,
         displayTableProvider: { [displayTopologyStore] in displayTopologyStore.table }
     )
     lazy var stripOrderStore = StripOrderStore()
@@ -64,50 +58,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var permissionService: PermissionService { environment.permissionService }
     private var installLocation: AppInstallLocation = .other
     private var permissionCoordinator: PermissionRecoveryCoordinator?
-    private var permissionWatchdogTimer: DispatchSourceTimer?
-    private let permissionProbeQueue = DispatchQueue(label: "io.github.sashokey.deskmote.permission-probe", qos: .utility)
-    private let permissionProtectionQueue = DispatchQueue(label: "io.github.sashokey.deskmote.permission-protection",
-                                                          qos: .userInitiated)
-    private var permissionSleepObservers: [NSObjectProtocol] = []
-    private var permissionSleeping = false
-    private var permissionStopping = false
-    private(set) lazy var permissionWatchdog: RuntimePermissionWatchdog = makePermissionWatchdog()
-
-    private func makePermissionWatchdog() -> RuntimePermissionWatchdog {
-        RuntimePermissionWatchdog(
-            access: environment.runtimeAccessibilityAccess,
-            now: environment.permissionClock,
-            schedule: environment.schedulePermissionDeadline ?? { [permissionProtectionQueue] time, work in
-                permissionProtectionQueue.asyncAfter(deadline: time, execute: work)
-            },
-            requestQuit: { [weak self] in
-                DispatchQueue.main.async { [weak self] in
-                    self?.permissionCoordinator?.terminationRequested()
-                    self?.requestTermination()
-                }
-            },
-            forceExit: environment.forceExit,
-            notifyReady: { [weak self] in
-                DispatchQueue.main.async { [weak self] in self?.restoreReadyAccessibilityModules() }
-            }
-        )
-    }
-    private func restoreReadyAccessibilityModules() {
-        guard permissionWatchdog.isReady, environment.moduleSessionIsActive() else { return }
-        moduleToggles.forEach { $0.accessibilityChanged(trusted: true) }
-    }
-
     private var hasStartedApp = false
     private lazy var modules: [DeskMoteModule] = {
         let register: UtilityWindowRegistration = { [weak self] window in self?.runtime.registerUtilityWindow(window) }
-        let result = environment.makeModules?(register) ?? DeskMoteModuleRegistry.production(
-            registerWindow: register, watchdog: permissionWatchdog)
+        let result = environment.makeModules?(register) ?? DeskMoteModuleRegistry.production(registerWindow: register)
         for case let .toggle(toggle) in result {
-            toggle.mayStartWithAccessibility = { [weak self] in self?.permissionWatchdog.isReady == true }
-            toggle.requestStartupPermission = { [weak self] in
-                guard let self, self.permissionCoordinator?.phase != .running,
-                      self.permissionWatchdog.canRequestStartupPrompt else { return }
-                _ = self.permissionService.requestAccessibilityPermission()
+            toggle.mayStartWithAccessibility = { [weak self] in
+                guard let self else { return false }
+                return self.hasStartedApp && self.environment.moduleSessionIsActive()
             }
         }
         return result
@@ -128,11 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     )
 
     override convenience init() {
-        let access = RuntimeAccessibilityAccess.shared
-        _ = access.updateTrust(false)
-        var environment = ApplicationEnvironment(runtimeAccessibilityAccess: access)
-        environment.forceExit = { Darwin._exit(EXIT_FAILURE) }
-        self.init(environment: environment)
+        self.init(environment: ApplicationEnvironment())
     }
 
     init(environment: ApplicationEnvironment, runtime: AppRuntime? = nil,
@@ -230,7 +184,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidBecomeActive(_ notification: Notification) {
         guard let permissionCoordinator else { return }
         permissionCoordinator.applicationDidBecomeActive()
-        schedulePermissionProbe()
         if !installLocation.isTransient {
             if environment.moduleSessionIsActive() { restoreOrRetryModules() }
             Task { @MainActor [weak self] in
@@ -364,13 +317,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func startTaskbarRuntime() {
         runtime.start()
-        guard environment.runtimeAccessibilityAccess.allowsCalls else { return }
         let coordinator = environment.makePanels(runtime, stripOrderStore, displayTopologyStore)
         coordinator.leadingSlotFactory = DeskMoteModuleRegistry.makeLeadingSlotFactory()
         panelCoordinator = coordinator
         coordinator.windowAdjustmentAllowed = { [weak self] in
             guard let self else { return false }
-            return self.permissionCoordinator?.phase == .running && self.environment.runtimeAccessibilityAccess.allowsCalls
+            return self.permissionCoordinator?.phase == .running
         }
         coordinator.onSpaceCompatibilityFailure = { [weak self] code, details in
             self?.showSpaceCompatibilityNotice(code: code, details: details)
@@ -378,6 +330,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         coordinator.onRequestTaskbarMenu = { [weak self] event, view in
             self?.statusMenuController.popUpFromTaskbar(with: event, in: view)
         }
+        coordinator.bindTaskbarTransparency(to: settingsCoordinator)
         coordinator.start()
     }
 
@@ -408,11 +361,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 extension AppDelegate: PermissionEffectHandler {
     func startApp() {
         guard !hasStartedApp else { return }
-        let watchdog = permissionWatchdog
-        let queue = permissionProtectionQueue
-        environment.runtimeAccessibilityAccess.activateRuntime { [weak watchdog] _ in
-            queue.async { [weak watchdog] in watchdog?.requiredPermissionLost() }
-        }
         hasStartedApp = true
         if environment.moduleSessionIsActive() { restoreOrRetryModules() }
         startTaskbarRuntime()
@@ -447,71 +395,5 @@ extension AppDelegate: PermissionEffectHandler {
     private func requestTermination() {
         environment.terminate()
     }
-
-    func startWatchdog() {
-        guard !permissionStopping, !permissionSleeping, permissionWatchdogTimer == nil,
-              environment.runtimeAccessibilityAccess.allowsCalls else { return }
-        installPermissionSleepObservers()
-        let watchdog = permissionWatchdog
-        let generation = watchdog.start()
-        let timer = DispatchSource.makeTimerSource(queue: permissionProtectionQueue)
-        timer.schedule(deadline: .now() + .seconds(5), repeating: .seconds(5), leeway: .milliseconds(100))
-        let submit = makePermissionProbe()
-        let tick: @Sendable () -> Void = { submit(generation) }
-        timer.setEventHandler(handler: tick)
-        permissionWatchdogTimer = timer
-        timer.activate()
-        submit(generation)
-    }
-
-    func stopWatchdog() {
-        permissionStopping = true
-        permissionWatchdog.stop()
-        permissionWatchdogTimer?.cancel()
-        permissionWatchdogTimer = nil
-        permissionSleepObservers.forEach(environment.moduleSessionNotifications.removeObserver)
-        permissionSleepObservers.removeAll()
-    }
-
-    func schedulePermissionProbe() {
-        guard permissionWatchdogTimer != nil else { return }
-        makePermissionProbe()(nil)
-    }
-
-    private func makePermissionProbe() -> @Sendable (UInt64?) -> Void {
-        let watchdog = permissionWatchdog
-        let queue = permissionProbeQueue
-        let probe = environment.permissionProbe
-        return { expectedRun in
-            guard let reservation = watchdog.beginProbe(for: expectedRun) else { return }
-            queue.async {
-                let trusted = probe()
-                watchdog.completeProbe(reservation, verdict: trusted)
-            }
-        }
-    }
-
-    private func installPermissionSleepObservers() {
-        guard permissionSleepObservers.isEmpty else { return }
-        let notifications = environment.moduleSessionNotifications
-        permissionSleepObservers = [NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification].map { name in
-            notifications.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self, !self.permissionStopping else { return }
-                    if name == NSWorkspace.willSleepNotification {
-                        self.permissionSleeping = true
-                        self.permissionWatchdog.stop()
-                        self.permissionWatchdogTimer?.cancel()
-                        self.permissionWatchdogTimer = nil
-                    } else {
-                        self.permissionSleeping = false
-                        self.startWatchdog()
-                    }
-                }
-            }
-        }
-    }
-
-
 }
 

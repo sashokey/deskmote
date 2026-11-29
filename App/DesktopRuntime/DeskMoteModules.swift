@@ -33,7 +33,6 @@ final class DeskMoteModuleToggle {
     private let stopAction: () -> Void
     private var waitingForPermission = false
     var mayStartWithAccessibility: () -> Bool = { true }
-    var requestStartupPermission: () -> Void = {}
 
     init(id: String, title: String, defaults: UserDefaults, requiresAccessibility: Bool = false,
          start: @escaping (Bool) -> StartResult, stop: @escaping () -> Void) {
@@ -62,16 +61,6 @@ final class DeskMoteModuleToggle {
         if waitingForPermission { activate(prompt: false) }
     }
 
-    func accessibilityChanged(trusted: Bool, canResume: () -> Bool = { true }) {
-        guard requiresAccessibility else { return }
-        if trusted {
-            if waitingForPermission, canResume() { retryWaiting() }
-        } else if isRunning {
-            stop()
-            waitingForPermission = defaults.bool(forKey: key)
-        }
-    }
-
     func stop() {
         if isRunning { stopAction() }
         isRunning = false
@@ -97,10 +86,7 @@ final class DeskMoteModuleToggle {
         guard !isRunning else { return }
         if requiresAccessibility, !mayStartWithAccessibility() {
             waitingForPermission = true
-            if prompt {
-                defaults.set(true, forKey: key)
-                requestStartupPermission()
-            }
+            if prompt { defaults.set(true, forKey: key) }
             return
         }
         switch startAction(prompt) {
@@ -130,18 +116,17 @@ enum DeskMoteModuleRegistry {
         #endif
     }
 
-    static func production(registerWindow: @escaping UtilityWindowRegistration,
-                           watchdog: RuntimePermissionWatchdog) -> [DeskMoteModule] {
+    static func production(registerWindow: @escaping UtilityWindowRegistration) -> [DeskMoteModule] {
         #if DESKMOTE_BASE || DESKMOTE_TEST
         []
         #else
-        [commandShift(watchdog: watchdog), naturalSwitch(), batteryRun(registerWindow: registerWindow)]
+        [commandShift(), naturalSwitch(), batteryRun(registerWindow: registerWindow)]
         #endif
     }
 
     #if !DESKMOTE_BASE && !DESKMOTE_TEST
-    private static func commandShift(watchdog: RuntimePermissionWatchdog) -> DeskMoteModule {
-        let service = CommandShiftModule(hasPermission: { watchdog.isReady })
+    private static func commandShift() -> DeskMoteModule {
+        let service = CommandShiftModule()
         let toggle = DeskMoteModuleToggle(
             id: "command-shift", title: String(localized: "Use Shift–Command to Switch Input Sources"),
             defaults: .standard, requiresAccessibility: true,

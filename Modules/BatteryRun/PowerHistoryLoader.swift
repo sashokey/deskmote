@@ -4,14 +4,12 @@ import Darwin
 enum PowerHistoryLoader {
     private static let queue = DispatchQueue(label: "DeskMote.BatteryRun.PowerHistory", qos: .utility)
 
-    static func loadSnapshot(
-        readJournal: @escaping @Sendable () -> String?,
-        readWatts: @escaping @Sendable () -> PowerWatts
-    ) async -> BatteryDisplaySnapshot {
+    static func load(readJournal: @escaping @Sendable () -> String?, before: Date,
+                     rollback: ClockRollback?) async -> BatteryHistory? {
         await withCheckedContinuation { continuation in
             queue.async {
-                let report = readJournal().map { PowerHistory(from: $0, before: Date()).batteryReport() }
-                continuation.resume(returning: BatteryDisplaySnapshot(report: report, watts: readWatts()))
+                let history = readJournal().map { PowerHistory(from: $0, before: before, rollback: rollback).evidence() }
+                continuation.resume(returning: history)
             }
         }
     }

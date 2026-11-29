@@ -27,7 +27,6 @@ final class AppWindowObserver {
         }
     }
     private var cleanupSession: CleanupSession?
-    private let accessibilityAccess: RuntimeAccessibilityAccess
     private let makeSession: Factory
     private let queue = DispatchQueue(label: "io.github.sashokey.deskmote.window-subscriptions", qos: .utility)
     private let work = AsyncWorkScope()
@@ -78,11 +77,10 @@ final class AppWindowObserver {
     ]
     private static let geometryNotifications = [kAXWindowMovedNotification, kAXWindowResizedNotification]
 
-    init(pid: pid_t, accessibilityAccess: RuntimeAccessibilityAccess = .shared,
+    init(pid: pid_t,
          clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
          makeSession: @escaping Factory = { AXWindowObservationSession(pid: $0, receive: $1) }) {
         self.pid = pid
-        self.accessibilityAccess = accessibilityAccess
         self.clock = clock
         self.makeSession = makeSession
     }
@@ -101,9 +99,6 @@ final class AppWindowObserver {
     }
 
     func start() {
-        let access = accessibilityAccess
-        let axGeneration = access.trustGeneration
-        guard access.acceptsResult(for: axGeneration) else { return }
         if !isRunning {
             isRunning = true
             work.restart()
@@ -122,7 +117,7 @@ final class AppWindowObserver {
         let generation = work.generation
         let receive: @Sendable (AXElementKey, String) -> Void = { [weak self] element, name in
             Task { @MainActor [weak self] in
-                guard let self, self.work.isCurrent(generation), access.acceptsResult(for: axGeneration) else { return }
+                guard let self, self.work.isCurrent(generation) else { return }
                 self.handleNotification(element: element.e, notification: name)
             }
         }
@@ -132,13 +127,13 @@ final class AppWindowObserver {
                 let session = currentSession ?? makeSession(pid, receive)
                 var results: [String: AXError] = [:]
                 for notification in required {
-                    guard !cancellation.isCancelled, access.acceptsResult(for: axGeneration) else { break }
+                    guard !cancellation.isCancelled else { break }
                     if let session { results[notification] = session.add(notification, element: nil) }
                 }
                 return ApplicationAttemptResult(session: session, results: results)
             }
             let pendingRegistrations = await MainActor.run { [weak self] () -> [Task<Void, Never>] in
-                guard let self, self.work.isCurrent(generation), access.acceptsResult(for: axGeneration),
+                guard let self, self.work.isCurrent(generation),
                       let created else { return [] }
                 let wasReady = self.canReceiveWindowCreated
                 for (notification, result) in created.results {
@@ -148,10 +143,6 @@ final class AppWindowObserver {
                     self.session = session
                     self.cleanupSession = CleanupSession(session: session)
                     session.attach()
-                    guard access.acceptsResult(for: axGeneration) else {
-                        self.stop()
-                        return []
-                    }
                     let windows = self.waitingWindows
                     self.waitingWindows.removeAll()
                     for (id, key) in windows { _ = self.registerWindow(key.e, cgWindowID: id) }
@@ -169,7 +160,7 @@ final class AppWindowObserver {
                 geometryResults = await AsyncWorkScope.performBlocking(on: queue, cancellation: cancellation) {
                     var results: [String: AXError] = [:]
                     for notification in geometry {
-                        guard !cancellation.isCancelled, access.acceptsResult(for: axGeneration) else { break }
+                        guard !cancellation.isCancelled else { break }
                         results[notification] = session.add(notification, element: nil)
                     }
                     return results
@@ -180,7 +171,6 @@ final class AppWindowObserver {
             await MainActor.run { [weak self] in
                 guard let self, self.work.isCurrent(generation) else { return }
                 self.isStarting = false
-                guard access.acceptsResult(for: axGeneration) else { return }
                 if !geometryResults.isEmpty {
                     self.movementAttempts += 1
                     for (notification, result) in geometryResults {
@@ -227,7 +217,6 @@ final class AppWindowObserver {
     }
 
     func registerWindow(_ element: AXUIElement, cgWindowID: CGWindowID) -> Registration {
-        guard accessibilityAccess.allowsCalls else { return .none }
         let key = AXElementKey(e: element)
         guard session != nil else {
             if isRunning {
@@ -251,7 +240,7 @@ final class AppWindowObserver {
     }
 
     func isRetryValid(_ candidate: WindowSubscriptionRetryCandidate<AXElementKey>) -> Bool {
-        guard accessibilityAccess.allowsCalls, session != nil, inFlight[candidate.element] == nil,
+        guard session != nil, inFlight[candidate.element] == nil,
               candidate.pid == pid else { return false }
         return subscriptions.attemptKind(cgWindowID: candidate.cgWindowID, element: candidate.element, now: clock()) == .retry
     }
@@ -337,8 +326,6 @@ final class AppWindowObserver {
         let queue = queue
         let clock = clock
         let cancellation = registration.cancellation
-        let access = accessibilityAccess
-        let axGeneration = access.trustGeneration
         let task = work.launch { [weak self] generation in
             let result = await AsyncWorkScope.performBlocking(on: queue, cancellation: cancellation) {
                 let start = clock()
@@ -346,7 +333,7 @@ final class AppWindowObserver {
                 var sawTimeout = false
                 var sawFailure = false
                 attempt: for (index, item) in begun.items.enumerated() {
-                    guard !cancellation.isCancelled, access.acceptsResult(for: axGeneration) else { break }
+                    guard !cancellation.isCancelled else { break }
                     switch WindowSubscriptionAttemptPolicy.step(item: item, index: index, sawTimeout: sawTimeout,
                         elapsed: clock() - start, timeLimit: kind == .retry ? Self.retryTimeLimit : nil) {
                     case .send: break
@@ -372,7 +359,6 @@ final class AppWindowObserver {
                       let cgWindowID = self.subscriptions.cgWindowID(forElement: key),
                       self.subscriptions.record(for: cgWindowID)?.instanceID == begun.instanceID else { return }
                 self.inFlight[key] = nil
-                guard access.acceptsResult(for: axGeneration) else { return }
                 for (item, error) in result.results { self.subscriptions.record(cgWindowID: cgWindowID, item: item, result: error) }
                 self.subscriptions.finishAttempt(cgWindowID: cgWindowID, now: clock(), sawFailure: result.sawFailure)
                 #if DESKMOTE_TEST

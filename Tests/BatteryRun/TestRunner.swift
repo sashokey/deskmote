@@ -6,7 +6,8 @@ struct TestRunner {
     static func main() {
         _ = NSApplication.shared
         var failures = 0
-        var tests = journalProjectionTests + reportedWattsTests + runtimeTests + journalRefreshTests + journalAppKitTests
+        var tests = journalProjectionTests + runtimeTests + batteryRewriteReaderTests + batteryRewriteHistoryTests
+            + batteryRewriteEvidenceTests + batteryRewriteMonitorTests + batteryRewriteAppKitTests
         if CommandLine.arguments.contains("--without-battery") {
             print("SKIP physical IOKit battery check (hardware-free run)")
         } else {

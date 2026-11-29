@@ -2,48 +2,6 @@ import AppKit
 import ApplicationServices
 import Foundation
 
-final class AccessibilitySource {
-
-    private let reader = AXWindowReader()
-    private let eligibilityPolicy = DockWindowEligibilityPolicy()
-    private var history = AXObservationHistory()
-
-    func observe() -> [SystemObservation] {
-        guard AXIsProcessTrusted() else { return [] }
-        let apps = NSWorkspace.shared.runningApplications.filter {
-            !$0.isTerminated
-                && $0.activationPolicy != .prohibited
-                && FinderWindowRules.isFinder(bundleIdentifier: $0.bundleIdentifier) == false
-        }
-
-        return history.observe(apps, reader: reader) { [self] window, app in
-            guard let title = window.title else { return false }
-            let axDecision = AXTaskbarWindowRules.decision(
-                role: window.role,
-                subrole: window.subrole,
-                bounds: window.bounds,
-                isModal: window.isModal,
-                isTopLevel: window.isTopLevel
-            )
-            guard axDecision.isAccepted else { return false }
-
-            return eligibilityPolicy.evaluate(
-                DockWindowEligibilityPolicy.Candidate(
-                    bundleIdentifier: app.bundleIdentifier,
-                    appName: app.localizedName ?? "",
-                    title: title,
-                    subrole: window.subrole,
-                    bounds: window.bounds,
-                    alpha: nil,
-                    activationPolicy: app.activationPolicy,
-                    executablePath: app.executableURL?.path
-                )
-            ) == .keep
-        }
-    }
-
-}
-
 struct AXObservationHistory {
     private enum WindowKey: Hashable {
         case native(UInt32)

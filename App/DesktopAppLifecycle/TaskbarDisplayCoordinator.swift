@@ -46,6 +46,9 @@ final class TaskbarScreenOrchestrator: NSObject {
     private var windowHeightFallback: WindowHeightFallback?
     private let windowAdjustmentDisplays: (() -> [WindowAdjustmentDisplay])?
     private var spaceSubscriptions = Set<AnyCancellable>()
+    private weak var transparencySettings: SettingsCoordinator?
+    private var transparencySubscription: AnyCancellable?
+    private var isTaskbarTransparent = true
 
     var onSpaceCompatibilityFailure: ((String, String) -> Void)? {
         didSet { spaceStore.onCompatibilityFailure = onSpaceCompatibilityFailure }
@@ -121,6 +124,17 @@ final class TaskbarScreenOrchestrator: NSObject {
         NotificationCenter.default.removeObserver(self)
     }
 
+    func bindTaskbarTransparency(to settings: SettingsCoordinator) {
+        guard !isSuspended, transparencySettings !== settings else { return }
+        transparencySubscription?.cancel()
+        transparencySettings = settings
+        transparencySubscription = settings.$isTaskbarTransparent.sink { [weak self] value in
+            guard let self, self.isTaskbarTransparent != value else { return }
+            self.isTaskbarTransparent = value
+            self.units.forEach { $0.coordinator.setTaskbarTransparent(value) }
+        }
+    }
+
     func start() {
         guard !started, !isSuspended else { return }
         started = true
@@ -144,6 +158,9 @@ final class TaskbarScreenOrchestrator: NSObject {
     func suspendAndRelease() {
         guard !isSuspended else { return }
         isSuspended = true
+        transparencySubscription?.cancel()
+        transparencySubscription = nil
+        transparencySettings = nil
         stopWindowHeightPolling()
         stopSpaceObservation()
         spaceStore.stop()
@@ -192,6 +209,7 @@ final class TaskbarScreenOrchestrator: NSObject {
             spaceStore: spaceStore
         )
         coordinator.leadingSlotFactory = leadingSlotFactory
+        coordinator.setTaskbarTransparent(isTaskbarTransparent)
         coordinator.onRequestTaskbarMenu = onRequestTaskbarMenu
         coordinator.onAccessoryInteraction = { [weak self] unit, kind in
             self?.admitAccessory(for: unit, kind: kind) ?? false

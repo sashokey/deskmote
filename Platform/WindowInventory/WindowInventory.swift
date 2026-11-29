@@ -353,8 +353,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     private let reader: any AppTrackerWindowReading
     private let processProvider: any AppTrackerProcessProviding
     private let workspaceNotifications: NotificationCenter
-    private let isAccessibilityTrusted: @MainActor () -> Bool
-    private let accessibilityAccess: RuntimeAccessibilityAccess
     private let makeWindowObserver: @MainActor (pid_t) -> AppWindowObserver
     private let launchRetryDelays: [TimeInterval]
     private let waitForLaunchRetry: @Sendable (TimeInterval) async throws -> Void
@@ -441,10 +439,8 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         frontmostPIDProvider: @escaping @MainActor () -> pid_t? = {
             NSWorkspace.shared.frontmostApplication?.processIdentifier
         },
-        accessibilityAccess: RuntimeAccessibilityAccess = .shared,
         displayTableProvider: @escaping @MainActor () -> WindowDisplayAttribution.Table = { .empty },
         workspaceNotifications: NotificationCenter = NSWorkspace.shared.notificationCenter,
-        isAccessibilityTrusted: (@MainActor () -> Bool)? = nil,
         makeWindowObserver: (@MainActor (pid_t) -> AppWindowObserver)? = nil,
         launchRetryDelays: [TimeInterval] = [0.2, 0.5, 1.0, 2.0],
         waitForLaunchRetry: @escaping @Sendable (TimeInterval) async throws -> Void = {
@@ -456,9 +452,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         self.reader = reader
         self.processProvider = processProvider
         self.workspaceNotifications = workspaceNotifications
-        self.accessibilityAccess = accessibilityAccess
-        self.isAccessibilityTrusted = isAccessibilityTrusted ?? { accessibilityAccess.allowsCalls }
-        self.makeWindowObserver = makeWindowObserver ?? { AppWindowObserver(pid: $0, accessibilityAccess: accessibilityAccess) }
+        self.makeWindowObserver = makeWindowObserver ?? { AppWindowObserver(pid: $0) }
         self.launchRetryDelays = launchRetryDelays
         self.waitForLaunchRetry = waitForLaunchRetry
         self.cgSnapshotProvider = { AppTrackerCGWindowSnapshot.timedCapture(cgSnapshotProvider ?? AppTrackerCGWindowSnapshot.capture) }
@@ -1822,13 +1816,9 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     private func scheduleLaunchProbe(pid: pid_t) {
         guard let launch = launchObservations[pid] else { return }
         if launch.admittedFirstWindow {
-            guard isAccessibilityTrusted() else {
-                finishLaunchObservation(pid: pid, focusOutcome: "foreground-or-permission-changed")
-                return
-            }
             let foreground = refreshFocusForeground()
             guard foreground.pid == pid else {
-                finishLaunchObservation(pid: pid, focusOutcome: "foreground-or-permission-changed")
+                finishLaunchObservation(pid: pid, focusOutcome: "foreground-changed")
                 return
             }
             requestFocusedWindowRead(pid: pid, refreshSystemFocus: false, foreground: foreground)
@@ -1856,7 +1846,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
 
     private func completeLaunchFocus(pid: pid_t, windowID: CGWindowID, element: AXElementKey) -> Bool {
         guard let launch = launchObservations[pid], launch.receivedLaunch, launch.admittedFirstWindow,
-              isAccessibilityTrusted(), frontmostPIDProvider() == pid,
+              frontmostPIDProvider() == pid,
               let app = apps[pid], app.processGeneration == processGeneration(launch.identity), !app.isHidden,
               let seat = app.windowsByID[windowID], seat.isFocused, !seat.isMinimized,
               seat.actionTarget?.element == element, destroyedWindows[pid]?[windowID] == nil else { return false }
@@ -1996,9 +1986,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         scanCandidateCache = nil
         requestSystemFocusedWindowRead()
 
-        if isAccessibilityTrusted() {
-            observeWindows(makeWindowObserver(pid))
-        }
+        observeWindows(makeWindowObserver(pid))
 
         if enumerateImmediately {
             scheduleEventRead(pid: pid, source: source)
@@ -2274,9 +2262,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     }
 
     private func beginFocusedWindowRead(pid: pid_t, foreground: FocusForeground) {
-        let access = accessibilityAccess
-        let axGeneration = access.trustGeneration
-        guard access.acceptsResult(for: axGeneration), let app = apps[pid] else { return }
+        guard let app = apps[pid] else { return }
         let identity = processIdentity(pid: pid, bundleID: app.bundleIdentifier)
         guard canReadTrackedProcess(pid: pid, identity: identity) else { return }
         let request = PendingFocusRead(revision: focusRevisions[pid, default: 0],
@@ -2293,10 +2279,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
             await MainActor.run { [weak self] in
                 guard let self, self.work.isCurrent(generation), self.pendingFocusReads[pid]?.id == request.id else { return }
                 self.pendingFocusReads.removeValue(forKey: pid)
-                guard access.acceptsResult(for: axGeneration) else {
-                    self.trailingFocusReads.remove(pid)
-                    return
-                }
                 defer { self.finishExhaustedLaunchFocus(pid: pid) }
                 if self.trailingFocusReads.remove(pid) != nil {
                     self.beginFocusedWindowRead(pid: pid, foreground: self.focusForegroundForRead())
@@ -2362,7 +2344,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
 
     func acceptRestoredWindowFocus(_ focus: WindowFocusConfirmation, target: WindowActionIdentity) {
         let pid = focus.pid
-        guard work.isActive, isAccessibilityTrusted() else { return }
+        guard work.isActive else { return }
         let foreground = frontmostPIDProvider()
         guard foreground == pid, focus.observedAt >= focusForegroundChangedAt,
               focus.observedAt >= (focusInvalidatedAt[pid] ?? 0),
@@ -2387,7 +2369,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
 
     private func completeExactLaunchFocusIfPending(pid: pid_t, windowID: CGWindowID, element: AXElementKey,
                                                    observedAt: TimeInterval) {
-        guard work.isActive, launchObservations[pid] != nil, isAccessibilityTrusted() else { return }
+        guard work.isActive, launchObservations[pid] != nil else { return }
         let revision = focusRevisions[pid, default: 0]
         let foregroundRevision = focusForegroundRevision
         guard focusForegroundForRead().pid == pid, revision == focusRevisions[pid, default: 0],
@@ -2444,9 +2426,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     }
 
     private func beginSystemFocusedWindowRead(foreground: FocusForeground) {
-        let access = accessibilityAccess
-        let axGeneration = access.trustGeneration
-        guard access.acceptsResult(for: axGeneration), let frontmostPID = foreground.pid,
+        guard let frontmostPID = foreground.pid,
               let family = systemFocusFamily(frontmostPID: frontmostPID) else { return }
         let identities = Dictionary(uniqueKeysWithValues: appOrder.compactMap { pid -> (pid_t, ScanAdmissionDecision.ProcessIdentity)? in
             guard let app = apps[pid], pid == family || applicationOwner(for: pid)?.pid == family else { return nil }
@@ -2466,10 +2446,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
             await MainActor.run { [weak self] in
                 guard let self, self.work.isCurrent(generation), self.pendingSystemFocusRead?.id == request.id else { return }
                 self.pendingSystemFocusRead = nil
-                guard access.acceptsResult(for: axGeneration) else {
-                    self.trailingSystemFocusRead = false
-                    return
-                }
                 if self.trailingSystemFocusRead {
                     self.trailingSystemFocusRead = false
                     self.beginSystemFocusedWindowRead(foreground: self.refreshFocusForeground())
@@ -2708,8 +2684,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         let ticket = makeCGSnapshotReuseTicket(pid: pid)
         let moveCache = intent.moves.isEmpty ? nil : CGMoveCacheCheck(
             app: app, windowIDs: Set(intent.moves.keys), table: displayTable, topologyRevision: displayTopologyRevision)
-        let access = accessibilityAccess
-        let axGeneration = access.trustGeneration
 
         work.launch { [weak self] generation in
             let cancellation = OperationCancellation()
@@ -2794,10 +2768,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
             await MainActor.run { [weak self] in
                 guard let self, self.work.isCurrent(generation), let pending = self.pendingEventReads[pid],
                       pending.token == request.token else { return }
-                guard access.acceptsResult(for: axGeneration) else {
-                    self.pendingEventReads.removeValue(forKey: pid)
-                    return
-                }
                 let superseded = pending.isSuperseded
                 if !superseded { self.noteCGSnapshotAcquisition(acquisition) }
                 self.completeEventRead(
@@ -3311,7 +3281,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     }
 
     func refreshFrontmostWindow() {
-        guard work.isActive, isAccessibilityTrusted() else { return }
+        guard work.isActive else { return }
         let foreground = refreshFocusForeground()
         guard let pid = foreground.pid else { return }
         let processes = trackedFrontmostPIDs(pid)
@@ -3325,7 +3295,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     }
 
     func pollFrontmostApp() {
-        guard work.isActive, isAccessibilityTrusted() else { return }
+        guard work.isActive else { return }
         resumeDeferredInventoryEvents(isPeriodic: false)
         let foreground = refreshFocusForeground()
         guard let pid = foreground.pid else { return }
@@ -3370,11 +3340,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     }
 
     private func reconcile() {
-        guard isAccessibilityTrusted() else { return }
-        reconcileTrustedInventory()
-    }
-
-    private func reconcileTrustedInventory() {
         let previousForeground = focusForegroundRevision
         let foreground = sampleFocusForeground()
         var changed = foreground.revision != previousForeground
@@ -3428,9 +3393,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     }
 
     private func schedulePeriodicBatchRead(cgSnapshot: AppTrackerCGWindowSnapshot, timeout: TimeInterval) {
-        let access = accessibilityAccess
-        let axGeneration = access.trustGeneration
-        guard work.isActive, access.acceptsResult(for: axGeneration) else { return }
+        guard work.isActive else { return }
         resumeDeferredInventoryEvents(isPeriodic: true)
         for observer in observers.values { observer.start() }
         var batch: [(pid: pid_t, request: QueuedPeriodicRead)] = []
@@ -3457,7 +3420,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
 
         work.launch { [weak self] generation in
             for entry in pending {
-                guard !Task.isCancelled, access.acceptsResult(for: axGeneration) else { return }
+                guard !Task.isCancelled else { return }
                 guard let request = await self?.beginPeriodicRead(
                     pid: entry.pid, request: entry.request, generation: generation
                 ) else { continue }
@@ -3467,12 +3430,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
                 }) else { return }
                 await MainActor.run { [weak self] in
                     guard let self, self.work.isCurrent(generation) else { return }
-                    guard access.acceptsResult(for: axGeneration) else {
-                        if self.pendingEventReads[entry.pid]?.token == request.token {
-                            self.pendingEventReads.removeValue(forKey: entry.pid)
-                        }
-                        return
-                    }
                     self.completePeriodicRead(pid: entry.pid, request: request, result: result,
                                               cgSnapshot: cgSnapshot, generation: generation)
                 }
@@ -4034,7 +3991,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     }
 
     func runPeriodicReconcileForTesting() {
-        reconcileTrustedInventory()
+        reconcile()
     }
 
     func runPeriodicBatchForTesting(
