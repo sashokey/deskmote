@@ -3,6 +3,83 @@ import Synchronization
 import XCTest
 
 final class CGWindowSnapshotTests: XCTestCase {
+    func testHeightCaptureProjectsOnlyEligibleRowsInOrder() {
+        let display = heightDisplay(x: 0, uuid: "left")
+        let context = WindowHeightFallbackContext(epoch: 1, displays: [display], desktopIDs: ["left": 1])
+        let aligned = CGRect(x: 80, y: 39, width: 700, height: 1130)
+        let shifted = CGRect(x: 80, y: 71, width: 700, height: 1098)
+        let contact = CGRect(x: 80, y: 39, width: 700, height: 1098)
+        let nearMiss = aligned.offsetBy(dx: 0, dy: 0.25)
+        let sample = [
+            heightRow(1001, frame: shifted, layer: 2),
+            heightRow(1002, frame: contact),
+            heightRow(Int32(-1), frame: aligned),
+            heightRow(0, frame: aligned),
+            heightRow(11, frame: aligned, pid: 500),
+            heightRow(12, frame: aligned, pid: -1),
+            heightRow(13, frame: aligned, pid: Int(Int32.max) + 1),
+            heightRow(14, frame: aligned, alpha: 0),
+            heightRow(15, frame: aligned, layer: -1),
+            heightRow(16, frame: "invalid"),
+            heightRow(17, frame: contact),
+            heightRow(18, frame: nearMiss),
+            heightRow(1002, frame: aligned, alpha: nil, layer: nil)
+        ]
+
+        let matches = AppTrackerCGWindowSnapshot.heightScanMatches(in: sample as CFArray, context: context, ownPID: 500)
+
+        XCTAssertEqual(matches?.map { $0.row.windowID }, [1001, UInt32.max, 1002])
+        XCTAssertEqual(matches?.map { $0.row.bounds }, [shifted, aligned, aligned])
+        XCTAssertEqual(matches?.map { $0.display }, [display, display, display])
+        XCTAssertEqual(matches?.first?.row.layer, 2)
+        XCTAssertNil(matches?.last?.row.layer)
+    }
+
+    func testHeightCaptureDistinguishesFailedMalformedAndEmptySamples() {
+        let display = heightDisplay(x: 0, uuid: "left")
+        let context = WindowHeightFallbackContext(epoch: 1, displays: [display], desktopIDs: ["left": 1])
+        let aligned = CGRect(x: 80, y: 39, width: 700, height: 1130)
+        let valid = heightRow(1001, frame: aligned)
+        let invalid = NSMutableDictionary(dictionary: valid)
+        invalid[NSNumber(value: 1)] = "unexpected key"
+
+        for sample in [nil, [valid, "invalid"] as [Any] as CFArray, [valid, invalid] as [Any] as CFArray] {
+            XCTAssertNil(AppTrackerCGWindowSnapshot.heightScanMatches(in: sample, context: context, ownPID: 500))
+        }
+        XCTAssertEqual(AppTrackerCGWindowSnapshot.heightScanMatches(in: [] as CFArray, context: context, ownPID: 500)?.count, 0)
+    }
+
+    func testHeightCaptureRejectsDominantUnconfirmedDisplay() {
+        let left = heightDisplay(x: 0, uuid: "left")
+        let right = heightDisplay(x: 1800, uuid: "right")
+        let frame = CGRect(x: 1700, y: 39, width: 700, height: 1130)
+        let sample = [heightRow(1001, frame: frame)] as CFArray
+        let eligible = WindowHeightFallbackContext(epoch: 1, displays: [left, right], desktopIDs: ["left": 1, "right": 2])
+        let unconfirmed = WindowHeightFallbackContext(epoch: 1, displays: [left, right], desktopIDs: ["left": 1])
+
+        XCTAssertEqual(AppTrackerCGWindowSnapshot.heightScanMatches(in: sample, context: eligible, ownPID: 500)?.first?.display, right)
+        XCTAssertEqual(AppTrackerCGWindowSnapshot.heightScanMatches(in: sample, context: unconfirmed, ownPID: 500)?.count, 0)
+    }
+
+    private func heightDisplay(x: CGFloat, uuid: String) -> WindowAdjustmentDisplay {
+        WindowAdjustmentDisplay(
+            frame: CGRect(x: x, y: 0, width: 1800, height: 1169),
+            visibleFrame: CGRect(x: x, y: 39, width: 1800, height: 1130),
+            panelFrame: CGRect(x: x, y: 1137, width: 1800, height: 32), displayUUID: uuid
+        )
+    }
+
+    private func heightRow(_ id: Any, frame: Any, pid: Int = 100, alpha: Double? = 1, layer: Int? = 0) -> [String: Any] {
+        var row: [String: Any] = [
+            kCGWindowNumber as String: id,
+            kCGWindowOwnerPID as String: pid,
+            kCGWindowBounds as String: (frame as? CGRect)?.dictionaryRepresentation as Any? ?? frame
+        ]
+        row[kCGWindowAlpha as String] = alpha
+        row[kCGWindowLayer as String] = layer
+        return row
+    }
+
     func testSignedWindowNumberPreservesTheNativeBitPattern() {
         let normal = windowInfo(id: Int(Int32.min), layer: 0, isOnScreen: true, pid: 100)
         let lower = windowInfo(id: Int(Int32.min) + 1, layer: -1, isOnScreen: true, pid: 200)

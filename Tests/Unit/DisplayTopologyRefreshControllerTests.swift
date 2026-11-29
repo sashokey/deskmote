@@ -1,3 +1,4 @@
+import CoreGraphics
 import XCTest
 @testable import DeskMote
 
@@ -29,6 +30,28 @@ final class DisplayTopologyRefreshControllerTests: XCTestCase {
         XCTAssertEqual(harness.appliedSnapshots, [incomplete, complete])
         XCTAssertEqual(harness.retrySnapshots, [complete])
         XCTAssertTrue(harness.scheduler.entries[1].item.isCancelled)
+    }
+
+    func testRetryReplacesMapInAppliedStore() {
+        let incomplete = Self.snapshot(physical: 2, uuids: ["A"], uuidByDisplayID: [7: "A"])
+        let complete = Self.snapshot(physical: 2, uuids: ["A", "B"], uuidByDisplayID: [8: "A", 9: "B"])
+        let store = DisplayTopologyStore(initialSnapshot: Self.snapshot(physical: 0, uuids: []))
+        let scheduler = ManualTopologyScheduler()
+        var snapshots = [incomplete, complete].makeIterator()
+        let controller = DisplayTopologyRefreshController(
+            snapshotProvider: { snapshots.next() ?? complete },
+            applySnapshot: store.apply,
+            onRetrySnapshot: { _ in },
+            scheduleAfter: { delay, action in scheduler.schedule(after: delay, action: action) }
+        )
+
+        _ = controller.prepareForTopologyChange()
+        XCTAssertEqual(store.uuid(forDisplayID: 7) { _ in nil }, "A")
+        scheduler.fire(0)
+
+        XCTAssertEqual(store.uuid(forDisplayID: 9) { _ in nil }, "B")
+        XCTAssertNil(store.uuid(forDisplayID: 7) { _ in nil })
+        XCTAssertEqual(store.table, complete.attributionTable)
     }
 
     func testSecondRetryCanCompleteTheDisplayList() {
@@ -88,7 +111,7 @@ final class DisplayTopologyRefreshControllerTests: XCTestCase {
         XCTAssertEqual(harness.retrySnapshots, [complete])
     }
 
-    private static func snapshot(physical: Int, uuids: [String]) -> ScreenTopologySnapshot {
+    private static func snapshot(physical: Int, uuids: [String], uuidByDisplayID: [CGDirectDisplayID: String] = [:]) -> ScreenTopologySnapshot {
         let displays = uuids.enumerated().map { index, uuid in
             WindowDisplayAttribution.Display(
                 uuid: uuid,
@@ -98,7 +121,8 @@ final class DisplayTopologyRefreshControllerTests: XCTestCase {
         return ScreenTopologySnapshot(
             physicalDisplayCount: physical,
             identifiedDisplayUUIDs: uuids,
-            attributionTable: .init(displays: displays, primaryUUID: uuids.first)
+            attributionTable: .init(displays: displays, primaryUUID: uuids.first),
+            uuidByDisplayID: uuidByDisplayID
         )
     }
 }

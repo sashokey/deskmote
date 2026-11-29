@@ -4,6 +4,11 @@ import Foundation
 
 @MainActor
 final class TaskbarScreenOrchestrator: NSObject {
+    enum HeightIdentitySource {
+        case appliedTopology
+        case native
+    }
+
     struct Unit {
         let key: String?
         let coordinator: PanelCoordinator
@@ -84,7 +89,7 @@ final class TaskbarScreenOrchestrator: NSObject {
         super.init()
         if windowAdjustmentEnabled {
             let context: @Sendable () -> WindowHeightFallbackContext? = { [weak self] in
-                DispatchQueue.main.sync { self?.heightFallbackContext() }
+                DispatchQueue.main.sync { self?.heightFallbackContext(identity: .appliedTopology) }
             }
             if let makeHeightPoller {
                 windowHeightFallback = makeHeightPoller(context)
@@ -108,8 +113,12 @@ final class TaskbarScreenOrchestrator: NSObject {
                         case .position(let point): reader.writeWindowPosition(point, to: element.e)
                         }
                     },
-                    capture: { AppTrackerCGWindowSnapshot.heightScanRows(system: system) },
-                    context: context, resolve: resolver.resolve, isCurrent: resolver.isCurrent,
+                    capture: AppTrackerCGWindowSnapshot.heightScanMatches(context:ownPID:),
+                    context: context,
+                    finalContext: { [weak self] in
+                        DispatchQueue.main.sync { self?.heightFallbackContext(identity: .native) }
+                    },
+                    resolve: resolver.resolve, isCurrent: resolver.isCurrent,
                     isCurrentPosition: resolver.isCurrentPosition, membership: resolver.membership,
                     readNativeDesktop: resolver.readNativeDesktop)
             }
@@ -268,10 +277,10 @@ final class TaskbarScreenOrchestrator: NSObject {
         return true
     }
 
-    private func heightFallbackContext() -> WindowHeightFallbackContext? {
+    private func heightFallbackContext(identity: HeightIdentitySource) -> WindowHeightFallbackContext? {
         guard started, !isSuspended, windowAdjustmentAllowed(),
               let revision = spaceStore.heightFallbackLayoutEpoch else { return nil }
-        let displays = currentAdjustmentDisplays()
+        let displays = currentAdjustmentDisplays(identity: identity)
         var desktops: [String: Int] = [:]
         for display in displays {
             guard let uuid = display.displayUUID, display.panelFrame != nil,
@@ -302,20 +311,45 @@ final class TaskbarScreenOrchestrator: NSObject {
         }
     }
 
-    private func currentAdjustmentDisplays() -> [WindowAdjustmentDisplay] {
+    private func currentAdjustmentDisplays(identity: HeightIdentitySource) -> [WindowAdjustmentDisplay] {
         if let windowAdjustmentDisplays { return windowAdjustmentDisplays() }
-        let screens = NSScreen.screens
-        guard let primaryHeight = screens.first?.frame.maxY else { return [] }
         let panelFrames = units.compactMap { $0.coordinator.visibleTaskbarFrame }
-        return screens.map { screen in
+        return Self.adjustmentDisplays(
+            screens: NSScreen.screens.lazy.map(DisplayIdentity.screenReading(for:)), panelFrames: panelFrames,
+            topology: displayTopologyStore, identity: identity, resolveNativeUUID: DisplayIdentity.uuidString(forDisplayID:)
+        )
+    }
+
+    static func adjustmentDisplays<S: Collection>(
+        screens: S,
+        panelFrames: [CGRect],
+        topology: DisplayTopologyStore,
+        identity: HeightIdentitySource,
+        resolveNativeUUID: (CGDirectDisplayID) -> String?
+    ) -> [WindowAdjustmentDisplay] where S.Element == DisplayIdentity.ScreenReading {
+        var readings = screens.makeIterator()
+        guard let primary = readings.next() else { return [] }
+        let primaryHeight = primary.frame.maxY
+        func adjustmentDisplay(for screen: DisplayIdentity.ScreenReading) -> WindowAdjustmentDisplay {
             let panel = panelFrames.first { screen.frame.contains(CGPoint(x: $0.midX, y: $0.midY)) }
+            let uuid = screen.id.flatMap { id in
+                switch identity {
+                case .appliedTopology: topology.uuid(forDisplayID: id, resolve: resolveNativeUUID)
+                case .native: resolveNativeUUID(id)
+                }
+            }
             return WindowAdjustmentDisplay(
                 frame: DisplayIdentity.windowServerFrame(fromAppKit: screen.frame, primaryDisplayHeight: primaryHeight),
                 visibleFrame: DisplayIdentity.windowServerFrame(fromAppKit: screen.visibleFrame, primaryDisplayHeight: primaryHeight),
                 panelFrame: panel.map { DisplayIdentity.windowServerFrame(fromAppKit: $0, primaryDisplayHeight: primaryHeight) },
-                displayUUID: DisplayIdentity.uuidString(for: screen)
+                displayUUID: uuid
             )
         }
+        var displays = [adjustmentDisplay(for: primary)]
+        while let screen = readings.next() {
+            displays.append(adjustmentDisplay(for: screen))
+        }
+        return displays
     }
 
     func stopWindowHeightPolling() {

@@ -2,7 +2,10 @@ import Foundation
 import CoreGraphics
 
 func nativeWindowNumber(in info: [String: Any]) -> CGWindowID? {
-    let value = info[kCGWindowNumber as String]
+    nativeWindowNumber(from: info[kCGWindowNumber as String])
+}
+
+func nativeWindowNumber(from value: Any?) -> CGWindowID? {
     if let number = value as? CGWindowID { return number }
     if let number = value as? Int32 { return CGWindowID(bitPattern: number) }
     guard let number = value as? Int else { return nil }

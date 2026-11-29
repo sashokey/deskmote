@@ -44,7 +44,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         var rows: [WindowHeightScanRow]? = []
         var snapshots = 0
         var frameReads = 0
-        var resolutions: [CGWindowID] = []
+        var resolutions: [WindowHeightScanRow] = []
         var nextRead: (@Sendable () -> Void)?
         var reuseFirst = false
         var knownPositionElement: AXElementKey?
@@ -72,6 +72,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         init(desktop: BehaviorDesktop = BehaviorDesktop(),
              readOverride: (@Sendable (AXElementKey) -> CGRect?)? = nil,
              writeOverride: (@Sendable (HeightWriteAction, AXElementKey) -> AXError)? = nil,
+             finalContext: (@Sendable () -> WindowHeightFallbackContext?)? = nil,
              startImmediately: Bool = true,
              displays: [WindowAdjustmentDisplay] = [WindowHeightFallbackTests.display],
              replacement: AXElementKey = AXElementKey(e: AXUIElementCreateApplication(-40999)),
@@ -99,16 +100,22 @@ final class WindowHeightFallbackTests: XCTestCase {
                 case .position(let point): reader.writeWindowPosition(point, to: element.e)
                 }
             }
-            controller = WindowHeightFallback(readFrame: read, write: write, capture: {
-                inputs.withLock { state in
+            controller = WindowHeightFallback(readFrame: read, write: write, capture: { context, ownPID in
+                let rows = inputs.withLock { state in
                     state.snapshots += 1
                     return state.rows
                 }
+                return rows?.compactMap { row in
+                    guard row.windowID != 0, row.pid != 0, row.pid != ownPID, (row.layer ?? 0) >= 0,
+                          let frame = row.bounds, let display = context.heightScanDisplay(for: frame)
+                    else { return nil }
+                    return (row, display)
+                }
             }, context: {
                 inputs.withLock { $0.context }
-            }, resolve: { row, context in
+            }, finalContext: finalContext, resolve: { row, context in
                 let replaced = inputs.withLock { state in
-                    state.resolutions.append(row.windowID)
+                    state.resolutions.append(row)
                     return state.reuseFirst && row.windowID == 1001
                 }
                 guard let element = desktop.elements[row.windowID], let generation = desktop.generation(row.pid)
@@ -410,6 +417,61 @@ final class WindowHeightFallbackTests: XCTestCase {
         XCTAssertEqual(fixture.sizes, [Self.clear.size])
     }
 
+    func testFailedCaptureRevokesHeldReadAndNextTickRecovers() async {
+        let fixture = Fixture()
+        let entered = expectation(description: "AX read held")
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal(); fixture.controller.stop() }
+        fixture.frames([(1001, Self.full, Self.full)])
+        fixture.inputs.withLock { $0.nextRead = { entered.fulfill(); _ = release.wait(timeout: .now() + 3) } }
+        await fixture.clock.tick()
+        await fulfillment(of: [entered], timeout: 1)
+
+        fixture.inputs.withLock { $0.rows = nil }
+        await fixture.clock.tick()
+        release.signal()
+        await fixture.controller.drainForTesting()
+        XCTAssertEqual(fixture.desktop.state.withLock { $0.writes }, [])
+
+        fixture.frames([(1001, Self.full, Self.full)])
+        await fixture.tick()
+        XCTAssertEqual(fixture.desktop.state.withLock { $0.writes }, ["1001:AXSize"])
+        XCTAssertEqual(fixture.sizes, [Self.clear.size])
+    }
+
+    func testRestartAcceptsNewCaptureOnly() async {
+        let fixture = Fixture()
+        let entered = expectation(description: "old AX read held")
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal(); fixture.controller.stop() }
+        fixture.frames([(1001, Self.full, Self.full)])
+        fixture.inputs.withLock { $0.nextRead = { entered.fulfill(); _ = release.wait(timeout: .now() + 3) } }
+        await fixture.clock.tick()
+        await fulfillment(of: [entered], timeout: 1)
+
+        fixture.controller.stop()
+        fixture.controller.start()
+        fixture.frames([(1002, Self.full, Self.full)])
+        await fixture.clock.tick()
+        release.signal()
+        await fixture.controller.drainForTesting()
+
+        XCTAssertEqual(fixture.clock.installs.withLock { $0 }, 2)
+        XCTAssertEqual(fixture.desktop.state.withLock { $0.writes }, ["1002:AXSize"])
+        XCTAssertEqual(fixture.sizes, [Self.clear.size])
+    }
+
+    func testDuplicateQualifyingKeyResolvesOnlyTheFirstMatch() async {
+        let fixture = Fixture()
+        defer { fixture.controller.stop() }
+        fixture.frames([(1001, Self.shifted, Self.full), (1001, Self.full, Self.full)])
+
+        await fixture.tick()
+
+        XCTAssertEqual(fixture.inputs.withLock { $0.resolutions.map(\.bounds) }, [Self.shifted])
+        XCTAssertEqual(fixture.desktop.state.withLock { $0.writes }, ["1001:AXSize"])
+    }
+
     func testFallbackRaisesExactShiftWithoutChangingWidthOrX() async {
         let largerPanel = WindowAdjustmentDisplay(
             frame: Self.display.frame, visibleFrame: Self.display.visibleFrame,
@@ -478,7 +540,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         inputs.withLock { $0.nextRead = { inputs.withLock { $0.knownPositionElement = replacement } } }
         fixture.frames([(1001, Self.shifted, Self.shifted)])
         await fixture.tick()
-        XCTAssertEqual(fixture.inputs.withLock { $0.resolutions }, [1001])
+        XCTAssertEqual(fixture.inputs.withLock { $0.resolutions.map(\.windowID) }, [1001])
         XCTAssertTrue(fixture.positions.isEmpty)
     }
 
@@ -538,6 +600,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         await fixture.tick()
         XCTAssertEqual(fixture.inputs.withLock { $0.snapshots }, 1)
         XCTAssertEqual(fixture.inputs.withLock { $0.resolutions }, [])
+        XCTAssertEqual(fixture.inputs.withLock { $0.frameReads }, 0)
         fixture.inputs.withLock { $0.context = nil }
         await fixture.tick()
         XCTAssertEqual(fixture.inputs.withLock { $0.snapshots }, 1)
@@ -558,6 +621,30 @@ final class WindowHeightFallbackTests: XCTestCase {
             await fixture.tick()
             XCTAssertEqual(fixture.sizes, Array(repeating: Self.clear.size, count: sampledClear ? 2 : 3))
         }
+    }
+
+    func testFinalNativeContextRejectsAReassignedDisplayID() async {
+        var cachedDisplay = Self.display
+        cachedDisplay.displayUUID = "A"
+        var nativeDisplay = Self.display
+        nativeDisplay.displayUUID = "B"
+        let desktops = ["A": 1, "B": 2]
+        let cached = WindowHeightFallbackContext(epoch: 1, displays: [cachedDisplay], desktopIDs: desktops)
+        let native = WindowHeightFallbackContext(epoch: 1, displays: [nativeDisplay], desktopIDs: desktops)
+        let fixture = Fixture(finalContext: { native })
+        defer { fixture.controller.stop() }
+        fixture.inputs.withLock { $0.context = cached }
+        fixture.frames([(1001, Self.full, Self.full)])
+
+        await fixture.tick()
+
+        XCTAssertEqual(fixture.inputs.withLock { $0.frameReads }, 1)
+        XCTAssertEqual(fixture.desktop.state.withLock { $0.writes }, [])
+        fixture.inputs.withLock { $0.context = native }
+        await fixture.tick()
+
+        XCTAssertEqual(fixture.desktop.state.withLock { $0.writes }, ["1001:AXSize"])
+        XCTAssertEqual(fixture.sizes, [Self.clear.size])
     }
 
     func testStaleScopeDoesNotWrite() async {

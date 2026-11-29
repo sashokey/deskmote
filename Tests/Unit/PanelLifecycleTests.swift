@@ -326,6 +326,56 @@ final class PanelLifecycleTests: XCTestCase {
         XCTAssertNil(coordinator.visibleTaskbarFrame)
     }
 
+    func testHeightDisplayUsesTopologyHitAndLiveScreenGeometry() {
+        let primaryFrame = CGRect(x: 0, y: 0, width: 800, height: 700)
+        let primaryVisible = CGRect(x: 0, y: 30, width: 800, height: 620)
+        let secondaryFrame = CGRect(x: 800, y: 0, width: 600, height: 500)
+        let historicalDisplay = WindowDisplayAttribution.Display(uuid: "A", cgFrame: primaryFrame)
+        let topology = DisplayTopologyStore(initialSnapshot: ScreenTopologySnapshot(
+            physicalDisplayCount: 2, identifiedDisplayUUIDs: ["A"],
+            attributionTable: .init(displays: [historicalDisplay], primaryUUID: "A"),
+            uuidByDisplayID: [7: "A"]
+        ))
+        let readings = [
+            DisplayIdentity.ScreenReading(id: 7, frame: primaryFrame, visibleFrame: primaryVisible),
+            DisplayIdentity.ScreenReading(id: 9, frame: secondaryFrame, visibleFrame: secondaryFrame)
+        ]
+        let panelFrame = CGRect(x: 0, y: 2, width: 800, height: 32)
+        var lookups: [CGDirectDisplayID] = []
+        let resolve: (CGDirectDisplayID) -> String? = { id in
+            lookups.append(id)
+            return id == 7 ? "B" : nil
+        }
+
+        let cached = TaskbarScreenOrchestrator.adjustmentDisplays(
+            screens: readings.lazy, panelFrames: [panelFrame], topology: topology,
+            identity: .appliedTopology, resolveNativeUUID: resolve
+        )
+        XCTAssertEqual(lookups, [9])
+        XCTAssertEqual(cached, [
+            WindowAdjustmentDisplay(
+                frame: primaryFrame, visibleFrame: CGRect(x: 0, y: 50, width: 800, height: 620),
+                panelFrame: CGRect(x: 0, y: 666, width: 800, height: 32), displayUUID: "A"
+            ),
+            WindowAdjustmentDisplay(
+                frame: CGRect(x: 800, y: 200, width: 600, height: 500),
+                visibleFrame: CGRect(x: 800, y: 200, width: 600, height: 500), panelFrame: nil
+            )
+        ])
+        let context = WindowHeightFallbackContext(epoch: 1, displays: cached, desktopIDs: ["A": 1])
+        let overlapping = CGRect(x: 775, y: 50, width: 300, height: 650)
+        XCTAssertEqual(context.display(for: overlapping), cached.last)
+        XCTAssertNil(context.heightScanDisplay(for: overlapping))
+
+        lookups.removeAll()
+        let native = TaskbarScreenOrchestrator.adjustmentDisplays(
+            screens: readings.lazy, panelFrames: [panelFrame], topology: topology,
+            identity: .native, resolveNativeUUID: resolve
+        )
+        XCTAssertEqual(lookups, [7, 9])
+        XCTAssertEqual(native.first?.displayUUID, "B")
+    }
+
     func testTaskbarTransparencyUpdatesExistingAndReconnectedPanels() async throws {
         _ = NSApplication.shared
         guard let screen = NSScreen.main ?? NSScreen.screens.first,

@@ -28,6 +28,8 @@ struct WindowHeightScanRow: Equatable, Sendable {
     let bounds: CGRect?
 }
 
+typealias WindowHeightScanMatch = (row: WindowHeightScanRow, display: WindowAdjustmentDisplay)
+
 struct WindowHeightFallbackContext: Sendable {
     let epoch: UInt64
     var displays: [WindowAdjustmentDisplay]
@@ -70,6 +72,12 @@ extension WindowHeightFallbackContext {
         guard let uuid = display.displayUUID else { return false }
         return display.panelFrame != nil && desktopIDs[uuid] != nil
     }
+
+    func heightScanDisplay(for frame: CGRect) -> WindowAdjustmentDisplay? {
+        guard let display = display(for: frame), permits(display),
+              pollAdjustment(for: frame, on: display) != nil else { return nil }
+        return display
+    }
 }
 
 private func pollAdjustment(for frame: CGRect, on display: WindowAdjustmentDisplay) -> HeightWriteAction? {
@@ -88,6 +96,7 @@ private func pollAdjustment(for frame: CGRect, on display: WindowAdjustmentDispl
 }
 
 final class WindowHeightFallback: Sendable {
+    typealias Capture = @Sendable (WindowHeightFallbackContext, pid_t) -> [WindowHeightScanMatch]?
     typealias Schedule = @Sendable (DispatchQueue, @escaping @Sendable () -> Void) -> @Sendable () -> Void
 
     private struct Key: Hashable, Sendable {
@@ -181,8 +190,9 @@ final class WindowHeightFallback: Sendable {
 
     private let readFrame: @Sendable (AXElementKey) -> CGRect?
     private let write: @Sendable (HeightWriteAction, AXElementKey) -> AXError
-    private let capture: @Sendable () -> [WindowHeightScanRow]?
+    private let capture: Capture
     private let context: @Sendable () -> WindowHeightFallbackContext?
+    private let finalContext: @Sendable () -> WindowHeightFallbackContext?
     private let resolve: @Sendable (WindowHeightScanRow, WindowHeightFallbackContext) -> HeightFallbackResolution
     private let isCurrent: @Sendable (HeightFallbackProof) -> Bool
     private let isCurrentPosition: @Sendable (HeightFallbackProof) -> Bool
@@ -195,8 +205,9 @@ final class WindowHeightFallback: Sendable {
 
     init(readFrame: @escaping @Sendable (AXElementKey) -> CGRect?,
          write: @escaping @Sendable (HeightWriteAction, AXElementKey) -> AXError,
-         capture: @escaping @Sendable () -> [WindowHeightScanRow]?,
+         capture: @escaping Capture,
          context: @escaping @Sendable () -> WindowHeightFallbackContext?,
+         finalContext: (@Sendable () -> WindowHeightFallbackContext?)? = nil,
          resolve: @escaping @Sendable (WindowHeightScanRow, WindowHeightFallbackContext) -> HeightFallbackResolution,
          isCurrent: @escaping @Sendable (HeightFallbackProof) -> Bool,
          isCurrentPosition: @escaping @Sendable (HeightFallbackProof) -> Bool,
@@ -207,6 +218,7 @@ final class WindowHeightFallback: Sendable {
         self.write = write
         self.capture = capture
         self.context = context
+        self.finalContext = finalContext ?? context
         self.resolve = resolve
         self.isCurrent = isCurrent
         self.isCurrentPosition = isCurrentPosition
@@ -261,18 +273,11 @@ final class WindowHeightFallback: Sendable {
         }
         guard let tick else { return }
         guard let current = context(), current.displays.contains(where: current.permits),
-              let rows = capture() else {
+              let matching = capture(current, ProcessInfo.processInfo.processIdentifier) else {
             state.withLock { if $0.run == run { $0.discard() } }
             return
         }
 
-        let ownPID = ProcessInfo.processInfo.processIdentifier
-        let matching = rows.compactMap { row -> (WindowHeightScanRow, WindowAdjustmentDisplay)? in
-            guard row.windowID != 0, row.pid != 0, row.pid != ownPID, (row.layer ?? 0) >= 0,
-                  let frame = row.bounds, let display = current.display(for: frame),
-                  current.permits(display), pollAdjustment(for: frame, on: display) != nil else { return nil }
-            return (row, display)
-        }
         let scheduleDrain = state.withLock { state in
             guard state.running, state.run == run else { return false }
             let previous = state.snapshot.flatMap { snapshot in
@@ -316,7 +321,7 @@ final class WindowHeightFallback: Sendable {
               let current = context(), current.epoch == work.context.epoch,
               current.desktopIDs[uuid] == desktop, current.display(for: frame) == display,
               let action = pollAdjustment(for: frame, on: display), isCurrent(proof),
-              let latest = context(), latest.epoch == current.epoch,
+              let latest = finalContext(), latest.epoch == current.epoch,
               latest.desktopIDs[uuid] == desktop, latest.display(for: frame) == display,
               admitted.stillPermits(membership(proof, uuid, desktop)),
               state.withLock({ $0.accepts(work) }) else { return }

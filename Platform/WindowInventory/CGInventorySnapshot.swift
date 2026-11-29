@@ -99,14 +99,33 @@ struct AppTrackerCGWindowSnapshot: Equatable {
         return current
     }
 
-    static func heightScanRows(system: any WindowSystemAccess) -> [WindowHeightScanRow]? {
-        system.windowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)?.compactMap { info in
-            guard let id = nativeWindowNumber(in: info), id != 0,
-                  let owner = info[kCGWindowOwnerPID as String] as? Int, let pid = pid_t(exactly: owner), pid > 0,
-                  (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue != 0 else { return nil }
-            let bounds = (info[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }
-            return WindowHeightScanRow(windowID: id, pid: pid, layer: info[kCGWindowLayer as String] as? Int, bounds: bounds)
+    static func heightScanMatches(context: WindowHeightFallbackContext, ownPID: pid_t) -> [WindowHeightScanMatch]? {
+        let raw = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+        return heightScanMatches(in: raw, context: context, ownPID: ownPID)
+    }
+
+    static func heightScanMatches(in raw: CFArray?, context: WindowHeightFallbackContext, ownPID: pid_t) -> [WindowHeightScanMatch]? {
+        guard let raw else { return nil }
+        var matches: [WindowHeightScanMatch] = []
+        for entry in raw as NSArray {
+            guard let info = entry as? NSDictionary else { return nil }
+            let keys = info.keyEnumerator()
+            while let key = keys.nextObject() {
+                guard key is String else { return nil }
+            }
+            guard let id = nativeWindowNumber(from: info.object(forKey: kCGWindowNumber)), id != 0,
+                  let owner = info.object(forKey: kCGWindowOwnerPID) as? Int,
+                  let pid = pid_t(exactly: owner), pid > 0, pid != ownPID,
+                  (info.object(forKey: kCGWindowAlpha) as? NSNumber)?.doubleValue != 0 else { continue }
+            let layer = info.object(forKey: kCGWindowLayer) as? Int
+            guard (layer ?? 0) >= 0,
+                  let bounds = info.object(forKey: kCGWindowBounds) as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: bounds),
+                  let display = context.heightScanDisplay(for: frame) else { continue }
+            let row = WindowHeightScanRow(windowID: id, pid: pid, layer: layer, bounds: frame)
+            matches.append((row, display))
         }
+        return matches
     }
 
     static func captureOnScreenWindowIDs() -> Set<CGWindowID>? {

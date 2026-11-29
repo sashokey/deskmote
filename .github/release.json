@@ -1,6 +1,6 @@
 {
-  "version": "v9",
+  "version": "v10",
   "draft": false,
   "prerelease": false,
-  "notes": "- Keep DeskMote running when macOS refuses an Accessibility operation. Command Shift manages its own passive tap.\n- Add the persistent Transparent Taskbar setting for all displays in the taskbar background menu (#5).\n- Animate the lower Apps row as running apps appear and disappear, with matching hit targets and Reduce Motion support.\n- Restore search focus and hover tooltips after quitting the foreground app from Apps (#4).\n- Replace Battery Run with a fixed-size window for live charge, power status, session details, and dated forecasts.\n- Update the repository's maintenance and verification instructions."
+  "notes": "- Streamline the 100 ms window-height scan by selecting eligible windows in one pass.\n- Reuse display UUIDs from the applied topology while keeping geometry live and confirming native display identity before writing a window frame."
 }
