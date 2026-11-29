@@ -198,6 +198,7 @@ final class WindowHeightFallback: Sendable {
     private let isCurrentPosition: @Sendable (HeightFallbackProof) -> Bool
     private let membership: @Sendable (HeightFallbackProof, String, Int) -> HeightFallbackMembership
     private let readNativeDesktop: @Sendable (HeightFallbackProof, Int) -> Bool?
+    private let isLeftMouseButtonDown: @Sendable () -> Bool
     private let schedule: Schedule
     private let state = Mutex(State())
     private let scans = DispatchQueue(label: "io.github.sashokey.deskmote.height-fallback.scan", qos: .utility)
@@ -213,6 +214,9 @@ final class WindowHeightFallback: Sendable {
          isCurrentPosition: @escaping @Sendable (HeightFallbackProof) -> Bool,
          membership: @escaping @Sendable (HeightFallbackProof, String, Int) -> HeightFallbackMembership,
          readNativeDesktop: @escaping @Sendable (HeightFallbackProof, Int) -> Bool?,
+         isLeftMouseButtonDown: @escaping @Sendable () -> Bool = {
+             CGEventSource.buttonState(.combinedSessionState, button: .left)
+         },
          schedule: @escaping Schedule = WindowHeightFallback.scheduleTicks) {
         self.readFrame = readFrame
         self.write = write
@@ -224,6 +228,7 @@ final class WindowHeightFallback: Sendable {
         self.isCurrentPosition = isCurrentPosition
         self.membership = membership
         self.readNativeDesktop = readNativeDesktop
+        self.isLeftMouseButtonDown = isLeftMouseButtonDown
         self.schedule = schedule
     }
 
@@ -266,6 +271,7 @@ final class WindowHeightFallback: Sendable {
     }
 
     private func scan(run: UInt64) {
+        guard !isLeftMouseButtonDown() else { return }
         let tick = state.withLock { state -> UInt64? in
             guard state.running, state.run == run else { return nil }
             state.tick &+= 1

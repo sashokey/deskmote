@@ -267,6 +267,8 @@ May cache unresolved app icons between renders. Invalidate unresolved result on 
 
 Only 100 ms window scan triggers height correction. Existing scan queue owns timer and CG snapshots. Existing serial AX worker uses latest valid snapshot and never replays superseded rows. Eligible window top is exactly visible work area top or that top plus visible panel height. Window bottom crosses panel top. Use current width for AXSize or preserve X and size for AXPosition. Validate the exact owning display, Desktop and window identity. Require successful AX prerequisites for each correction. No input observation, cooldown or audits of CG-negative windows. Preserve corrected frame on quit.
 
+Allow one height correction exception to input observation and direct input-state ownership rules. Read left mouse button state once at start of each 100 ms tick via `CGEventSource.buttonState(.combinedSessionState, button: .left)`. If down, return before any other tick work.
+
 Bind timing and resource checks to exact Release revision. Use injected or external measurement tools. Verify focus and window inventory progression independently of window height correction.
 
 ## Inventory and action identity

@@ -6,6 +6,14 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+HEIGHT_FALLBACK_SOURCE = "App/DesktopRuntime/WindowHeightFallback.swift"
+LEFT_MOUSE_BUTTON_DEFAULT = re.compile(
+    r"^[ \t]+isLeftMouseButtonDown: @escaping @Sendable \(\) -> Bool = \{\n"
+    r"[ \t]+CGEventSource\.buttonState\(\.combinedSessionState, button: \.left\)\n"
+    r"[ \t]+\},$",
+    re.MULTILINE,
+)
+LEFT_MOUSE_BUTTON_IMPORT = re.compile(r"^_CGEventSourceButtonState$", re.MULTILINE)
 RAW_INPUT = re.compile(
     r"CGEventTap(?:Create|Enable|IsEnabled)|CGGetEventTapList|CGEventSource(?:ButtonState|KeyState|FlagsState|SecondsSinceLastEventType)|CGEventCreate\b"
     r"|(?:^|\$)(?:mouseLocationOutsideOfEventStream|pressedMouseButtons|mouseLocation|modifierFlags)$",
@@ -32,14 +40,19 @@ def run(*arguments):
     return subprocess.run(arguments, check=True, capture_output=True).stdout
 
 
-def audit_symbols(target, imports, literals, *, linked_targets=None):
+def audit_symbols(target, imports, literals, *, linked_targets=None, object_source=None):
     roles = {target} if linked_targets is None else linked_targets
     require(not LOG_IMPORT.search(imports), f"Release logging import in {target}")
     require(not DEV_MARKER.search(literals) and "SLSCopyWindowsWithOptionsAndTags" not in literals,
             f"Dev entry, test-only API or journal in {target}")
     symbols = imports + "\n" + literals
     require(not INJECTION.search(symbols), f"Input injection in {target}")
-    require("CommandShift" in roles or not RAW_INPUT.search(symbols), f"Raw input in {target}")
+    is_height_fallback = object_source == str(ROOT / HEIGHT_FALLBACK_SOURCE)
+    is_linked_app = linked_targets is not None and "DeskMote" in roles
+    input_imports = imports
+    if target == "DeskMote" and (is_height_fallback or is_linked_app):
+        input_imports = LEFT_MOUSE_BUTTON_IMPORT.sub("", imports, count=1)
+    require("CommandShift" in roles or not RAW_INPUT.search(input_imports + "\n" + literals), f"Raw input in {target}")
     require("DeskMoteApps" in roles or not EVENT_MONITOR.search(symbols), f"Event monitor in {target}")
     require(bool(NESTED & roles) or not IPC.search(symbols), f"Unexpected command IPC in {target}")
     require("BatteryRun" in roles or not PROCESS.search(imports), f"Unexpected subprocess in {target}")
@@ -134,7 +147,9 @@ def check_source(root):
             require(not any(token in source for token in ("mouseLocationOutsideOfEventStream", "CGEventPost", "CGEvent.post", "CGEvent.postToPid", "postEvent(")),
                     f"Unapproved input operation in {relative}")
             if not relative.startswith("Modules/CommandShift/"):
-                require(not re.search(r"CGEvent\.(?:tapCreate|tapEnable|tapIsEnabled)|CGEventSource\.|NSEvent\.(?:pressedMouseButtons|mouseLocation|modifierFlags)", source),
+                input_source = LEFT_MOUSE_BUTTON_DEFAULT.sub("", source, count=1) if relative == HEIGHT_FALLBACK_SOURCE else source
+                require(not re.search(r"CGEvent\.(?:tapCreate|tapEnable|tapIsEnabled)|\bCGEventSource(?:ButtonState)?\b"
+                                      r"|NSEvent\.(?:pressedMouseButtons|mouseLocation|modifierFlags)", input_source),
                         f"Raw input outside Command Shift in {relative}")
             if path != apps:
                 require(not EVENT_MONITOR.search(source), f"Event monitor outside Apps popup in {relative}")
@@ -202,17 +217,16 @@ def check_build(derived_data, variant):
         require(len(records) == 1, f"Missing unique compile record for {target}")
         mappings = json.loads(records[0].read_text())
         compiled = {}
-        for record in mappings.values():
+        for source, record in mappings.items():
             output = record.get("object")
             if output and Path(output).is_file():
                 path = Path(output).resolve()
                 require(path.is_relative_to(compile_dir.resolve()), f"Foreign compiler output in {target}")
                 require(path.name not in compiled or compiled[path.name] == path, f"Duplicate object in {target}")
+                audit_symbols(target, *symbols(path, run), object_source=source)
                 compiled[path.name] = path
         require(compiled, f"No compiled objects for {target}")
         known_objects[target] = compiled
-        for path in compiled.values():
-            audit_symbols(target, *symbols(path, run))
         if target == "DeskMote" or target in NESTED:
             candidates = list(directory.rglob("*LinkMap*arm64*.txt"))
             require(len(candidates) == 1, f"Missing unique link map for {target}")

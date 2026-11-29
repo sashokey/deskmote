@@ -74,6 +74,23 @@ class ReleaseHygieneTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "Input injection"):
             audit_symbols("CommandShift", "                 U _CGEventPost\n", "")
 
+    def test_left_button_import_is_limited_to_height_fallback_and_the_linked_app(self):
+        source = str(ROOT / "App/DesktopRuntime/WindowHeightFallback.swift")
+        left_button = "_CGEventSourceButtonState\n"
+        audit_symbols("DeskMote", left_button, "", linked_targets={"DeskMote"})
+        audit_symbols("DeskMote", left_button, "", object_source=source)
+
+        for target, imports, literals, context in (
+            ("DeskMote", left_button, "", {"object_source": "Other/WindowHeightFallback.swift"}),
+            ("DeskMoteApps", left_button, "", {"object_source": source}),
+            ("DeskMoteFinder", left_button, "", {}),
+            ("DeskMote", "", left_button, {"object_source": source}),
+            ("DeskMote", "_CGEventSourceButtonStateExtra\n", "", {"object_source": source}),
+            ("DeskMote", left_button + "_CGEventSourceKeyState\n", "", {"linked_targets": {"DeskMote"}}),
+        ):
+            with self.subTest(target=target, imports=imports, context=context), self.assertRaisesRegex(SystemExit, "Raw input"):
+                audit_symbols(target, imports, literals, **context)
+
     def test_source_accepts_exact_masks_and_read_only_history_and_rejects_changed_values(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -83,6 +100,16 @@ class ReleaseHygieneTests(unittest.TestCase):
                 destination = root / name
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 destination.write_bytes((ROOT / name).read_bytes())
+
+            fallback = "App/DesktopRuntime/WindowHeightFallback.swift"
+            (root / fallback).parent.mkdir(parents=True)
+            left_button = "CGEventSource.buttonState(.combinedSessionState, button: .left)"
+            default_read = (
+                "         isLeftMouseButtonDown: @escaping @Sendable () -> Bool = {\n"
+                f"             {left_button}\n"
+                "         },\n"
+            )
+            (root / fallback).write_text(default_read)
             check_source(root)
             for name, token, replacement, message in (
                 (names[0], "= .leftMouseDown", "= .leftMouseUp", "leftMouseDown"),
@@ -93,6 +120,13 @@ class ReleaseHygieneTests(unittest.TestCase):
                 (names[2], 'process.executableURL = executable', 'process.executableURL = URL(fileURLWithPath: "/bin/sh")', "journal"),
                 (names[2], 'process.arguments = arguments', 'process.arguments = ["-g"]', "journal"),
                 (names[3], 'PowerHistoryLoader.run()', 'PowerHistoryLoader.run(arguments: ["-g"])', "fixed"),
+                (fallback, "button: .left", "button: .right", "Raw input"),
+                (fallback, ".combinedSessionState", ".hidSystemState", "Raw input"),
+                (fallback, left_button, f"{left_button}\n             {left_button}", "Raw input"),
+                (fallback, default_read, f"let relocatedRead = {left_button}\n", "Raw input"),
+                (fallback, default_read, default_read + "let read = CGEventSource.keyState\n", "Raw input"),
+                (fallback, default_read, default_read + "typealias Source = CGEventSource\n"
+                 "let otherRead = Source.buttonState(.combinedSessionState, button: .right)\n", "Raw input"),
             ):
                 path = root / name
                 original = path.read_text()
@@ -101,6 +135,10 @@ class ReleaseHygieneTests(unittest.TestCase):
                 with self.subTest(token=token), self.assertRaisesRegex(SystemExit, message):
                     check_source(root)
                 path.write_text(original)
+
+            (root / "App/Other.swift").write_text(default_read)
+            with self.assertRaisesRegex(SystemExit, "Raw input"):
+                check_source(root)
 
     def test_bundle_refuses_an_external_url_command_registration(self):
         with tempfile.TemporaryDirectory() as directory:

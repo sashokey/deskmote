@@ -43,6 +43,8 @@ final class WindowHeightFallbackTests: XCTestCase {
         var context: WindowHeightFallbackContext?
         var rows: [WindowHeightScanRow]? = []
         var snapshots = 0
+        var leftMouseButtonDown = false
+        var leftMouseButtonReads = 0
         var frameReads = 0
         var resolutions: [WindowHeightScanRow] = []
         var nextRead: (@Sendable () -> Void)?
@@ -146,7 +148,12 @@ final class WindowHeightFallbackTests: XCTestCase {
                     }
                     return HeightFallbackMembership(confirmed: confirmed, revision: state.membershipRevision)
                 }
-            }, readNativeDesktop: readNativeDesktop, schedule: clock.install)
+            }, readNativeDesktop: readNativeDesktop, isLeftMouseButtonDown: {
+                inputs.withLock { state in
+                    state.leftMouseButtonReads += 1
+                    return state.leftMouseButtonDown
+                }
+            }, schedule: clock.install)
             if startImmediately { controller.start() }
         }
 
@@ -193,6 +200,25 @@ final class WindowHeightFallbackTests: XCTestCase {
         await fixture.tick()
         XCTAssertEqual(fixture.positions.count, 1)
         XCTAssertEqual(fixture.sizes.count, 1)
+    }
+
+    func testPollSkipsWhileLeftMouseButtonIsDownAndResumesOnRelease() async {
+        let fixture = Fixture()
+        defer { fixture.controller.stop() }
+        fixture.frames([(1001, Self.full, Self.full)])
+        fixture.inputs.withLock { $0.leftMouseButtonDown = true }
+
+        await fixture.tick(2)
+
+        XCTAssertEqual(fixture.inputs.withLock { $0.leftMouseButtonReads }, 2)
+        XCTAssertEqual(fixture.inputs.withLock { $0.snapshots }, 0)
+        XCTAssertTrue(fixture.sizes.isEmpty)
+
+        fixture.inputs.withLock { $0.leftMouseButtonDown = false }
+        await fixture.tick()
+
+        XCTAssertEqual(fixture.inputs.withLock { $0.leftMouseButtonReads }, 3)
+        XCTAssertEqual(fixture.sizes, [Self.clear.size])
     }
 
     func testPollRechecksOnEveryTick() async {
