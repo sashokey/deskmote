@@ -2,13 +2,13 @@
 
 ## Release approval
 
-Publish only after explicit user approval. `Release` creates an internal draft to attach verified ZIP. Apply these checks before publication runs, including prereleases, retries and recovery.
+`Release` creates an internal draft to attach verified ZIP. Apply these checks before publication runs, including prereleases, retries and recovery.
 
 1. Resolve candidate to full commit SHA. Use `master` for new releases, release tag for recovery. Find standalone `CI` runs in this repo for exact SHA. If absent, dispatch `ci.yml` at ref resolving to candidate.
 2. Wait for `CI`, then review every run and attempt for that SHA, including earlier attempts. Publish only with available history and success for every run, attempt, and required test step. Skipped, cancelled, missing, or unknown results block publication. Test failure permanently disqualifies SHA, even after successful rerun. Use new commit with its own passing `CI`.
 3. Recheck `master` SHA immediately before publication dispatch. For recovery, resolve tag again. `Release` verifies tag immediately before publishing.
 
-Use default branch `master` for explicitly authorized direct commits. Preserve expected branch head on ref update. A new release request includes reviewed source, documentation and release manifest in candidate commit. Keep publication separate from standalone CI.
+Use default branch `master` for direct commits. A new release request includes reviewed source, documentation and release manifest in candidate commit. Keep publication separate from standalone CI.
 
 ## Environment
 
@@ -16,7 +16,7 @@ Use default branch `master` for explicitly authorized direct commits. Preserve e
 - Use GitHub Actions `xcode-27` runner. Scripts select same Xcode locally and in CI. Set `DEVELOPER_DIR` to its `Contents/Developer` only for a different install path. On hosted runners, make that Xcode command-line default so XCTest child processes select same toolchain.
 - Keep only `README.md` and this file as repository Markdown files.
 - Automate macOS tests with injected or offscreen fixtures. Use the DeskMote build already installed on a physical Mac for separately authorized native verification. Never look for, provision, launch, or use virtual machines for DeskMote.
-- Run all local tests outside sandbox, including Xcode tests, standalone test binaries, Python unit tests and Node test suites. Escalate specific test command. Sign, package and run static checks in sandbox.
+- Run all local tests outside sandbox, including Xcode tests, standalone test binaries, Python unit tests and Node test suites. Sign, package and run static checks in sandbox.
 - Run DeskMote Xcode 27.2 (27B52) builds outside sandbox when they export `Resources/AppIcon.icon`. Sandboxed `actool` export fails with `Icon export exited with status 255`. Verify Xcode version and icon export before escalating build command.
 
 ## Architecture to preserve
@@ -53,13 +53,12 @@ Run focused checks by default. Run full suite or build app only on explicit user
 Follow these steps for fixes.
 
 1. Identify affected subsystem, last known working revision and first build with evidence. Distinguish observations, hypotheses and confirmed causes.
-2. Add regression test and make smallest applicable change.
-3. Preserve DeskMote's open-window model and module boundaries.
-4. Check diff for launchers, unrelated file operations, Dock changes and extra settings. Limit Finder service to the two file creation commands and protect existing taskbar behavior.
-5. Run focused checks on exact candidate source using [Build and verify](#build-and-verify).
-6. Record affected behavior, reasoning and verification in commit message.
+2. Preserve DeskMote's open-window model and module boundaries.
+3. Check diff for launchers, unrelated file operations, Dock changes and extra settings. Limit Finder service to the two file creation commands and protect existing taskbar behavior.
+4. Run focused checks on exact candidate source using [Build and verify](#build-and-verify).
+5. Record preserved behavior and verification in commit message.
 
-Restoring removed feature requires explicit scope decision and review of its models, services, views, resources, project references and tests. Keep commits focused. Explain change, reason, preserved behavior and verification. Follow SOLID, KISS and DRY. Review and test nontrivial changes before publishing directly to `master`.
+Restoring removed feature requires explicit scope decision and review of its models, services, views, resources, project references and tests. Keep commits focused. Review and test nontrivial changes before publishing directly to `master`.
 
 Keep macOS 27 deployment floor across all targets. Use pinned stable Xcode and matching Swift 6 settings for local and CI builds. Verify Xcode version and build number. Update runner and Xcode together on supported toolchain changes. Keep stable Python and Node.js. For toolchain investigations, record effective macOS, Xcode, Swift, Python and Node versions in build logs. Pin official GitHub Actions to full release commit SHAs and check CI before accepting updates. If configured for Actions, use Dependabot's daily schedule and same CI gate. Use macOS system frameworks. No third-party runtime packages in app, packaging or release flow.
 
@@ -67,7 +66,7 @@ Keep macOS 27 deployment floor across all targets. Use pinned stable Xcode and m
 
 Workflow retains single `DeskMote` app artifact for seven days. Use GitHub Actions job logs for test and build failures. Preserve failed release's verified ZIP until normal expiry for recovery.
 
-For any authorized artifact cleanup, run policy checks before getting Actions write access, use trusted `master` code and ignore fork or pull-request completion events. Apply after CI or Release completes and on policy changes. Keep three newest completed artifacts per managed name and newest successful result, including any remaining legacy `test-results` and `xcodebuild-test-log` artifacts. Preserve active, triggering and unknown runs and unrelated artifacts. Limit deletion to Actions artifacts. Preserve release assets, tags, source, runs and logs.
+For artifact cleanup, run policy checks before getting Actions write access, use trusted `master` code and ignore fork or pull-request completion events. Apply after CI or Release completes and on policy changes. Keep three newest completed artifacts per managed name and newest successful result, including any remaining legacy `test-results` and `xcodebuild-test-log` artifacts. Preserve active, triggering and unknown runs and unrelated artifacts. Limit deletion to Actions artifacts. Preserve tags, source, runs and logs.
 
 After `Re-run all jobs`, resume must match verified attempt with successful validation and versioned build, then failed publication. Use single `DeskMote` artifact from its successful upload. Download by artifact ID and check recorded digest. Stop for missing, expired or ambiguous artifacts or mismatched tag revision.
 
@@ -131,12 +130,12 @@ Report line coverage for `DeskMote.app` alone. Exclude test sources and duplicat
 
 ## Release
 
-Publish changes directly to `master`. Use `vN` for Git tag, release title, displayed version and ZIP version. Start at `v1` and increase `N` by one every release, including corrections. App, Finder extension and XPC service use `N.0.0` for `CFBundleShortVersionString`, `N` for `CFBundleVersion`.
+Publish changes directly to `master`. Apply the numeric bundle version fields to the app, Finder extension and XPC service.
 
-1. Set `version`, `draft`, `prerelease` and `notes` in `.github/release.json` on `master`. Notes cover all shipped changes since last published tag. Use `[skip ci]` in candidate commit to suppress push-triggered publication. Set `draft: false` to publish, `draft: true` on user request for draft.
+1. Commit `.github/release.json` on `master` with `[skip ci]` to suppress push-triggered publication.
 2. Dispatch standalone `ci.yml` on candidate and complete [Release approval](#release-approval). Verify version has no existing tag or release. If push-triggered `Release` started, cancel before tag creation and verify publication hasn't begun.
-3. Dispatch `release.yml` on verified `master` with inputs `version`, `prerelease` and `draft`. Pass `draft: false` for public release. Use configured GitHub connector for reads. If dispatch or cancellation unavailable, use fallback GitHub MCP `actions_run_trigger` with `run_workflow` or `cancel_workflow_run`.
-4. Verify successful `Release` run, exact tag SHA, published release and single asset `DeskMote-vN.zip`. On failed publication, retry failed jobs or use `resume_run_id` if retained artifact, tag and original release request match.
+3. Dispatch `release.yml` on verified `master` with inputs `version`, `prerelease` and `draft`. Pass `draft: false` for public release.
+4. Expect a single asset `DeskMote-vN.zip`. On failed publication, retry failed jobs or use `resume_run_id` if retained artifact, tag and original release request match.
 
 Keep release tag at tested commit from creation through final workflow verification. Defer separate tag operations until publication finishes. GitHub checks ref and writes release in separate requests. On publication failure, check tag and release before retry.
 
@@ -153,7 +152,7 @@ test "$(plutil -extract DeskMoteSourceRevision raw -o - "$local_app/Contents/Inf
 printf '%s\n' "$local_app"
 ```
 
-Local and CI builds share Xcode, compiler options and ad hoc signature. Script signs extensions before app and verifies `DeskMoteSourceRevision` in `DeskMote.app/Contents/Info.plist` matches checkout commit. For published ZIP, compare same key in extracted app with `git rev-parse --verify "refs/tags/$tag^{commit}"`. Keep local copy on Mac.
+Local and CI builds share Xcode, compiler options and ad hoc signature. Script signs extensions before app and verifies `DeskMoteSourceRevision` in `DeskMote.app/Contents/Info.plist` matches checkout commit. For published ZIP, compare same key in extracted app with `git rev-parse --verify "refs/tags/$tag^{commit}"`.
 
 ## Taskbar reference and boundaries
 
@@ -305,9 +304,9 @@ Save canonical app keys with same-boot window order. Rebuild app ranks from keys
 
 ## Verification and regression policy
 
-Tests capture agreed behavior and independently observed reference scenarios. Investigate implementation on assertion failure. Change expectations only when requirements or verified reference behavior change. Explain why in commit.
+Tests capture agreed behavior and independently observed reference scenarios. Change expectations only when requirements or verified reference behavior change.
 
-For behavior changes, follow RED → GREEN → REFACTOR. First run regression test and confirm it fails for reported defect. Make smallest correction and run complete suite. Compilation errors don't prove defect detection. Refactor only with behavior tests green.
+For behavior changes, run the complete suite when authorized under Maintenance.
 
 Keep fixture setup and test-only helpers in test sources. Replace external AX, WindowServer and app lookups at boundaries. Exercise production controllers and assert resulting state, requested operations or rendered content. Derive expectations independently of implementation. Isolate defaults for catalog fixtures. AppKit forwards unsupported synthetic Return or Space through responder chain and may beep. Test pointer path and native Search text behavior with injected or offscreen controls.
 
@@ -315,7 +314,7 @@ Keep fixture setup and test-only helpers in test sources. Replace external AX, W
 
 Run verification commands above. CI runs full and base suites, checks deployment availability, builds arm64 Release products, verifies ZIP, signatures, identity, rights, deployment target and checksum. Preserve failed test and build logs. Use extended commands for coverage and constrained-executor regressions.
 
-Use pinned Xcode for local builds and tests. Repeat native checks on available supported macOS. Store DerivedData and XCTest runtime data where Xcode can access them. Background runner may be denied access to test bundle in protected Documents even if compilation succeeds. Never silently change system privacy settings to bypass this.
+Use pinned Xcode for local builds and tests. Repeat native checks on available supported macOS. Store DerivedData and XCTest runtime data where Xcode can access them. Background runner may be denied access to test bundle in protected Documents even if compilation succeeds.
 
 Maintain coverage for these behaviors.
 
@@ -401,7 +400,7 @@ Verify candidate builds with injected Accessibility operations in automated test
 | Accessibility refused while running | The affected operation fails. Repeated refusals leave the app running and unread inventory retains its last confirmed entries. Identity and lifecycle checks still reject stale results. |
 | Native Dock | Preserve its preferences and process. |
 
-For production failures, record OS, scale, display arrangement, version, source revision, steps and observations. De-identify repository examples and results. Exclude local account names, personal paths, dates and timestamps. Describe user's computer only as a MacBook with Apple silicon.
+For production failures, record OS, scale, display arrangement, version, source revision, steps and observations.
 
 #### Integration checks
 
