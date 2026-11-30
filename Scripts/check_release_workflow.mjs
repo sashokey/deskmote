@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 const workflow = await readFile(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
+const ciWorkflow = await readFile(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
 const lines = workflow.split('\n');
 const scripts = [];
 for (let i = 0; i < lines.length; i++) {
@@ -30,6 +31,21 @@ const publish = compile(scripts[1]);
 const validationCore = { setOutput() {} };
 const context = { eventName: 'workflow_dispatch', ref: 'refs/heads/master', repo: { owner: 'example', repo: 'deskmote' }, sha: 'a'.repeat(40) };
 const releaseManifest = (version, notes) => () => ({ readFile: async () => JSON.stringify({ version, notes }) });
+
+function triggers(source) {
+  return source.match(/^on:\n((?:[ ].*\n)+)/m)?.[1] ?? '';
+}
+
+test('standalone CI covers every master push including manifest-only changes', () => {
+  const ci = triggers(ciWorkflow);
+  assert.deepEqual([...ci.matchAll(/^  (\w+):/gm)].map((event) => event[1]),
+    ['push', 'pull_request', 'workflow_dispatch', 'workflow_call']);
+  assert.match(ci, /^  push:\n    branches: \[master\]\n  pull_request:/m);
+});
+
+test('Release exposes only the manual dispatch trigger', () => {
+  assert.deepEqual([...triggers(workflow).matchAll(/^  (\w+):/gm)].map((event) => event[1]), ['workflow_dispatch']);
+});
 
 test('version validation rejects malformed input before accessing GitHub', async () => {
   for (const version of ['v0', 'v01', 'v1.0.0', '1.0', '../1.0.0', '1.0.0\n', '1.0.0; echo bad']) {
@@ -201,32 +217,44 @@ function manifestFixture(request, ref = 'refs/heads/master') {
   return {
     outputs,
     tag: () => checkedTag,
-    run: () => validate(github, { ...context, eventName: 'push', ref }, core, require, { env: {} })
+    run: (eventName = 'workflow_dispatch', env = { RELEASE_VERSION: request.version, RELEASE_DRAFT: String(request.draft),
+      RELEASE_PRERELEASE: String(request.prerelease) }) => validate(github, { ...context, eventName, ref }, core, require, { env })
   };
 }
 
-test('committed request carries version and publication flags into the release jobs', async () => {
-  const f = manifestFixture({ version: 'v1', draft: false, prerelease: true });
-  await f.run();
-  assert.equal(f.tag(), 'tags/v1');
-  assert.deepEqual(f.outputs, { version: 'v1', draft: 'false', prerelease: 'true' });
+test('Release validation rejects a master push before tag lookup', async () => {
+  const f = manifestFixture({ version: 'v1', draft: false, prerelease: false, notes: 'No automatic release' });
+  await assert.rejects(f.run('push'), /Unsupported release event/);
+  assert.equal(f.tag(), null);
+  assert.deepEqual(f.outputs, {});
 });
 
-test('manifest flags must be booleans and version must be a clean string', async () => {
-  for (const request of [
-    { version: 'v1', draft: 'false', prerelease: true },
-    { version: 'v1', draft: false },
-    { version: 1, draft: false, prerelease: true },
-    { version: 'v1\n', draft: false, prerelease: true }
-  ]) {
-    const f = manifestFixture(request);
-    await assert.rejects(f.run());
+test('invalid manifest recovery IDs fail during manual validation before tag lookup', async () => {
+  for (const resume_run_id of [0, -1, 0.5, '123', Number.MAX_SAFE_INTEGER + 1]) {
+    const f = manifestFixture({ version: 'v1', draft: false, prerelease: false, resume_run_id });
+    await assert.rejects(f.run('workflow_dispatch'), /Invalid resume_run_id/);
     assert.equal(f.tag(), null);
     assert.deepEqual(f.outputs, {});
   }
 });
 
-test('push requests outside master cannot publish', async () => {
+test('manual dispatch carries its own flags and the committed version into the release jobs', async () => {
+  const f = manifestFixture({ version: 'v1', draft: true, prerelease: false });
+  await f.run('workflow_dispatch', { RELEASE_VERSION: 'v1', RELEASE_DRAFT: 'false', RELEASE_PRERELEASE: 'true' });
+  assert.equal(f.tag(), 'tags/v1');
+  assert.deepEqual(f.outputs, { version: 'v1', draft: 'false', prerelease: 'true' });
+});
+
+test('the committed request requires the exact dispatch version', async () => {
+  for (const version of [undefined, 1, 'v1\n']) {
+    const f = manifestFixture({ version, draft: false, prerelease: true });
+    await assert.rejects(f.run('workflow_dispatch', { RELEASE_VERSION: 'v1' }), /match the committed release version/);
+    assert.equal(f.tag(), null);
+    assert.deepEqual(f.outputs, {});
+  }
+});
+
+test('manual release requests outside master cannot publish', async () => {
   const f = manifestFixture({ version: 'v1', draft: false, prerelease: true }, 'refs/heads/feature');
   await assert.rejects(f.run(), /Unsupported release event/);
   assert.equal(f.tag(), null);
@@ -479,9 +507,21 @@ function resumeFixture({
     return data.jobs ?? data.artifacts;
   };
   const require = () => ({ readFile: async () => JSON.stringify(request) });
-  return { outputs, requestedAttempts, run: () => validate(github, { ...context, eventName: 'push' },
-    { setOutput(key, value) { outputs[key] = value; } }, require, { env: {} }) };
+  return { outputs, requestedAttempts, run: () => validate(github, context,
+    { setOutput(key, value) { outputs[key] = value; } }, require, {
+      env: { RELEASE_VERSION: request.version, RELEASE_DRAFT: String(request.draft),
+        RELEASE_PRERELEASE: String(request.prerelease) }
+    }) };
 }
+
+test('manual recovery uses the committed run ID and validated historical artifact', async () => {
+  const recovered = resumeFixture({ sourceNotes: 'Original verified notes' });
+  await recovered.run();
+  assert.deepEqual(recovered.outputs, {
+    source_sha: 'c'.repeat(40), resume_artifact_id: '71', resume_artifact_digest: artifactDigest,
+    version: 'v1', draft: 'false', prerelease: 'true', notes: 'Original verified notes'
+  });
+});
 
 test('resume accepts the original release run only after its versioned build passed', async () => {
   const f = resumeFixture({ sourceNotes: 'Verified release notes' });

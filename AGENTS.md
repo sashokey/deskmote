@@ -132,10 +132,10 @@ Report line coverage for `DeskMote.app` alone. Exclude test sources and duplicat
 
 Publish changes directly to `master`. Apply the numeric bundle version fields to the app, Finder extension and XPC service.
 
-1. Commit `.github/release.json` on `master` with `[skip ci]` to suppress push-triggered publication.
-2. Dispatch standalone `ci.yml` on candidate and complete [Release approval](#release-approval). Verify version has no existing tag or release. If push-triggered `Release` started, cancel before tag creation and verify publication hasn't begun.
-3. Dispatch `release.yml` on verified `master` with inputs `version`, `prerelease` and `draft`. Pass `draft: false` for public release.
-4. Expect a single asset `DeskMote-vN.zip`. On failed publication, retry failed jobs or use `resume_run_id` if retained artifact, tag and original release request match.
+1. Commit the candidate and `.github/release.json` on `master`. Standalone CI runs on push, including manifest-only changes.
+2. Complete [Release approval](#release-approval). Verify the version has no existing tag or release.
+3. Manually dispatch `Release` on verified `master` with inputs `version`, `prerelease` and `draft`. Pass `draft: false` for public release.
+4. Expect a single asset `DeskMote-vN.zip`. On failed publication, retry failed jobs or set `resume_run_id` in the manifest and dispatch `Release` manually. Require the retained artifact, tag and original release request to match.
 
 Keep release tag at tested commit from creation through final workflow verification. Defer separate tag operations until publication finishes. GitHub checks ref and writes release in separate requests. On publication failure, check tag and release before retry.
 

@@ -1,10 +1,7 @@
 name: Release
-run-name: ${{ github.event_name == 'workflow_dispatch' && format('Manual release {0} (draft={1}, prerelease={2})', inputs.version, inputs.draft, inputs.prerelease) || '' }}
+run-name: ${{ format('Manual release {0} (draft={1}, prerelease={2})', inputs.version, inputs.draft, inputs.prerelease) }}
 
 on:
-  push:
-    branches: [master]
-    paths: ['.github/release.json']
   workflow_dispatch:
     inputs:
       version:
@@ -56,41 +53,27 @@ jobs:
           RELEASE_PRERELEASE: ${{ inputs.prerelease }}
         with:
           script: |
-            let request;
-            if (context.eventName === 'workflow_dispatch' && context.ref === 'refs/heads/master') {
-              request = {
-                version: process.env.RELEASE_VERSION,
-                draft: process.env.RELEASE_DRAFT !== 'false',
-                prerelease: process.env.RELEASE_PRERELEASE !== 'false'
-              };
-            } else if (context.eventName === 'push' && context.ref === 'refs/heads/master') {
-              const fs = require('node:fs/promises');
-              request = JSON.parse(await fs.readFile('.github/release.json', 'utf8'));
-            } else {
+            if (context.eventName !== 'workflow_dispatch' || context.ref !== 'refs/heads/master') {
               throw new Error('Unsupported release event');
             }
-            const { version, draft, prerelease } = request;
-            let { notes = '' } = request;
+            const version = process.env.RELEASE_VERSION;
+            const draft = process.env.RELEASE_DRAFT !== 'false';
+            const prerelease = process.env.RELEASE_PRERELEASE !== 'false';
             if (typeof version !== 'string' || !/^v[1-9][0-9]*$/.test(version) || version !== version.trim()) {
               throw new Error('Version must be vN');
             }
-            if (typeof draft !== 'boolean' || typeof prerelease !== 'boolean') {
-              throw new Error('draft and prerelease must be booleans');
-            }
-            if (context.eventName === 'workflow_dispatch') {
-              const fs = require('node:fs/promises');
-              const manifest = JSON.parse(await fs.readFile('.github/release.json', 'utf8'));
-              if (version !== manifest.version) throw new Error('Manual release must match the committed release version');
-              ({ notes = '' } = manifest);
-            }
+            const fs = require('node:fs/promises');
+            const manifest = JSON.parse(await fs.readFile('.github/release.json', 'utf8'));
+            if (version !== manifest.version) throw new Error('Manual release must match the committed release version');
+            const { resume_run_id: runID } = manifest;
+            let { notes = '' } = manifest;
             if (typeof notes !== 'string') {
               throw new Error('notes must be a string');
             }
             const lookupTag = () => github.request('GET /repos/{owner}/{repo}/git/ref/tags/{tag}', {
               ...context.repo, tag: version
             });
-            if (request.resume_run_id !== undefined) {
-              const runID = request.resume_run_id;
+            if (runID !== undefined) {
               if (!Number.isSafeInteger(runID) || runID <= 0) throw new Error('Invalid resume_run_id');
               const { data: run } = await github.rest.actions.getWorkflowRun({ ...context.repo, run_id: runID });
               if (run.status !== 'completed' || run.conclusion !== 'failure'
@@ -136,7 +119,7 @@ jobs:
               }
               const { notes: originalNotes = '' } = original;
               if (typeof originalNotes !== 'string') throw new Error('notes must be a string');
-              if (request.notes !== undefined && notes !== originalNotes) {
+              if (manifest.notes !== undefined && notes !== originalNotes) {
                 throw new Error('Resume notes must match the original release request');
               }
               notes = originalNotes;
