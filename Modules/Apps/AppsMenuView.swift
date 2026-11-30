@@ -471,7 +471,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     private weak var displayedPinned: AppsMenuCanvas?
     private weak var displayedAll: AppsMenuCanvas?
     private weak var mountedCatalogHeader: AppsMenuCanvas?
-    private var catalogModeControl: (button: NSPopUpButton, label: NSTextField)?
+    private var catalogModeControl: NSPopUpButton?
     private var folderID: UUID?
     private var folderShield: AppsMenuCanvas?
     private var folderGlass: NSGlassEffectView?
@@ -1027,7 +1027,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     }
 
     private func catalogControl(withIdentifier identifier: String) -> NSView? {
-        if identifier == "mode" { return catalogModeControl?.button }
+        if identifier == "mode" { return catalogModeControl }
         return catalogButtons.first { $0.identifier?.rawValue == identifier }
     }
 
@@ -1597,13 +1597,12 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     }
 
     private func mountCatalogModeControl(in header: AppsMenuCanvas, selected mode: AppsMenuCatalogMode) {
-        let label = makeLabel(String(localized: "View:", table: "Apps"), size: 12)
         let button = NSPopUpButton(frame: .zero, pullsDown: false)
         button.controlSize = .small
         button.identifier = NSUserInterfaceItemIdentifier("mode")
         button.setAccessibilityElement(true)
         button.setAccessibilityRole(.popUpButton)
-        button.setAccessibilityLabel(label.stringValue)
+        button.setAccessibilityLabel(String(localized: "View:", table: "Apps"))
         let menu = NSMenu()
         for option in AppsMenuCatalogMode.allCases {
             let item = NSMenuItem(title: option.title, action: #selector(selectCatalogMode(_:)), keyEquivalent: "")
@@ -1619,16 +1618,9 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
         let available = right - horizontal(237)
         let buttonSize = button.fittingSize
         let buttonWidth = min(ceil(buttonSize.width), available)
-        let labelSize = label.fittingSize
-        let spacing: CGFloat = 6
-        let labelWidth = min(ceil(labelSize.width), max(0, available - buttonWidth - spacing))
         button.frame = CGRect(x: right - buttonWidth, y: max(0, (22 - buttonSize.height) / 2),
                               width: buttonWidth, height: buttonSize.height)
-        label.frame = CGRect(x: button.frame.minX - min(spacing, available - buttonWidth) - labelWidth,
-                             y: button.frame.midY - labelSize.height / 2,
-                             width: labelWidth, height: labelSize.height)
-        catalogModeControl = (button, label)
-        header.addSubview(label)
+        catalogModeControl = button
         header.addSubview(button)
     }
 
@@ -1641,18 +1633,17 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     }
 
     private func invalidateCatalogModeControl() {
-        guard let control = catalogModeControl else { return }
+        guard let button = catalogModeControl else { return }
         catalogModeControl = nil
-        control.button.menu?.cancelTracking()
-        control.button.removeFromSuperview()
-        control.label.removeFromSuperview()
+        button.menu?.cancelTracking()
+        button.removeFromSuperview()
     }
 
     @objc private func selectCatalogMode(_ sender: NSMenuItem) {
         guard acceptsMenuActions, !isHiddenOrHasHiddenAncestor, let window, !window.ignoresMouseEvents,
               query.isEmpty, alphabetAnchor == nil, folderID == nil,
               catalogScroll.documentView === browsingDocument,
-              let header = mountedCatalogHeader, let button = catalogModeControl?.button,
+              let header = mountedCatalogHeader, let button = catalogModeControl,
               button.window === window, button.superview === header,
               let menu = button.menu, sender.menu === menu,
               let rawValue = sender.representedObject as? String,

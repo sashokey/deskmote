@@ -1,6 +1,6 @@
 {
-  "version": "v16",
+  "version": "v17",
   "draft": false,
   "prerelease": false,
-  "notes": "- Choose Category, Grid, or List in Apps with the native macOS pop-up menu.\n- Run standalone CI on every master push and start releases by manual dispatch."
+  "notes": "- Remove the View: caption beside the Apps view selector."
 }

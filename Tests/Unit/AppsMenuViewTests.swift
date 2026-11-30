@@ -1562,17 +1562,17 @@ final class AppsMenuViewTests: XCTestCase {
                 let header = try XCTUnwrap(popup.superview)
                 let host = try XCTUnwrap(header.superview)
                 let children = try XCTUnwrap(host.accessibilityChildren())
-                let label = try XCTUnwrap(children.compactMap { $0 as? NSTextField }.first { $0.stringValue == "View:" })
+                XCTAssertFalse(header.subviews.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "View:" })
                 let heading = try XCTUnwrap(children.compactMap { $0 as? NSTextField }.first { $0.stringValue == "All" })
                 XCTAssertTrue(children.contains { $0 as? NSPopUpButton === popup })
                 XCTAssertTrue(popup.isAccessibilityElement())
                 XCTAssertEqual(popup.accessibilityRole(), .popUpButton)
-                XCTAssertEqual(popup.accessibilityLabel(), label.stringValue)
+                XCTAssertEqual(popup.accessibilityLabel(), "View:")
+                XCTAssertEqual(popup.titleOfSelectedItem, title)
                 XCTAssertEqual(popup.accessibilityValue() as? String, title)
                 XCTAssertTrue(header.bounds.contains(popup.frame))
-                XCTAssertTrue(header.bounds.contains(label.frame))
-                XCTAssertLessThanOrEqual(heading.frame.maxX, label.frame.minX)
-                XCTAssertLessThan(label.frame.maxX, popup.frame.minX)
+                XCTAssertLessThanOrEqual(heading.frame.maxX, popup.frame.minX)
+                XCTAssertEqual(popup.frame.maxX, 584 * CGFloat(width) / 642, accuracy: 0.01)
                 XCTAssertGreaterThanOrEqual(popup.frame.width, popup.fittingSize.width - 0.5)
 
                 let pixelsWide = Int(ceil(popup.bounds.width)) * scale
@@ -1595,10 +1595,12 @@ final class AppsMenuViewTests: XCTestCase {
                         let reference = NSPopUpButton(frame: .zero, pullsDown: false)
                         reference.controlSize = popup.controlSize
                         reference.addItems(withTitles: try popup.itemTitles.map { try XCTUnwrap(localized[$0]) })
-                        let caption = NSTextField(labelWithString: try XCTUnwrap(localized["View:"]))
-                        caption.font = label.font
-                        let required = ceil(reference.fittingSize.width) + ceil(caption.fittingSize.width) + 6
-                        XCTAssertLessThanOrEqual(required, popup.frame.maxX - heading.frame.maxX, locale)
+                        XCTAssertFalse(try XCTUnwrap(localized["View:"]).isEmpty, locale)
+                        for item in reference.itemArray {
+                            reference.select(item)
+                            XCTAssertLessThanOrEqual(ceil(reference.fittingSize.width),
+                                                     popup.frame.maxX - heading.frame.maxX, locale)
+                        }
                     }
                     try selectMode(.grid, in: popup)
                 }
