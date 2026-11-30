@@ -1282,7 +1282,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     }
 
     private func buildAll(in document: AppsMenuCanvas, mode: AppsMenuCatalogMode) -> CGFloat {
-        addHeading(String(localized: "All", table: "Apps"), y: 0, to: document)
+        addHeading(String(localized: "All", table: "Apps"), y: 2, to: document)
         let notice = catalogNotice
         if let notice {
             let height = addStatus(notice, at: 42, to: document)
@@ -1618,7 +1618,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
         let available = right - horizontal(237)
         let buttonSize = button.fittingSize
         let buttonWidth = min(ceil(buttonSize.width), available)
-        button.frame = CGRect(x: right - buttonWidth, y: max(0, (22 - buttonSize.height) / 2),
+        button.frame = CGRect(x: right - buttonWidth, y: 0,
                               width: buttonWidth, height: buttonSize.height)
         catalogModeControl = button
         header.addSubview(button)

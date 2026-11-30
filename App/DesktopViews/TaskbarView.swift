@@ -336,8 +336,10 @@ final class TaskbarContentView: NSView {
         if measuredLayoutGroups == nil {
             let font = NSFont.systemFont(ofSize: TaskbarMetrics.fontSize)
             measuredLayoutGroups = Dictionary(groups.map { group in
-                (group.id, TaskbarLayoutGroup(id: group.id,
-                    desiredWidth: TaskbarMetrics.buttonWidth(textWidth: (WindowDisplayTitle.singleLine(group.name) as NSString).size(withAttributes: [.font: font]).width),
+                let groupWidth = group.windows.count > 1
+                    ? TaskbarMetrics.buttonWidth(textWidth: (WindowDisplayTitle.singleLine(group.name) as NSString).size(withAttributes: [.font: font]).width)
+                    : TaskbarMetrics.minimumCompressedButtonWidth
+                return (group.id, TaskbarLayoutGroup(id: group.id, desiredWidth: groupWidth,
                     windows: group.windows.map {
                         TaskbarLayoutWindow(id: $0.id, desiredWidth: TaskbarMetrics.buttonWidth(textWidth: (WindowDisplayTitle.singleLine($0.title) as NSString).size(withAttributes: [.font: font]).width))
                     }))
@@ -377,7 +379,8 @@ final class TaskbarContentView: NSView {
                 ? .list(Set(group.windows.map(\.item.actionIdentity)))
                 : .window(item.item.actionIdentity)
             updateActionTargets(targets, for: view, buttonID: layout.id)
-            view.title = layout.isCombined ? group.name : item.title
+            let title = layout.isCombined ? group.name : item.title
+            if !view.title.utf8.elementsEqual(title.utf8) { view.title = title }
             view.image = iconProvider(item)
             view.isCombined = layout.isCombined
             view.isActiveWindow = layout.isCombined ? group.isActive : item.isActive
@@ -414,7 +417,7 @@ final class TaskbarContentView: NSView {
             let targets = groups.filter { overflowIDs.contains($0.id) }.flatMap(\.windows).map(\.item.actionIdentity)
             updateActionTargets(.list(Set(targets)), for: view, buttonID: "overflow")
             view.frame = frame
-            view.isOverflow = true
+            if !view.isOverflow { view.isOverflow = true }
             view.title = String(localized: "More windows")
             view.onClick = { [weak self] in self?.showOverflow(openedByClick: true) }
             view.onContextMenu = { [weak self] event in self?.rightMouseDown(with: event) }

@@ -188,3 +188,179 @@ final class PresenterCrossDisplayRegressionTests: XCTestCase {
             orderedWindowIDs: records.map(\.id))
     }
 }
+
+extension PresenterCrossDisplayRegressionTests {
+    private final class CaptionCell: NSTextFieldCell {
+        var writes = 0
+
+        override var stringValue: String {
+            get { super.stringValue }
+            set {
+                writes += 1
+                super.stringValue = newValue
+            }
+        }
+
+        override var objectValue: Any? {
+            get { super.objectValue }
+            set {
+                writes += 1
+                super.objectValue = newValue
+            }
+        }
+    }
+
+    func testUnchangedCaptionIsNotRewrittenDuringAnotherWindowsRelayout() throws {
+        _ = NSApplication.shared
+        let view = TaskbarView(frame: CGRect(x: 0, y: 0, width: 800, height: 32),
+                               popup: CrossDisplayPopup(), contextMenu: CrossDisplayContextMenu())
+        let content = view.taskbarContent
+        let stable = "Stationary"
+        let composed = "Caf\u{E9}"
+        let decomposed = "Cafe\u{301}"
+        let oldImage = NSImage(size: NSSize(width: 20, height: 20))
+        let newImage = NSImage(size: NSSize(width: 24, height: 24))
+        content.iconProvider = { _ in oldImage }
+        content.update(groups: buttonUpdateGroups([stable, composed, "Initial"]))
+        let stationary = try XCTUnwrap(content.buttonViews["window:button-update-0"])
+        let unicode = try XCTUnwrap(content.buttonViews["window:button-update-1"])
+        let changed = try XCTUnwrap(content.buttonViews["window:button-update-2"])
+        let stableCell = CaptionCell(textCell: stable)
+        let changedCell = CaptionCell(textCell: "Initial")
+        stationary.titleLabel.cell = stableCell
+        changed.titleLabel.cell = changedCell
+        stableCell.writes = 0
+        changedCell.writes = 0
+        XCTAssertTrue(stationary.iconView.image === oldImage)
+        XCTAssertEqual(composed, decomposed)
+        XCTAssertFalse(composed.utf8.elementsEqual(decomposed.utf8))
+        let rawTitle = "Changed\ncaption"
+        content.iconProvider = { _ in newImage }
+
+        content.update(groups: buttonUpdateGroups([stable, decomposed, rawTitle]), refreshIcons: true)
+
+        XCTAssertNil(view.window)
+        XCTAssertTrue(content.buttonViews["window:button-update-0"] === stationary)
+        XCTAssertTrue(content.buttonViews["window:button-update-1"] === unicode)
+        XCTAssertTrue(content.buttonViews["window:button-update-2"] === changed)
+        XCTAssertEqual(stableCell.writes, 0, "An unchanged caption rewrote its AppKit text cell")
+        XCTAssertGreaterThan(changedCell.writes, 0)
+        XCTAssertEqual(stationary.titleLabel.stringValue, stable)
+        XCTAssertEqual(stationary.accessibilityLabel(), stable)
+        XCTAssertTrue(stationary.iconView.image === newImage)
+        XCTAssertEqual(Array(unicode.title.utf8), Array(decomposed.utf8))
+        XCTAssertEqual(Array(unicode.titleLabel.stringValue.utf8), Array(decomposed.utf8))
+        XCTAssertEqual(Array((unicode.accessibilityLabel() ?? "").utf8), Array(decomposed.utf8))
+        XCTAssertEqual(changed.title, rawTitle)
+        XCTAssertEqual(changed.titleLabel.stringValue, "Changed caption")
+        XCTAssertEqual(changed.accessibilityLabel(), rawTitle)
+    }
+
+    func testOverflowKeepsItsSymbolUntilTheButtonIsRecreated() throws {
+        _ = NSApplication.shared
+        let view = TaskbarView(frame: CGRect(x: 0, y: 0, width: 1920, height: 32),
+                               popup: CrossDisplayPopup(), contextMenu: CrossDisplayContextMenu())
+        let content = view.taskbarContent
+        var titles = (0..<30).map { "Document \($0)" }
+        content.update(groups: buttonUpdateGroups(titles))
+        let overflow = try XCTUnwrap(content.overflowButton)
+        let symbol = try XCTUnwrap(overflow.iconView.image)
+        let sameSymbol = try XCTUnwrap(symbol.copy() as? NSImage)
+        overflow.image = sameSymbol
+        XCTAssertFalse(symbol === sameSymbol)
+        XCTAssertTrue(overflow.iconView.image === sameSymbol)
+        titles[0] = "Renamed document"
+
+        content.update(groups: buttonUpdateGroups(titles))
+
+        XCTAssertTrue(content.overflowButton === overflow)
+        XCTAssertTrue(overflow.iconView.image === sameSymbol, "Relayout replaced the existing overflow symbol")
+        XCTAssertTrue(overflow.titleLabel.isHidden)
+        XCTAssertEqual(overflow.accessibilityLabel(), String(localized: "More windows"))
+        view.setFrameSize(CGSize(width: 5000, height: 32))
+        view.layoutSubtreeIfNeeded()
+        XCTAssertNil(content.overflowButton)
+        view.setFrameSize(CGSize(width: 1920, height: 32))
+        view.layoutSubtreeIfNeeded()
+        let recreated = try XCTUnwrap(content.overflowButton)
+        XCTAssertFalse(recreated === overflow)
+        XCTAssertNotNil(recreated.iconView.image)
+        XCTAssertTrue(recreated.titleLabel.isHidden)
+        XCTAssertEqual(recreated.accessibilityLabel(), String(localized: "More windows"))
+        XCTAssertNil(view.window)
+    }
+
+    private func buttonUpdateGroups(_ titles: [String]) -> [TaskbarGroupPresentation] {
+        titles.enumerated().map { index, title in
+            let id = "button-update-\(index)"
+            let record = WindowRecord(id: WindowID(rawValue: id), appID: AppID(rawValue: id),
+                pid: pid_t(2_000_000 + index), bundleIdentifier: "fixture.\(id)", title: title,
+                bounds: nil, status: .inactive, cgWindowID: UInt32(index + 1), groupID: id)
+            let window = TaskbarWindowPresentation(item: StripItem(record: record), title: title, isActive: false)
+            return TaskbarGroupPresentation(id: id, name: "Fixture", windows: [window])
+        }
+    }
+}
+
+extension PresenterCrossDisplayRegressionTests {
+    func testLayoutMeasuresOnlyGroupCaptionsThatCanBeCombined() throws {
+        _ = NSApplication.shared
+        let view = TaskbarView(frame: CGRect(x: 0, y: 0, width: 146, height: 32),
+                               popup: CrossDisplayPopup(), contextMenu: CrossDisplayContextMenu())
+        let content = view.taskbarContent
+        let name = "Editor"
+        let titles = ["First document", "Second document"]
+        let groupID = "width-regression-app"
+        let windows = titles.enumerated().map { index, title in
+            let id = "width-regression-\(index)"
+            let record = WindowRecord(id: WindowID(rawValue: id), appID: AppID(rawValue: groupID),
+                pid: 2_000_000, bundleIdentifier: "fixture.\(groupID)", title: title,
+                bounds: nil, status: .inactive, cgWindowID: UInt32(index + 1), groupID: id)
+            return TaskbarWindowPresentation(item: StripItem(record: record), title: title, isActive: false)
+        }
+        let single = TaskbarGroupPresentation(id: groupID, name: name, windows: [windows[0]])
+        let pair = TaskbarGroupPresentation(id: groupID, name: name, windows: windows)
+        let firstID = "window:\(windows[0].id)"
+        let combinedID = "group:\(groupID)"
+        let font = NSFont.systemFont(ofSize: TaskbarMetrics.fontSize)
+
+        func expectedWidth(_ caption: String) -> CGFloat {
+            let visible = WindowDisplayTitle.singleLine(caption) as NSString
+            return TaskbarMetrics.buttonWidth(textWidth: visible.size(withAttributes: [.font: font]).width)
+        }
+
+        func checkButton(_ id: String, title: String) throws {
+            let button = try XCTUnwrap(content.buttonViews[id])
+            XCTAssertEqual(button.frame.width, expectedWidth(title), title)
+            XCTAssertEqual(button.title, title)
+            XCTAssertEqual(button.titleLabel.stringValue, WindowDisplayTitle.singleLine(title))
+            XCTAssertEqual(button.accessibilityLabel(), title)
+        }
+
+        XCTAssertNotEqual(expectedWidth(name), TaskbarMetrics.minimumCompressedButtonWidth)
+        content.update(groups: [single])
+        try checkButton(firstID, title: titles[0])
+
+        content.update(groups: [pair])
+        XCTAssertEqual(content.layoutResult.combinedGroups, [groupID])
+        try checkButton(combinedID, title: name)
+
+        view.setFrameSize(CGSize(width: 800, height: 32))
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(content.layoutResult.buttons.map(\.windowIDs), windows.map { [$0.id] })
+        XCTAssertTrue(content.layoutResult.combinedGroups.isEmpty)
+        for (window, title) in zip(windows, titles) {
+            try checkButton("window:\(window.id)", title: title)
+        }
+
+        view.setFrameSize(CGSize(width: 146, height: 32))
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(content.layoutResult.combinedGroups, [groupID])
+        try checkButton(combinedID, title: name)
+
+        content.update(groups: [single])
+        XCTAssertTrue(content.layoutResult.combinedGroups.isEmpty)
+        try checkButton(firstID, title: titles[0])
+        XCTAssertNil(view.window)
+    }
+}

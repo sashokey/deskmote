@@ -1542,11 +1542,12 @@ final class AppsMenuViewTests: XCTestCase {
         let app = try XCTUnwrap(Bundle(url: products.appendingPathComponent("DeskMote.app")))
         let locales = app.localizations.filter { $0 != "Base" }
         XCTAssertGreaterThan(locales.count, 1)
-        let fixtures: [(NSAppearance.Name, Int, Int)] = [
+        let configurations: [(NSAppearance.Name, Int, Int)] = [
             (.aqua, 1, 642), (.aqua, 2, 600), (.darkAqua, 1, 642), (.darkAqua, 2, 600),
             (.aqua, 1, 506), (.darkAqua, 2, 506),
         ]
-        for (appearance, scale, width) in fixtures {
+        let modes: [(mode: AppsMenuCatalogMode, title: String)] = [(.list, "List"), (.grid, "Grid"), (.category, "Category")]
+        for (appearance, scale, width) in configurations {
             fixture.store.catalogMode = .list
             let frame = CGRect(x: 0, y: 0, width: width, height: 676)
             let panel = PointerPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -1556,57 +1557,110 @@ final class AppsMenuViewTests: XCTestCase {
             let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
                 frame: frame, store: fixture.store, reduceMotion: { true }) {}
             view.appearance = NSAppearance(named: appearance)
+            view.prepareForPresentation(size: frame.size)
             panel.contentView = view
-            for title in ["List", "Grid"] {
+            for (index, selection) in modes.enumerated() {
                 let popup = try modePopup(in: view)
-                let header = try XCTUnwrap(popup.superview)
-                let host = try XCTUnwrap(header.superview)
-                let children = try XCTUnwrap(host.accessibilityChildren())
-                XCTAssertFalse(header.subviews.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "View:" })
-                let heading = try XCTUnwrap(children.compactMap { $0 as? NSTextField }.first { $0.stringValue == "All" })
-                XCTAssertTrue(children.contains { $0 as? NSPopUpButton === popup })
-                XCTAssertTrue(popup.isAccessibilityElement())
-                XCTAssertEqual(popup.accessibilityRole(), .popUpButton)
-                XCTAssertEqual(popup.accessibilityLabel(), "View:")
-                XCTAssertEqual(popup.titleOfSelectedItem, title)
-                XCTAssertEqual(popup.accessibilityValue() as? String, title)
-                XCTAssertTrue(header.bounds.contains(popup.frame))
-                XCTAssertLessThanOrEqual(heading.frame.maxX, popup.frame.minX)
-                XCTAssertEqual(popup.frame.maxX, 584 * CGFloat(width) / 642, accuracy: 0.01)
-                XCTAssertGreaterThanOrEqual(popup.frame.width, popup.fittingSize.width - 0.5)
-
-                let pixelsWide = Int(ceil(popup.bounds.width)) * scale
-                let pixelsHigh = Int(ceil(popup.bounds.height)) * scale
-                let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixelsWide,
-                    pixelsHigh: pixelsHigh, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                    colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
-                bitmap.size = popup.bounds.size
-                popup.effectiveAppearance.performAsCurrentDrawingAppearance {
-                    popup.cacheDisplay(in: popup.bounds, to: bitmap)
+                let heading = try checkNativeViewModeHeader(popup, mode: selection.mode, title: selection.title, width: width, scale: scale)
+                if selection.mode == .list {
+                    try checkLocalizedViewModeWidths(app: app, locales: locales, popup: popup,
+                                                     availableWidth: popup.frame.maxX - heading.frame.maxX)
                 }
-                XCTAssertTrue((0..<pixelsWide).contains { x in
-                    (bitmap.colorAt(x: x, y: pixelsHigh / 2)?.alphaComponent ?? 0) > 0.5
-                })
-                if title == "List" {
-                    for locale in locales {
-                        let path = try XCTUnwrap(app.path(forResource: "Apps", ofType: "strings", inDirectory: nil,
-                                                         forLocalization: locale), locale)
-                        let localized = try XCTUnwrap(NSDictionary(contentsOfFile: path) as? [String: String])
-                        let reference = NSPopUpButton(frame: .zero, pullsDown: false)
-                        reference.controlSize = popup.controlSize
-                        reference.addItems(withTitles: try popup.itemTitles.map { try XCTUnwrap(localized[$0]) })
-                        XCTAssertFalse(try XCTUnwrap(localized["View:"]).isEmpty, locale)
-                        for item in reference.itemArray {
-                            reference.select(item)
-                            XCTAssertLessThanOrEqual(ceil(reference.fittingSize.width),
-                                                     popup.frame.maxX - heading.frame.maxX, locale)
-                        }
-                    }
-                    try selectMode(.grid, in: popup)
+
+                view.stopMenuActions()
+                panel.contentView = nil
+                view.prepareForPresentation(size: frame.size)
+                panel.contentView = view
+                let reopened = try modePopup(in: view)
+                XCTAssertFalse(reopened === popup)
+                _ = try checkNativeViewModeHeader(reopened, mode: selection.mode, title: selection.title, width: width, scale: scale)
+                if index + 1 < modes.count {
+                    try selectMode(modes[index + 1].mode, in: reopened)
                 }
             }
             XCTAssertFalse(panel.isVisible)
         }
+    }
+
+    private func checkNativeViewModeHeader(_ popup: NSPopUpButton, mode: AppsMenuCatalogMode,
+                                           title: String, width: Int, scale: Int) throws -> NSTextField {
+        let header = try XCTUnwrap(popup.superview)
+        let labels = header.subviews.compactMap { $0 as? NSTextField }
+        let heading = try XCTUnwrap(labels.first { $0.stringValue == "All" })
+        let host = mode == .category ? header : try XCTUnwrap(header.superview)
+        let children = try XCTUnwrap(host.accessibilityChildren())
+        XCTAssertFalse(labels.contains { $0.stringValue == "View:" })
+        if mode != .category {
+            XCTAssertTrue(children.contains { $0 as? NSTextField === heading })
+        }
+        XCTAssertTrue(children.contains { $0 as? NSPopUpButton === popup })
+        XCTAssertTrue(popup.isAccessibilityElement())
+        XCTAssertEqual(popup.accessibilityRole(), .popUpButton)
+        XCTAssertEqual(popup.accessibilityLabel(), "View:")
+        XCTAssertEqual(popup.titleOfSelectedItem, title)
+        XCTAssertEqual(popup.accessibilityValue() as? String, title)
+        XCTAssertTrue(header.bounds.contains(heading.frame))
+        XCTAssertTrue(header.bounds.contains(popup.frame))
+        XCTAssertLessThanOrEqual(heading.frame.maxX, popup.frame.minX)
+        XCTAssertEqual(popup.frame.maxX, 584 * CGFloat(width) / 642, accuracy: 0.01)
+        XCTAssertGreaterThanOrEqual(popup.frame.width, popup.fittingSize.width - 0.5)
+        XCTAssertEqual(popup.frame.height, popup.fittingSize.height, accuracy: 0.01)
+        try checkNativeViewModeInk(heading: heading, popup: popup, in: header, scale: scale)
+        return heading
+    }
+
+    private func checkLocalizedViewModeWidths(app: Bundle, locales: [String], popup: NSPopUpButton,
+                                              availableWidth: CGFloat) throws {
+        for locale in locales {
+            let path = try XCTUnwrap(app.path(forResource: "Apps", ofType: "strings", inDirectory: nil,
+                                             forLocalization: locale), locale)
+            let localized = try XCTUnwrap(NSDictionary(contentsOfFile: path) as? [String: String])
+            let reference = NSPopUpButton(frame: .zero, pullsDown: false)
+            reference.controlSize = popup.controlSize
+            reference.addItems(withTitles: try popup.itemTitles.map { try XCTUnwrap(localized[$0]) })
+            XCTAssertFalse(try XCTUnwrap(localized["View:"]).isEmpty, locale)
+            for item in reference.itemArray {
+                reference.select(item)
+                XCTAssertLessThanOrEqual(ceil(reference.fittingSize.width), availableWidth, locale)
+            }
+        }
+    }
+
+    private func checkNativeViewModeInk(heading: NSTextField, popup: NSPopUpButton, in header: NSView,
+                                        scale: Int) throws {
+        header.layoutSubtreeIfNeeded()
+        let region = CGRect(x: 0, y: 0, width: ceil(header.bounds.width), height: 26)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(region.width) * scale,
+            pixelsHigh: Int(region.height) * scale, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        bitmap.size = region.size
+        header.effectiveAppearance.performAsCurrentDrawingAppearance {
+            header.cacheDisplay(in: region, to: bitmap)
+        }
+
+        let appearance = header.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua])
+        let pixelScale = CGFloat(scale)
+        func lowerInkRow(in crop: CGRect) -> Int? {
+            let columns = Int(ceil(crop.minX * pixelScale))..<Int(floor(crop.maxX * pixelScale))
+            let rows = Int(ceil(crop.minY * pixelScale))..<Int(floor(crop.maxY * pixelScale))
+            return rows.reversed().first { y in
+                columns.contains { x in
+                    guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                          pixel.alphaComponent > 0.8 else { return false }
+                    let luminance = (pixel.redComponent + pixel.greenComponent + pixel.blueComponent) / 3
+                    return appearance == .darkAqua ? luminance > 0.60 : luminance < 0.35
+                }
+            }
+        }
+
+        let headingGlyphs = CGRect(x: heading.frame.minX + 1, y: heading.frame.minY,
+                                   width: 24, height: heading.frame.height)
+        let leadingModeGlyph = CGRect(x: popup.frame.minX + 6, y: popup.frame.minY + 4,
+                                      width: 10, height: popup.frame.height - 7)
+        let message = "\(popup.titleOfSelectedItem ?? "") at \(header.bounds.width) pt, \(scale)×, \(appearance?.rawValue ?? "")"
+        let headingRow = try XCTUnwrap(lowerInkRow(in: headingGlyphs), message)
+        let modeRow = try XCTUnwrap(lowerInkRow(in: leadingModeGlyph), message)
+        XCTAssertLessThanOrEqual(abs(headingRow - modeRow), 1, "\(message), ink rows \(headingRow) and \(modeRow)")
     }
 
     func testAllShowsNoticeWhenSpotlightCatalogIsUnavailable() async {
@@ -2871,7 +2925,9 @@ final class AppsMenuViewTests: XCTestCase {
             let all = try XCTUnwrap(labels.first { $0.stringValue == "All" })
             XCTAssertEqual(pinned.frame.minY, 31)
             let scroller = try XCTUnwrap(all.enclosingScrollView)
-            XCTAssertEqual(all.convert(all.bounds, to: scroller.documentView).minY, entry.allY)
+            let allHeader = try XCTUnwrap(all.superview)
+            XCTAssertEqual(allHeader.convert(allHeader.bounds, to: scroller.documentView).minY, entry.allY)
+            XCTAssertEqual(all.frame.minY, 2)
             let toggle = ["Show all", "Show less"].first { button($0, in: view) != nil }
             XCTAssertEqual(toggle, entry.toggle)
         }
