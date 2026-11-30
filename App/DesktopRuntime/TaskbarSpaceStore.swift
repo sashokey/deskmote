@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Synchronization
 
 @MainActor
 final class TaskbarSpaceStore: ObservableObject {
@@ -27,9 +28,47 @@ final class TaskbarSpaceStore: ObservableObject {
 
     private typealias MembershipSample = Result<(WindowSpaceSnapshot?, [SpaceReadFailure]), SpaceReadFailure>
 
+    private final class TransferAdmission: Sendable {
+        private enum State { case reserved, entered, withdrawn }
+        private let state = Mutex(State.reserved)
+
+        func enter() -> Bool { transition(to: .entered) }
+        func withdraw() -> Bool { transition(to: .withdrawn) }
+        var hasEntered: Bool { state.withLock { $0 == .entered } }
+
+        private func transition(to next: State) -> Bool {
+            state.withLock {
+                guard $0 == .reserved else { return false }
+                $0 = next
+                return true
+            }
+        }
+    }
+
+    private enum TransferAttempt: Sendable {
+        case initial
+        case followUp(after: ContinuousClock.Instant, priorMembership: Set<Int>?, priorOverlap: WindowDisplayOverlap?)
+    }
+
+    private struct TransferEntry: Sendable {
+        let request: WindowSpaceRequest
+        let admission = TransferAdmission()
+    }
+
+    private enum TransferPhase {
+        case ready(TransferAttempt)
+        case reading(batch: UInt64, admission: TransferAdmission, attempt: TransferAttempt)
+        case exhausted
+    }
+
     private struct TransferRead {
         let request: WindowSpaceRequest
-        let batch: UInt64
+        var phase: TransferPhase
+
+        var batch: UInt64? {
+            guard case let .reading(batch, _, _) = phase else { return nil }
+            return batch
+        }
     }
 
     @Published private(set) var activeLayouts: Layouts = [:]
@@ -61,6 +100,7 @@ final class TaskbarSpaceStore: ObservableObject {
     private var verifiedHeightFallbackLayout: UInt64?
     private var membershipRevision: UInt64 = 0
     private var transferRevision: UInt64 = 0
+    private var observedLayoutsRevision: UInt64 = 0
     private var transferReads: [UInt64: Task<Void, Never>] = [:]
     private var activeTransfers: [WindowSpaceIdentity: TransferRead] = [:]
     private var pendingTransferEvents: Set<WindowSpaceIdentity> = []
@@ -69,6 +109,8 @@ final class TaskbarSpaceStore: ObservableObject {
     private var corroboratedSpaceRevision: UInt64?
     private var invalidatedDisplays: Set<String> = []
     private var layoutInFlight = false
+    private var isAwaitingTopologyLayout = false
+    private var invalidatedOverlapProofs: [WindowSpaceIdentity: WindowDisplayOverlap] = [:]
     private var nextLayoutSource: LayoutTrigger?
     private var membershipInFlight = false
     private var pendingMemberships: Set<WindowSpaceIdentity> = []
@@ -102,7 +144,9 @@ final class TaskbarSpaceStore: ObservableObject {
         isRunning = true
         self.utilityOnActiveSpace = utilityOnActiveSpace
         work.restart()
-        publish(snapshot.clearingConfirmedTransfers())
+        var initial = snapshot.clearingConfirmedTransfers()
+        initial.revokeOverlapMemberships()
+        publish(initial)
         let generation = work.generation
         spaceObserver = notifications.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
@@ -142,6 +186,8 @@ final class TaskbarSpaceStore: ObservableObject {
         spaceObserver = nil
         subscriptions.removeAll()
         layoutInFlight = false
+        isAwaitingTopologyLayout = false
+        invalidatedOverlapProofs.removeAll()
         nextLayoutSource = nil
         cancelTransfers()
         windowRevisions.removeAll()
@@ -203,12 +249,12 @@ final class TaskbarSpaceStore: ObservableObject {
     }
 
     func canUseProjection(on displayUUID: String?, renderedSpaceRevision: UInt64) -> Bool {
-        guard renderedSpaceRevision >= minimumProjectionRevision,
+        guard !isAwaitingTopologyLayout, renderedSpaceRevision >= minimumProjectionRevision,
               confirmedSpaceRevision >= minimumProjectionRevision,
               snapshot.permitsProjection(on: displayUUID) else { return false }
         if readLayouts != nil {
             guard !activeLayouts.isEmpty, !snapshot.layouts.isEmpty,
-                  requests.isEmpty || !snapshot.memberships.isEmpty else { return false }
+                  requests.isEmpty || snapshot.hasProjectionMembership else { return false }
             if let displayUUID {
                 guard let active = activeLayouts[displayUUID] ?? activeLayouts["Main"],
                       active == (snapshot.layouts[displayUUID] ?? snapshot.layouts["Main"]) else { return false }
@@ -234,11 +280,12 @@ final class TaskbarSpaceStore: ObservableObject {
 
     private func activeSpaceChanged() {
         isAwaitingPanelLayout = true
+        invalidateOverlapInputs()
         invalidatedDisplays = Set(snapshot.layouts.keys)
         spaceRevision &+= 1
         layoutRevision &+= 1
         membershipRevision &+= 1
-        cancelTransfers()
+        invalidateTransfersForSpaceChange()
         activeSpaceChange.send()
         revokeHeightMemberships()
         publish(snapshot.recordingSpaceChange(requests: liveUtilityRequests(requests)))
@@ -248,15 +295,30 @@ final class TaskbarSpaceStore: ObservableObject {
     func updateTopology(_ snapshot: ScreenTopologySnapshot) {
         guard screenTopology != snapshot else { return }
         screenTopology = snapshot
+        isAwaitingTopologyLayout = readLayouts != nil
+        invalidateOverlapInputs()
         layoutRevision &+= 1
         membershipRevision &+= 1
-        cancelTransfers()
+        replaceReservedTransfers()
         revokeHeightMemberships()
-        publish(self.snapshot.clearingConfirmedTransfers())
+        var updated = self.snapshot.clearingConfirmedTransfers()
+        updated.revokeOverlapMemberships()
+        publish(updated)
         let identifiers = Set(snapshot.identifiedDisplayUUIDs)
         attachedDisplays = snapshot.physicalDisplayCount > 0 &&
             identifiers.count == snapshot.physicalDisplayCount ? identifiers : nil
         requestLayout(source: .interfaceTopology)
+    }
+
+    private func invalidateOverlapInputs() {
+        for request in requests {
+            if let proof = request.displayOverlap { invalidatedOverlapProofs[request.identity] = proof }
+        }
+    }
+
+    private func hasCurrentOverlap(_ request: WindowSpaceRequest) -> Bool {
+        guard let proof = request.displayOverlap else { return false }
+        return proof != invalidatedOverlapProofs[request.identity]
     }
 
     private func updateWindows(from source: DockSnapshot) {
@@ -268,15 +330,25 @@ final class TaskbarSpaceStore: ObservableObject {
             }
             return WindowSpaceRequest(identity: identity,
                 isParked: item.status == WindowStatus.minimized.rawValue || item.status == WindowStatus.hidden.rawValue,
-                isOnDesktop: item.isOnDesktop, displayUUID: item.displayUUID, isUtility: isUtility)
+                isOnDesktop: item.isOnDesktop, displayUUID: item.displayUUID, isUtility: isUtility,
+                displayOverlap: item.displayOverlap)
         }
         guard !receivedInventory || next != requests else { return }
         let previous = Dictionary(requests.map { ($0.identity, $0) }, uniquingKeysWith: { first, _ in first })
         let current = Dictionary(next.map { ($0.identity, $0) }, uniquingKeysWith: { first, _ in first })
         let changedRequests = next.filter { previous[$0.identity] != $0 }
+        if !invalidatedOverlapProofs.isEmpty {
+            invalidatedOverlapProofs = invalidatedOverlapProofs.filter { current[$0.key]?.displayOverlap == $0.value }
+        }
         windowRevisions = windowRevisions.filter { current[$0.key] != nil }
-        revise(changedRequests.map(\.identity))
-        discardTransfers { current[$0.identity] != $0 }
+        let revisedRequests = changedRequests.filter { request in
+            guard let transfer = activeTransfers[request.identity] else { return true }
+            return !request.matchesTransferIntent(of: transfer.request)
+        }
+        revise(revisedRequests.map(\.identity))
+        discardTransfers { previous in
+            current[previous.identity]?.matchesTransferIntent(of: previous) != true
+        }
         receivedInventory = true
         requests = next
         let updated = snapshot.updating(with: nil, requests: liveUtilityRequests(next),
@@ -285,7 +357,13 @@ final class TaskbarSpaceStore: ObservableObject {
         let transfers = updated.transfers(in: next, attachedDisplays: attachedDisplays)
         requestTransfers(transfers)
         let transferring = Set(transfers.map(\.identity))
-        let changed = changedRequests.filter { !transferring.contains($0.identity) }
+        let changed = changedRequests.filter { request in
+            guard !transferring.contains(request.identity) else { return false }
+            return request.displayOverlap != nil || previous[request.identity].map {
+                $0.displayOverlap == nil || $0.displayUUID != request.displayUUID || $0.isParked != request.isParked
+                    || $0.isOnDesktop != request.isOnDesktop || $0.isUtility != request.isUtility
+            } != false
+        }
         if readLayouts == nil {
             if !changed.isEmpty || !needsMembershipRead && snapshot.layouts.isEmpty && transfers.isEmpty {
                 requestMembership(Set(next.lazy.map(\.identity).filter { !transferring.contains($0) }))
@@ -307,6 +385,7 @@ final class TaskbarSpaceStore: ObservableObject {
         var next = snapshot
         for request in matching {
             next.heightMembershipStamps[request.identity] = nil
+            if request.displayOverlap != nil { next.recordOverlapMembership(for: request, spaces: nil) }
         }
         revise(matching.map(\.identity))
         publish(next)
@@ -315,7 +394,19 @@ final class TaskbarSpaceStore: ObservableObject {
 
     private func refreshExactMemberships(_ matching: [WindowSpaceRequest]) {
         let transfers = snapshot.transfers(in: matching, attachedDisplays: attachedDisplays)
-        pendingTransferEvents.formUnion(transfers.lazy.map(\.identity).filter { self.activeTransfers[$0] != nil })
+        var withdrawn: [UInt64] = []
+        for request in transfers {
+            let identity = request.identity
+            if case let .reading(batch, admission, _) = activeTransfers[identity]?.phase {
+                guard admission.withdraw() else {
+                    pendingTransferEvents.insert(identity)
+                    continue
+                }
+                withdrawn.append(batch)
+            }
+            activeTransfers[identity] = nil
+        }
+        cancelUnusedTransferBatches(withdrawn)
         requestTransfers(transfers)
         let transferring = Set(transfers.map(\.identity))
         let ordinary = Set(matching.lazy.map(\.identity).filter { !transferring.contains($0) })
@@ -347,6 +438,7 @@ final class TaskbarSpaceStore: ObservableObject {
         cancellation: OperationCancellation, readMemberships: MembershipRead?,
         readSnapshot: (@Sendable ([WindowSpaceRequest]) -> WindowSpaceSnapshot?)?) -> MembershipSample {
         if let readMemberships {
+            if requested.isEmpty { return .success((WindowSpaceSnapshot(layouts: layouts), [])) }
             return readMemberships(requested, layouts, cancellation).map {
                 (WindowSpaceSnapshot(layouts: layouts, memberships: $0.memberships), $0.failures)
             }
@@ -375,77 +467,195 @@ final class TaskbarSpaceStore: ObservableObject {
     }
 
     private func cancelTransfers() {
+        for transfer in activeTransfers.values {
+            if case let .reading(_, admission, _) = transfer.phase { _ = admission.withdraw() }
+        }
         transferReads.values.forEach { $0.cancel() }
         transferReads.removeAll()
         activeTransfers.removeAll()
         pendingTransferEvents.removeAll()
     }
 
+    private func invalidateTransfersForSpaceChange() {
+        var withdrawn: [UInt64] = []
+        for (identity, transfer) in activeTransfers {
+            switch transfer.phase {
+            case .ready(.followUp):
+                activeTransfers[identity]?.phase = .exhausted
+            case let .reading(batch, admission, attempt) where admission.withdraw():
+                switch attempt {
+                case .initial: activeTransfers[identity]?.phase = .ready(.initial)
+                case .followUp: activeTransfers[identity]?.phase = .exhausted
+                }
+                withdrawn.append(batch)
+            default:
+                break
+            }
+        }
+        pendingTransferEvents.removeAll()
+        cancelUnusedTransferBatches(withdrawn)
+    }
+
     private func discardTransfers(where invalid: (WindowSpaceRequest) -> Bool) {
         let obsolete = activeTransfers.filter { invalid($0.value.request) }
         guard !obsolete.isEmpty else { return }
-        for identity in obsolete.keys {
+        for (identity, transfer) in obsolete {
+            if case let .reading(_, admission, _) = transfer.phase { _ = admission.withdraw() }
             activeTransfers.removeValue(forKey: identity)
             pendingTransferEvents.remove(identity)
         }
-        let remaining = Set(activeTransfers.values.map(\.batch))
-        for batch in Set(obsolete.values.map(\.batch)).subtracting(remaining) {
+        cancelUnusedTransferBatches(obsolete.values.compactMap(\.batch))
+    }
+
+    private func cancelUnusedTransferBatches(_ candidates: [UInt64]) {
+        let remaining = Set(activeTransfers.values.compactMap(\.batch))
+        for batch in Set(candidates).subtracting(remaining) {
             transferReads.removeValue(forKey: batch)?.cancel()
         }
     }
 
+    private func replaceReservedTransfers() {
+        var replaced: [UInt64] = []
+        for (identity, transfer) in activeTransfers {
+            guard case let .reading(batch, admission, attempt) = transfer.phase,
+                  admission.withdraw() else { continue }
+            activeTransfers[identity]?.phase = .ready(attempt)
+            replaced.append(batch)
+        }
+        cancelUnusedTransferBatches(replaced)
+    }
+
     private func requestTransfers(_ candidates: [WindowSpaceRequest]) {
-        guard confirmedSpaceRevision == spaceRevision, readLayouts == nil || !activeLayouts.isEmpty else { return }
-        let transfers = candidates.filter { activeTransfers[$0.identity] == nil }
-        guard !transfers.isEmpty else { return }
+        guard !isAwaitingTopologyLayout, confirmedSpaceRevision == spaceRevision,
+              readLayouts == nil || !activeLayouts.isEmpty else { return }
+        var initial: [WindowSpaceRequest] = []
+        for request in candidates {
+            let identity = request.identity
+            if activeTransfers[identity] == nil {
+                activeTransfers[identity] = .init(request: request, phase: .ready(.initial))
+            }
+            guard case let .ready(attempt) = activeTransfers[identity]?.phase else { continue }
+            switch attempt {
+            case .initial:
+                initial.append(request)
+            case .followUp:
+                if destinationLayout(for: request, in: activeLayouts) != nil {
+                    beginTransferRead([request], attempt: attempt)
+                }
+            }
+        }
+        if !initial.isEmpty { beginTransferRead(initial, attempt: .initial) }
+    }
+
+    private func beginTransferRead(_ transfers: [WindowSpaceRequest], attempt: TransferAttempt) {
         transferRevision &+= 1
         let batch = transferRevision
-        for request in transfers { activeTransfers[request.identity] = .init(request: request, batch: batch) }
+        let entries = transfers.map { TransferEntry(request: $0) }
+        for entry in entries {
+            activeTransfers[entry.request.identity]?.phase = .reading(batch: batch, admission: entry.admission, attempt: attempt)
+        }
         let windowRevision = beginWindowRead(transfers)
         let layouts = activeLayouts
         let requestedLayout = layoutRevision
+        let requestedSpace = spaceRevision
+        let observedLayoutsRevision = observedLayoutsRevision
         let readMemberships = readMemberships
         let readSnapshot = readSnapshot
         let cancellation = OperationCancellation()
         transferReads[batch] = work.launch(priority: .userInitiated) { [weak self] generation in
-            let sample = await AsyncWorkScope.performBlocking(cancellation: cancellation) {
-                Self.sampleMemberships(transfers, layouts: layouts, cancellation: cancellation,
-                                       readMemberships: readMemberships, readSnapshot: readSnapshot)
+            if case let .followUp(start, _, _) = attempt {
+                do { try await Task.sleep(until: start, clock: .continuous) }
+                catch { return }
             }
+            let sample = await AsyncWorkScope.performBlocking(cancellation: cancellation) { () -> MembershipSample? in
+                let admitted = entries.filter { $0.admission.enter() }.map(\.request)
+                guard !admitted.isEmpty else { return nil }
+                return Self.sampleMemberships(admitted, layouts: layouts, cancellation: cancellation,
+                                              readMemberships: readMemberships, readSnapshot: readSnapshot)
+            } ?? nil
             await MainActor.run { [weak self] in
-                guard let self, self.work.isCurrent(generation), self.transferReads.removeValue(forKey: batch) != nil else { return }
-                let completed = transfers.filter { self.activeTransfers[$0.identity]?.batch == batch }
-                let identities = Set(completed.map(\.identity))
-                for identity in identities { self.activeTransfers.removeValue(forKey: identity) }
-                let deferred = self.pendingTransferEvents.intersection(identities)
-                self.pendingTransferEvents.subtract(deferred)
-                defer {
-                    if !deferred.isEmpty {
-                        self.refreshExactMemberships(self.requests.filter { deferred.contains($0.identity) })
-                    }
-                }
-                guard let observation = self.acceptSample(sample, source: "display-transfer") else { return }
-                let current = self.currentIdentities(completed, windowRevision: windowRevision)
-                let liveLayouts = self.activeLayouts.isEmpty ? observation.layouts : self.activeLayouts
-                let eligible = self.snapshot.transfers(in: completed.filter {
-                    current.contains($0.identity) &&
-                        Self.effectiveLayout(for: $0, in: liveLayouts) == Self.effectiveLayout(for: $0, in: observation.layouts)
-                }, attachedDisplays: self.attachedDisplays)
-                guard !eligible.isEmpty else { return }
-                let accepted = Set(eligible.map(\.identity))
-                let relevant = WindowSpaceSnapshot(layouts: liveLayouts,
-                    memberships: observation.memberships.filter { accepted.contains($0.key) })
-                if self.readLayouts == nil { self.acceptLayouts(liveLayouts) }
-                var updated = self.snapshot.updating(with: relevant, requests: self.liveUtilityRequests(self.requests),
-                    afterSpaceChange: self.readLayouts != nil && self.snapshot.layouts.isEmpty,
-                    attachedDisplays: self.attachedDisplays, targetedTransferRead: true)
-                if self.layoutRevision == requestedLayout {
-                    self.recordHeightMemberships(relevant, requested: eligible, windowRevision: windowRevision,
-                                                 layoutRevision: requestedLayout, into: &updated)
-                }
-                self.publish(updated)
+                guard let self, self.work.isCurrent(generation),
+                      self.transferReads.removeValue(forKey: batch) != nil else { return }
+                self.completeTransferRead(sample, entries: entries.filter { $0.admission.hasEntered }, batch: batch,
+                    attempt: attempt, windowRevision: windowRevision, layoutRevision: requestedLayout,
+                    spaceRevision: requestedSpace, observedLayoutsRevision: observedLayoutsRevision,
+                    wasCancelled: cancellation.isCancelled)
             }
         }
+    }
+
+    private func completeTransferRead(_ sample: MembershipSample?, entries: [TransferEntry], batch: UInt64,
+                                      attempt: TransferAttempt, windowRevision: UInt64, layoutRevision: UInt64,
+                                      spaceRevision: UInt64, observedLayoutsRevision: UInt64, wasCancelled: Bool) {
+        let completed = entries.map(\.request).filter { activeTransfers[$0.identity]?.batch == batch }
+        guard !completed.isEmpty else { return }
+        let observation = acceptSample(sample, source: "display-transfer")
+        let current = Dictionary(requests.map { ($0.identity, $0) }, uniquingKeysWith: { first, _ in first })
+        let liveLayouts = activeLayouts.isEmpty ? observation?.layouts ?? [:] : activeLayouts
+        let layoutIsCurrent = layoutRevision == self.layoutRevision &&
+            observedLayoutsRevision == self.observedLayoutsRevision && observation?.layouts == liveLayouts
+        let validSpace = spaceRevision == self.spaceRevision && !wasCancelled
+        var accepted: [WindowSpaceIdentity: Set<Int>] = [:]
+        var corroborated: [WindowSpaceIdentity: Set<Int>] = [:]
+        let nextAttempt = ContinuousClock.now + .milliseconds(100)
+        for request in completed {
+            let identity = request.identity
+            activeTransfers[identity]?.phase = .exhausted
+            if pendingTransferEvents.remove(identity) != nil {
+                activeTransfers[identity] = nil
+                continue
+            }
+            guard validSpace, windowRevisions[identity] == windowRevision, let live = current[identity],
+                  request.matchesTransferIntent(of: live) else { continue }
+            let overlap = hasCurrentOverlap(live) && request.displayOverlap == live.displayOverlap ? live.displayOverlap : nil
+            let row = observation?.memberships[identity]
+            if layoutIsCurrent, let row, let destination = destinationLayout(for: request, in: liveLayouts),
+               !row.isDisjoint(with: destination.orderedSpaceIDs) {
+                activeTransfers[identity] = nil
+                accepted[identity] = row
+            } else if permitsTransferRetry(sample, row: row) {
+                switch attempt {
+                case .initial:
+                    activeTransfers[identity]?.phase = .ready(.followUp(after: nextAttempt, priorMembership: row,
+                                                                       priorOverlap: overlap))
+                case let .followUp(_, priorMembership, priorOverlap):
+                    if layoutIsCurrent, let overlap, overlap == priorOverlap, let row, !row.isEmpty, row == priorMembership {
+                        corroborated[identity] = row
+                    }
+                }
+            }
+        }
+        if !accepted.isEmpty || !corroborated.isEmpty {
+            if readLayouts == nil { acceptLayouts(liveLayouts) }
+            let observed = WindowSpaceSnapshot(layouts: liveLayouts, memberships: accepted)
+            var updated = snapshot.updating(with: observed, requests: liveUtilityRequests(requests),
+                afterSpaceChange: readLayouts != nil && snapshot.layouts.isEmpty,
+                attachedDisplays: attachedDisplays, targetedTransferRead: true)
+            let landed = completed.compactMap { current[$0.identity] }
+            recordHeightMemberships(observed, requested: landed.filter { accepted[$0.identity] != nil },
+                                    windowRevision: windowRevision, layoutRevision: layoutRevision, into: &updated)
+            for request in landed where hasCurrentOverlap(request) {
+                updated.recordOverlapMembership(for: request, spaces: corroborated[request.identity])
+                if corroborated[request.identity] != nil, let attachedDisplays,
+                   updated.resolveAlternateTransfer(for: request, attachedDisplays: attachedDisplays) {
+                    activeTransfers[request.identity] = nil
+                }
+            }
+            publish(updated)
+        }
+        requestTransfers(snapshot.transfers(in: requests, attachedDisplays: attachedDisplays))
+    }
+
+    private func permitsTransferRetry(_ sample: MembershipSample?, row: Set<Int>?) -> Bool {
+        guard case let .success((observation, failures))? = sample, observation != nil,
+              !failures.contains(where: \.isInterruption) else { return false }
+        return row != nil || failures.allSatisfy { $0.reason == .nullResponse }
+    }
+
+    private func destinationLayout(for request: WindowSpaceRequest, in layouts: Layouts) -> SpaceLayoutSnapshot? {
+        guard let display = request.displayUUID, display != "Main", attachedDisplays?.contains(display) != false,
+              let layout = layouts[display], layout.orderedSpaceIDs.contains(layout.currentSpaceID) else { return nil }
+        return layout
     }
 
     private static func effectiveLayout(for request: WindowSpaceRequest, in layouts: Layouts) -> SpaceLayoutSnapshot? {
@@ -494,7 +704,7 @@ final class TaskbarSpaceStore: ObservableObject {
                 minimumProjectionRevision = spaceRevision
                 membershipRevision &+= 1
                 invalidatedDisplays = Set(snapshot.layouts.keys)
-                cancelTransfers()
+                invalidateTransfersForSpaceChange()
                 activeSpaceChange.send()
                 revokeHeightMemberships()
                 activeLayouts = [:]
@@ -502,6 +712,8 @@ final class TaskbarSpaceStore: ObservableObject {
             report(failure, source: source.rawValue, reportToUser: true)
         case let .success(layouts):
             let observedRevision = layoutRevision
+            let confirmedTopology = isAwaitingTopologyLayout && !layouts.isEmpty
+            if confirmedTopology { isAwaitingTopologyLayout = false }
             let prior = activeLayouts
             if source.corroboratesLayout {
                 corroboratedSpaceRevision = spaceRevision
@@ -512,17 +724,17 @@ final class TaskbarSpaceStore: ObservableObject {
             }
             if !changed.isEmpty {
                 membershipRevision &+= 1
-                if !prior.isEmpty {
-                    discardTransfers { Self.effectiveLayout(for: $0, in: prior) != Self.effectiveLayout(for: $0, in: layouts) }
-                }
                 if confirmedSpaceRevision != spaceRevision, confirmedSpaceRevision >= minimumProjectionRevision {
                     invalidatedDisplays = changed
                 }
                 acceptLayouts(layouts)
+            } else if confirmedTopology {
+                activeLayouts = layouts
             }
             if !changed.isEmpty || confirmedSpaceRevision != spaceRevision {
                 let relevant = requests.filter { request in
-                    request.displayUUID.map { changed.isEmpty || changed.contains($0) || changed.contains("Main") } ?? true
+                    if request.displayOverlap != nil { return true }
+                    return request.displayUUID.map { changed.isEmpty || changed.contains($0) || changed.contains("Main") } ?? true
                 }
                 requestMembership(Set(relevant.map(\.identity)))
             }
@@ -542,12 +754,15 @@ final class TaskbarSpaceStore: ObservableObject {
         let prior = activeLayouts
         guard prior != layouts else { return }
         var next = snapshot
+        next.revokeOverlapMemberships()
         for request in requests where Self.effectiveLayout(for: request, in: prior)
             != Self.effectiveLayout(for: request, in: layouts) {
             next.heightMembershipStamps[request.identity] = nil
         }
         publish(next)
+        if !prior.isEmpty { observedLayoutsRevision &+= 1 }
         activeLayouts = layouts
+        if !prior.isEmpty { replaceReservedTransfers() }
         let returned = Set(layouts.compactMap { display, current in
             guard let previous = prior[display], previous.fullscreenSpaceIDs.contains(previous.currentSpaceID),
                   !current.fullscreenSpaceIDs.contains(current.currentSpaceID) else { return nil as String? }
@@ -564,11 +779,12 @@ final class TaskbarSpaceStore: ObservableObject {
     }
 
     private func beginMembership() {
-        guard needsMembershipRead, !membershipInFlight, receivedInventory,
+        guard !isAwaitingTopologyLayout, needsMembershipRead, !membershipInFlight, receivedInventory,
               readLayouts == nil || !activeLayouts.isEmpty else { return }
         membershipInFlight = true
         needsMembershipRead = false
-        let requested = requests.filter { pendingMemberships.contains($0.identity) && activeTransfers[$0.identity] == nil }
+        let unresolved = Set(snapshot.transfers(in: requests).map(\.identity))
+        let requested = requests.filter { pendingMemberships.contains($0.identity) && !unresolved.contains($0.identity) }
         let windowRevision = beginWindowRead(requested)
         let expectedLayouts = activeLayouts
         let requestedRevision = membershipRevision
@@ -620,11 +836,18 @@ final class TaskbarSpaceStore: ObservableObject {
         var updated = snapshot.updating(with: relevant, requests: liveUtilityRequests(requests),
             afterSpaceChange: changed || (readLayouts != nil && priorLayouts.isEmpty), attachedDisplays: attachedDisplays)
         if requestedLayout == layoutRevision && eventRevision == spaceRevision {
-            recordHeightMemberships(relevant, requested: requested.filter { stillCurrent.contains($0.identity) },
-                                    windowRevision: windowRevision, layoutRevision: requestedLayout, into: &updated)
+            let current = requested.filter { stillCurrent.contains($0.identity) }
+            recordHeightMemberships(relevant, requested: current, windowRevision: windowRevision,
+                                    layoutRevision: requestedLayout, into: &updated)
+            for request in current where hasCurrentOverlap(request) {
+                updated.recordOverlapMembership(for: request, spaces: relevant.memberships[request.identity])
+            }
         }
         publish(updated)
-        if changed && !unchangedWithoutEvidence { confirmedSpaceRevision = eventRevision }
+        if changed && !unchangedWithoutEvidence {
+            confirmedSpaceRevision = eventRevision
+            requestTransfers(snapshot.transfers(in: requests, attachedDisplays: attachedDisplays))
+        }
         if readLayouts == nil, eventRevision == spaceRevision { confirmPanelLayout(for: requestedLayout) }
     }
 

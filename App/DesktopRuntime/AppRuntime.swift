@@ -5,7 +5,7 @@ import Foundation
 
 @MainActor
 protocol DisplayTopologyUpdating: AnyObject {
-    func updateDisplayTopology(_ table: WindowDisplayAttribution.Table)
+    func updateDisplayTopology(_ snapshot: ScreenTopologySnapshot)
 }
 
 
@@ -260,8 +260,8 @@ final class AppRuntime: ObservableObject {
 
     isolated deinit { stop() }
 
-    func updateDisplayTopology(_ table: WindowDisplayAttribution.Table) {
-        (tracker as? any DisplayTopologyUpdating)?.updateDisplayTopology(table)
+    func updateDisplayTopology(_ snapshot: ScreenTopologySnapshot) {
+        (tracker as? any DisplayTopologyUpdating)?.updateDisplayTopology(snapshot)
         publishSnapshot()
     }
 

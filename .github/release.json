@@ -1,6 +1,6 @@
 {
-  "version": "v18",
+  "version": "v19",
   "draft": false,
   "prerelease": false,
-  "notes": "- Keep unchanged taskbar captions and the existing overflow symbol during layout updates.\n- Skip measuring the application name for taskbar groups with a single window.\n- Align the native Apps view selector with the All heading in List, Grid, and Category."
+  "notes": "- Keep taskbar buttons and window actions on the correct display when a window moves or spans multiple displays.\n- Recover delayed Space membership after a display move and reject stale results after minimizing or restoring.\n- Timing tests showed that title updates can take longer on one display with separate window buttons."
 }

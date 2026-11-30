@@ -56,7 +56,7 @@ struct AppTrackerCGWindowSnapshot: Equatable {
     static func timedCapture(_ capture: () -> Self) -> Self {
         let capturedAt = ContinuousClock.now
         var snapshot = capture()
-        snapshot.capturedAt = capturedAt
+        if snapshot.capturedAt == nil { snapshot.capturedAt = capturedAt }
         return snapshot
     }
 

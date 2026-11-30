@@ -1,5 +1,24 @@
 import CoreGraphics
 
+final class WindowDisplayOverlap: Hashable, Sendable {
+    let displays: Set<String>
+    let revision: UInt64
+
+    init(displays: Set<String>, revision: UInt64) {
+        self.displays = displays
+        self.revision = revision
+    }
+
+    static func == (lhs: WindowDisplayOverlap, rhs: WindowDisplayOverlap) -> Bool {
+        lhs === rhs || (lhs.revision == rhs.revision && lhs.displays == rhs.displays)
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(revision)
+        hasher.combine(displays)
+    }
+}
+
 enum WindowDisplayAttribution {
     struct Display: Equatable {
         let uuid: String
@@ -30,6 +49,13 @@ enum WindowDisplayAttribution {
                   screenCGFrames: table.displays.lazy.map(\.cgFrame)
               ) else { return nil }
         return table.displays[index].uuid
+    }
+
+    static func overlappingDisplays(for frame: CGRect, table: Table) -> Set<String> {
+        guard table.displays.count > 1, isValid(frame) else { return [] }
+        return Set(table.displays.lazy.filter {
+            isValid($0.cgFrame) && !frame.intersection($0.cgFrame).isEmpty
+        }.map(\.uuid))
     }
 
     static func owningDisplayIndex(for frame: CGRect, screenCGFrames: some Sequence<CGRect>) -> Int? {

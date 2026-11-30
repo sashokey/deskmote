@@ -268,7 +268,7 @@ final class TaskbarScreenOrchestrator: NSObject {
     private func applyTopologySnapshot(_ snapshot: ScreenTopologySnapshot) {
         spaceStore.updateTopology(snapshot)
         displayTopologyStore.apply(snapshot)
-        runtime.updateDisplayTopology(snapshot.attributionTable)
+        runtime.updateDisplayTopology(snapshot)
     }
 
     private func admitAccessory(for unit: PanelCoordinator, kind: PanelCoordinator.AccessoryKind) -> Bool {

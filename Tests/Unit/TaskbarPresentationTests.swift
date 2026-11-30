@@ -164,3 +164,44 @@ final class TaskbarPresentationTests: XCTestCase {
         XCTAssertEqual(Set(TaskbarPresentation.visibleItems(items, filter: left, spaces: returned).keys), ["first"])
     }
 }
+
+extension TaskbarPresentationTests {
+    func testOnlyAnUnambiguousConfirmedOverlapRoutesToAThirdPanel() throws {
+        let proof = WindowDisplayOverlap(displays: ["left", "right", "upper"], revision: 1)
+        let record = WindowRecord(id: .init(rawValue: "crossing"), appID: .init(rawValue: "editor"),
+            pid: 100, bundleIdentifier: nil, title: "Window", bounds: nil, status: .inactive,
+            cgWindowID: 301, displayUUID: "left", displayOverlap: proof)
+        let item = StripItem(record: record)
+        let identity = try XCTUnwrap(item.spaceIdentity)
+        let request = WindowSpaceRequest(identity: identity, isParked: false, isOnDesktop: true,
+                                         displayUUID: "left", displayOverlap: proof)
+        let layouts = [
+            "left": SpaceLayoutSnapshot(orderedSpaceIDs: [1], fullscreenSpaceIDs: [], currentSpaceID: 1),
+            "right": SpaceLayoutSnapshot(orderedSpaceIDs: [2], fullscreenSpaceIDs: [], currentSpaceID: 2),
+            "upper": SpaceLayoutSnapshot(orderedSpaceIDs: [3, 4], fullscreenSpaceIDs: [], currentSpaceID: 3)
+        ]
+        func panels(for row: Set<Int>, layouts: [String: SpaceLayoutSnapshot],
+                    window: StripItem = item, attached: Set<String> = ["left", "right", "upper"]) -> [String] {
+            var observation = WindowSpaceSnapshot(layouts: layouts, memberships: [identity: row])
+            observation.recordOverlapMembership(for: request, spaces: row)
+            return attached.sorted().filter { panel in
+                let filter = StripDisplayFilter(scope: panel, connectedUUIDs: attached, primaryUUID: "left",
+                                                physicalDisplayCount: attached.count)
+                return !TaskbarPresentation.visibleItems([window], filter: filter, spaces: observation).isEmpty
+            }
+        }
+        XCTAssertEqual(panels(for: [3], layouts: layouts), ["upper"])
+        XCTAssertEqual(panels(for: [1, 3], layouts: layouts), ["left"])
+        XCTAssertTrue(panels(for: [3, 4], layouts: layouts).isEmpty)
+        XCTAssertTrue(panels(for: [4], layouts: layouts).isEmpty)
+        XCTAssertTrue(panels(for: [], layouts: layouts).isEmpty)
+        XCTAssertTrue(panels(for: [3], layouts: layouts.filter { $0.key != "right" }).isEmpty)
+        XCTAssertTrue(panels(for: [3], layouts: layouts, attached: ["left", "right"]).isEmpty)
+        var fullscreen = layouts
+        fullscreen["upper"] = .init(orderedSpaceIDs: [3, 4], fullscreenSpaceIDs: [3], currentSpaceID: 3)
+        XCTAssertTrue(panels(for: [3], layouts: fullscreen).isEmpty)
+        var changed = record
+        changed.displayOverlap = WindowDisplayOverlap(displays: ["left", "upper"], revision: 2)
+        XCTAssertTrue(panels(for: [3], layouts: layouts, window: StripItem(record: changed)).isEmpty)
+    }
+}

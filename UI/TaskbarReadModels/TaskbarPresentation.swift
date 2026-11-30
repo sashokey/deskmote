@@ -24,8 +24,15 @@ enum TaskbarPresentation {
         let needsPrimaryEvidence = filter.needsPrimaryDisplayEvidence(layoutCount: spaces.layouts.count)
         return Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }).filter { _, item in
             let parked = item.status == WindowStatus.minimized.rawValue || item.status == WindowStatus.hidden.rawValue
-            if case .external = item.source, !parked,
-               !spaces.matchesExternalDisplay(item.spaceIdentity, displayUUID: item.displayUUID) { return false }
+            if case .external = item.source, !parked {
+                guard spaces.matchesExternalDisplay(item.spaceIdentity, displayUUID: item.displayUUID) else { return false }
+                if let overlap = item.displayOverlap,
+                   filter.connectedUUIDs.count == filter.physicalDisplayCount,
+                   let alternate = spaces.alternateDisplay(for: item.spaceIdentity, owner: item.displayUUID,
+                                                           overlap: overlap, attachedDisplays: filter.connectedUUIDs) {
+                    return alternate == (filter.scope ?? filter.primaryUUID)
+                }
+            }
             let parkedDisplay = parked ? spaces.uniqueDisplay(for: item.spaceIdentity, among: filter.connectedUUIDs) : nil
             let physicalMatch: Bool?
             if case .utility = item.source, parkedDisplay == nil {
