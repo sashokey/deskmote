@@ -665,6 +665,94 @@ final class AppsTaskbarTests: XCTestCase {
         XCTAssertTrue(controller.isPresented)
     }
 
+    func testNativeViewModeRestoresAfterReopeningDuringSlideOut() async throws {
+        let frame = CGRect(x: 12, y: 44, width: 642, height: 676)
+        var panels: [RecordingPopupPanel] = []
+        var tick: (@MainActor (TimeInterval) -> Void)?
+        let controller = AppsPopupController(makePanel: { frame in
+            let panel = RecordingPopupPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+            panels.append(panel)
+            return panel
+        }, reduceMotion: { false }, appsFrameSource: { _, update in
+            tick = update
+            return { tick = nil }
+        })
+        defer { controller.dismissImmediately() }
+        let store = makeAppsFixtureStore(applicationDirectories: [], runningApplicationSnapshot: { [] })
+        _ = await store.loadCatalog()
+        let menu = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
+            frame: frame, store: store) {}
+        func findTrigger(in view: NSView) -> NSPopUpButton? {
+            if view.identifier?.rawValue == "mode" { return view as? NSPopUpButton }
+            return view.subviews.lazy.compactMap { findTrigger(in: $0) }.first
+        }
+        menu.prepareForPresentation(size: frame.size)
+        controller.present(content: menu, frame: frame, anchorWindow: nil)
+        try XCTUnwrap(tick)(0.19)
+        let firstPanel = try XCTUnwrap(panels.last)
+        let original = try XCTUnwrap(findTrigger(in: menu), "All must mount a native pop-up button")
+        let header = try XCTUnwrap(original.superview)
+        let old = try XCTUnwrap(original.item(withTitle: "Grid"))
+
+        controller.dismiss()
+        XCTAssertNil(original.window)
+        XCTAssertNotNil(firstPanel.contentView)
+        XCTAssertTrue(menu.window === firstPanel)
+        #if DESKMOTE_APPS_TEST_HOOKS
+        let before = menu.catalogClipReconciliationCount
+        #endif
+        menu.prepareForPresentation(size: frame.size)
+        controller.present(content: menu, frame: frame, anchorWindow: nil)
+        let secondPanel = try XCTUnwrap(panels.last)
+        let fresh = try XCTUnwrap(findTrigger(in: menu))
+        XCTAssertTrue(fresh.superview === header)
+        XCTAssertTrue(fresh.window === secondPanel)
+        XCTAssertNil(firstPanel.contentView)
+        XCTAssertFalse(secondPanel.isVisible)
+        XCTAssertEqual(fresh.titleOfSelectedItem, "List")
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(old.action), to: old.target, from: old))
+        XCTAssertEqual(store.catalogMode, .list)
+        #if DESKMOTE_APPS_TEST_HOOKS
+        XCTAssertEqual(menu.catalogClipReconciliationCount, before)
+        #endif
+        let freshMenu = try XCTUnwrap(fresh.menu)
+        let grid = try XCTUnwrap(fresh.item(withTitle: "Grid"))
+        freshMenu.performActionForItem(at: fresh.index(of: grid))
+        XCTAssertEqual(store.catalogMode, .grid)
+        XCTAssertEqual(findTrigger(in: menu)?.titleOfSelectedItem, "Grid")
+        XCTAssertTrue(controller.isPresented)
+    }
+
+    func testNativeViewModeRejectsOldActionAfterPopupFrameMoves() async throws {
+        let frame = CGRect(x: 12, y: 44, width: 642, height: 676)
+        let controller = makePopup()
+        defer { controller.dismissImmediately() }
+        let store = makeAppsFixtureStore(applicationDirectories: [], runningApplicationSnapshot: { [] })
+        _ = await store.loadCatalog()
+        let menu = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
+            frame: frame, store: store) {}
+        menu.prepareForPresentation(size: frame.size)
+        controller.present(content: menu, frame: frame, anchorWindow: nil)
+        func findTrigger(in view: NSView) -> NSPopUpButton? {
+            if view.identifier?.rawValue == "mode" { return view as? NSPopUpButton }
+            return view.subviews.lazy.compactMap { findTrigger(in: $0) }.first
+        }
+        let oldPopup = try XCTUnwrap(findTrigger(in: menu), "All must mount a native pop-up button")
+        let header = try XCTUnwrap(oldPopup.superview)
+        let old = try XCTUnwrap(oldPopup.item(withTitle: "Grid"))
+        controller.updateFrame(frame.offsetBy(dx: 30, dy: 50))
+        let fresh = try XCTUnwrap(findTrigger(in: menu))
+        XCTAssertNil(oldPopup.window)
+        XCTAssertTrue(fresh.superview === header)
+        XCTAssertTrue(fresh.window === controller.panel)
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(old.action), to: old.target, from: old))
+        XCTAssertEqual(store.catalogMode, .list)
+        let freshMenu = try XCTUnwrap(fresh.menu)
+        let grid = try XCTUnwrap(fresh.item(withTitle: "Grid"))
+        freshMenu.performActionForItem(at: fresh.index(of: grid))
+        XCTAssertEqual(store.catalogMode, .grid)
+    }
+
     func testAppsPopupClipsItsMaterialToRoundedCornersInHiddenPanel() throws {
         let frame = CGRect(x: 12, y: 44, width: 642, height: 676)
         let panel = RecordingPopupPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)

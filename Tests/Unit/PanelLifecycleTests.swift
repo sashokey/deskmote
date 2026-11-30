@@ -475,7 +475,7 @@ final class PanelLifecycleTests: XCTestCase {
     }
 
     #if !DESKMOTE_BASE && DESKMOTE_APPS_TEST_HOOKS
-    func testViewModeChooserCancelsOnFullscreenHideAndPanelStop() async throws {
+    func testNativeViewModeCancelsOnFullscreenHideAndPanelStop() async throws {
         _ = NSApplication.shared
         let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
         let display = try XCTUnwrap(DisplayIdentity.uuidString(for: screen))
@@ -515,51 +515,55 @@ final class PanelLifecycleTests: XCTestCase {
         func action(_ button: NSButton) throws {
             XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(button.action), to: button.target, from: button))
         }
-        func openApps() async throws -> (AppsMenuView, DetachedDockPanel, NSButton) {
+        func openApps() async throws -> (AppsMenuView, DetachedDockPanel, NSPopUpButton) {
             try action(apps)
             let panel = try XCTUnwrap(popup.panel as? DetachedDockPanel)
             let view = try XCTUnwrap(panel.contentView?.subviews.compactMap { $0 as? AppsMenuView }.first)
             await waitUntil { find("mode", in: view) != nil }
-            let trigger = try XCTUnwrap(find("mode", in: view) as? NSButton)
+            let trigger = try XCTUnwrap(find("mode", in: view) as? NSPopUpButton, "All must mount a native pop-up button")
             return (view, panel, trigger)
+        }
+
+        func replay(_ item: NSMenuItem) throws {
+            XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
         }
 
         let (first, firstPanel, firstTrigger) = try await openApps()
         let search = try XCTUnwrap(searchField(in: first))
         let searchFocus = try XCTUnwrap(firstPanel.firstResponder)
         XCTAssertTrue(searchFocus === search.currentEditor())
-        try action(firstTrigger)
-        let old = try XCTUnwrap(find("mode-option-grid", in: first) as? NSButton)
-        XCTAssertFalse(firstPanel.firstResponder === searchFocus)
+        let old = try XCTUnwrap(firstTrigger.item(withTitle: "Grid"))
+        let firstMenu = try XCTUnwrap(firstTrigger.menu)
+        NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: firstMenu)
         let beforeHide = firstPanel.responderRequests.count
         coordinator.applySpaceFullscreen(true, source: "fullscreen")
         XCTAssertFalse(content.hasExplicitPopup)
         XCTAssertFalse(popup.isPresented)
-        XCTAssertNil(old.window)
+        XCTAssertNil(firstTrigger.window)
         XCTAssertFalse(firstPanel.responderRequests.dropFirst(beforeHide).contains(ObjectIdentifier(searchFocus)))
         XCTAssertFalse(firstPanel.responderRequests.dropFirst(beforeHide).contains(ObjectIdentifier(search)))
-        try action(old)
-        XCTAssertEqual(store.catalogMode, .list)
 
         coordinator.applySpaceFullscreen(false, source: "desktop-return")
         await flushPanelPresentation()
         let (reopened, panel, trigger) = try await openApps()
         XCTAssertTrue(reopened === first)
-        try action(trigger)
-        let current = try XCTUnwrap(find("mode-option-list", in: reopened) as? NSButton)
-        XCTAssertEqual(current.state, .on)
-        try action(current)
-        XCTAssertNil(current.window)
+        XCTAssertEqual(trigger.titleOfSelectedItem, "List")
+        XCTAssertEqual(trigger.selectedItem?.state, .on)
+        try replay(old)
         XCTAssertEqual(store.catalogMode, .list)
+        XCTAssertEqual(trigger.titleOfSelectedItem, "List")
 
+        let current = try XCTUnwrap(trigger.item(withTitle: "Category"))
+        let currentMenu = try XCTUnwrap(trigger.menu)
         let restoredFocus = try XCTUnwrap(panel.firstResponder)
-        try action(trigger)
+        NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: currentMenu)
         let beforeStop = panel.responderRequests.count
         reopened.stopMenuActions()
-        XCTAssertNil(current.window)
+        XCTAssertNil(trigger.window)
+        XCTAssertTrue(panel.firstResponder === restoredFocus)
         XCTAssertFalse(panel.responderRequests.dropFirst(beforeStop).contains(ObjectIdentifier(restoredFocus)))
         XCTAssertFalse(panel.responderRequests.dropFirst(beforeStop).contains(ObjectIdentifier(search)))
-        try action(old)
+        try replay(current)
         XCTAssertEqual(store.catalogMode, .list)
         XCTAssertTrue(store.pins.isEmpty)
         XCTAssertTrue(launches.isEmpty)

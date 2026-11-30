@@ -83,6 +83,7 @@ private final class AppsPopupViewport: NSView {
 
     func updateFrame(_ frame: CGRect) {
         guard frame != restingFrame else { return }
+        appsView.catalogPanelFrameWillChange(to: frame.size)
         restingFrame = frame
         applyFrame()
     }

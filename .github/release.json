@@ -1,6 +1,6 @@
 {
-  "version": "v15",
+  "version": "v16",
   "draft": false,
   "prerelease": false,
-  "notes": "- Pause updates for taskbars hidden by fullscreen. Pause window-height checks when every taskbar is hidden.\n- Switch between Category, Grid, and List immediately from the Apps panel."
+  "notes": "- Choose Category, Grid, or List in Apps with the native macOS pop-up menu.\n- Run standalone CI on every master push and start releases by manual dispatch."
 }

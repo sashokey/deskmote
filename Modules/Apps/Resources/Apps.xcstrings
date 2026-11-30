@@ -3801,102 +3801,102 @@
         }
       }
     },
-    "View: %@": {
+    "View:": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "View: %@"
+            "value": "View:"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "查看方式：%@"
+            "value": "查看方式："
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "顯示方式：%@"
+            "value": "顯示方式："
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "表示形式: %@"
+            "value": "表示形式:"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Darstellung: %@"
+            "value": "Darstellung:"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Présentation : %@"
+            "value": "Présentation :"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Visualización: %@"
+            "value": "Visualización:"
           }
         },
         "es-419": {
           "stringUnit": {
             "state": "translated",
-            "value": "Vista: %@"
+            "value": "Vista:"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Visualização: %@"
+            "value": "Visualização:"
           }
         },
         "pt-PT": {
           "stringUnit": {
             "state": "translated",
-            "value": "Vista: %@"
+            "value": "Vista:"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Vista: %@"
+            "value": "Vista:"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "보기: %@"
+            "value": "보기:"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Вид: %@"
+            "value": "Вид:"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Görünüm: %@"
+            "value": "Görünüm:"
           }
         },
         "hi": {
           "stringUnit": {
             "state": "translated",
-            "value": "दृश्य: %@"
+            "value": "दृश्य:"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Chế độ xem: %@"
+            "value": "Chế độ xem:"
           }
         }
       }
