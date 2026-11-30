@@ -1,7 +1,11 @@
 import AppKit
+import ApplicationServices
 import Combine
 import Synchronization
 import XCTest
+#if !DESKMOTE_BASE
+@testable import DeskMoteApps
+#endif
 
 @MainActor
 private final class PanelInventory: WindowInventoryTracking {
@@ -15,21 +19,38 @@ private final class PanelInventory: WindowInventoryTracking {
     func refreshFrontmostWindow() { frontmostRefreshes += 1 }
 }
 
+private final class PanelActionRecorder: WindowActionExecuting {
+    let targets = Mutex<[WindowActionIdentity]>([])
+
+    func execute(_ request: PlatformActionRequest, snapshot: DockSnapshot, forcedMinimizedPrior: Bool,
+                 cancellation: OperationCancellation, onHandoffTarget: (@Sendable (WindowID) -> Void)?) -> Bool {
+        guard request.kind == .activateWindow, let id = request.windowID, let target = snapshot.windows[id]?.actionIdentity else {
+            return false
+        }
+        targets.withLock { $0.append(target) }
+        return true
+    }
+}
+
 @MainActor
 final class PanelLifecycleTests: XCTestCase {
-    private final class DetachedDockPanel: NSPanel {
+    final class DetachedDockPanel: NSPanel {
         var onOrderOut: (() -> Void)?
         var onOrderFront: (() -> Void)?
         var ordered = false
         var activeSpace = true
         var fullyOccluded = false
+        private var focused = false
+        private(set) var responderRequests: [ObjectIdentifier] = []
 
         override var isVisible: Bool { ordered }
+        override var isKeyWindow: Bool { focused }
         override var isOnActiveSpace: Bool { activeSpace }
         override var occlusionState: NSWindow.OcclusionState { ordered && !fullyOccluded ? [.visible] : [] }
 
         override func orderOut(_ sender: Any?) {
             ordered = false
+            focused = false
             onOrderOut?()
         }
 
@@ -39,6 +60,13 @@ final class PanelLifecycleTests: XCTestCase {
         }
 
         override func close() {}
+
+        override func makeKey() { focused = true }
+
+        override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+            if let responder { responderRequests.append(ObjectIdentifier(responder)) }
+            return super.makeFirstResponder(responder)
+        }
     }
 
     #if DEBUG
@@ -76,7 +104,7 @@ final class PanelLifecycleTests: XCTestCase {
         let inventory = PanelInventory()
         let runtime = AppRuntime(tracker: inventory)
         let orchestrator = TaskbarScreenOrchestrator(
-            runtime: runtime, stripOrderStore: StripOrderStore(),
+            runtime: runtime, stripOrderStore: StripOrderStore(defaults: TaskbarMemoryDefaults()),
             displayTopologyStore: DisplayTopologyStore(initialSnapshot: topology), spaceStore: store,
             topologySnapshotProvider: { topology }, startCoordinator: { _ in true }
         )
@@ -152,7 +180,7 @@ final class PanelLifecycleTests: XCTestCase {
         let inventory = PanelInventory(.init(windows: [window.id: window], orderedWindowIDs: [window.id]))
         let runtime = AppRuntime(tracker: inventory)
         let orchestrator = TaskbarScreenOrchestrator(
-            runtime: runtime, stripOrderStore: StripOrderStore(),
+            runtime: runtime, stripOrderStore: StripOrderStore(defaults: TaskbarMemoryDefaults()),
             displayTopologyStore: DisplayTopologyStore(initialSnapshot: topology), spaceStore: store,
             topologySnapshotProvider: { topology }, startCoordinator: { _ in true }
         )
@@ -182,6 +210,361 @@ final class PanelLifecycleTests: XCTestCase {
         XCTAssertEqual(inventory.frontmostRefreshes, 1)
         XCTAssertFalse(layoutReadOnMain.withLock { $0 })
     }
+
+    func testPreparedPanelShowsWithCurrentProjectionWhileMembershipIsBlocked() async throws {
+        _ = NSApplication.shared
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let display = try XCTUnwrap(DisplayIdentity.uuidString(for: screen))
+        let desktop = SpaceLayoutSnapshot(orderedSpaceIDs: [1, 2], fullscreenSpaceIDs: [2], currentSpaceID: 1)
+        let fullscreen = SpaceLayoutSnapshot(orderedSpaceIDs: [1, 2], fullscreenSpaceIDs: [2], currentSpaceID: 2)
+        let layouts = Mutex([display: desktop])
+        let held = Mutex(false)
+        let timedOut = Mutex(false)
+        let release = DispatchSemaphore(value: 0)
+        let notifications = NotificationCenter()
+        let store = TaskbarSpaceStore(notifications: notifications,
+            readLayouts: { .success(layouts.withLock { $0 }) },
+            readMemberships: { requests, currentLayouts, _ in
+                let current = currentLayouts[display]?.currentSpaceID ?? 1
+                if current == 1, requests.contains(where: { $0.identity.windowID == 11 }),
+                   held.withLock({ entered in
+                       guard !entered else { return false }
+                       entered = true
+                       return true
+                   }) {
+                    if release.wait(timeout: .now() + 5) == .timedOut { timedOut.withLock { $0 = true } }
+                }
+                return .success(.init(memberships: Dictionary(uniqueKeysWithValues: requests.map { ($0.identity, [current]) }),
+                                      failures: []))
+            })
+        func window(_ title: String, _ number: UInt32) -> WindowRecord {
+            let pid: pid_t = 2_000_000_000
+            return WindowRecord(id: .init(rawValue: title), appID: .init(rawValue: "editor"), pid: pid,
+                bundleIdentifier: nil, title: title, bounds: screen.frame, status: .inactive,
+                cgWindowID: number, isOnDesktop: true, displayUUID: display,
+                actionTarget: WindowActionTarget(element: AXElementKey(e: AXUIElementCreateApplication(pid))))
+        }
+        let old = window("Old", 10)
+        let replacement = window("Replacement", 11)
+        let inventory = PanelInventory(.init(windows: [old.id: old], orderedWindowIDs: [old.id]))
+        let executor = PanelActionRecorder()
+        let runtime = AppRuntime(tracker: inventory, actionExecutor: executor, isAppFrontmost: { _ in false })
+        let topology = ScreenTopologySnapshot(physicalDisplayCount: 1, identifiedDisplayUUIDs: [display],
+            attributionTable: .init(displays: [.init(uuid: display, cgFrame: screen.frame)], primaryUUID: display))
+        let orchestrator = TaskbarScreenOrchestrator(runtime: runtime,
+            stripOrderStore: StripOrderStore(defaults: TaskbarMemoryDefaults()),
+            displayTopologyStore: DisplayTopologyStore(initialSnapshot: topology), spaceStore: store,
+            topologySnapshotProvider: { topology }, startCoordinator: { coordinator in
+                coordinator.setupDockPanel(makeDockPanel: { frame in
+                    DetachedDockPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: true)
+                })
+            }, windowAdjustmentEnabled: false)
+        defer {
+            release.signal()
+            orchestrator.suspendAndRelease()
+            runtime.stop()
+        }
+        runtime.start()
+        orchestrator.start()
+        let coordinator = try XCTUnwrap(orchestrator.units.first?.coordinator)
+        let panel = try XCTUnwrap(coordinator.dockPanel as? DetachedDockPanel)
+        let content = try XCTUnwrap(coordinator.taskbarView?.taskbarContent)
+        func buttons() -> [String] { content.groups.flatMap(\.windows).map(\.id) }
+        await waitUntil { panel.ordered && buttons() == ["Old"] }
+        XCTAssertTrue(panel.ordered)
+        XCTAssertEqual(buttons(), ["Old"])
+
+        layouts.withLock { $0[display] = fullscreen }
+        notifications.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        await waitUntil {
+            coordinator.visibilityState == .fullscreen && !panel.ordered && store.snapshot.layouts[display] == fullscreen
+        }
+        XCTAssertEqual(coordinator.visibilityState, .fullscreen)
+        XCTAssertFalse(panel.ordered)
+        XCTAssertEqual(store.snapshot.layouts[display], fullscreen)
+
+        inventory.subject.send(.init(windows: [replacement.id: replacement], orderedWindowIDs: [replacement.id]))
+        await waitUntil { runtime.snapshot.windows[replacement.id]?.actionIdentity == replacement.actionIdentity }
+        var shownLayouts: [Int?] = []
+        var shownButtons: [[String]] = []
+        panel.onOrderFront = {
+            shownLayouts.append(store.activeLayouts[display]?.currentSpaceID)
+            shownButtons.append(buttons())
+        }
+        layouts.withLock { $0[display] = desktop }
+        notifications.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        await waitUntil { held.withLock { $0 } && panel.ordered }
+        XCTAssertTrue(held.withLock { $0 })
+        XCTAssertTrue(panel.ordered)
+        XCTAssertEqual(shownLayouts, [1])
+        XCTAssertEqual(shownButtons, [[]])
+        XCTAssertEqual(runtime.snapshot.windows[replacement.id]?.actionIdentity, replacement.actionIdentity)
+        content.actions.activate(replacement.actionIdentity)
+        for task in runtime.pendingActionsForTesting { await task.value }
+        XCTAssertEqual(executor.targets.withLock { $0 }, [])
+        XCTAssertFalse(timedOut.withLock { $0 })
+
+        release.signal()
+        await waitUntil { buttons() == ["Replacement"] }
+        let identity = try XCTUnwrap(WindowSpaceIdentity(replacement.actionIdentity))
+        XCTAssertEqual(store.snapshot.layouts[display], desktop)
+        XCTAssertEqual(store.snapshot.memberships[identity], [1])
+        XCTAssertTrue(store.canUseProjection(on: display, renderedSpaceRevision: store.confirmedSpaceRevision))
+        XCTAssertEqual(buttons(), ["Replacement"])
+        content.actions.activate(replacement.actionIdentity)
+        for task in runtime.pendingActionsForTesting { await task.value }
+        XCTAssertEqual(executor.targets.withLock { $0 }, [replacement.actionIdentity])
+    }
+
+    func testPendingPanelShowRejectsLostBindingAndRetries() async throws {
+        _ = NSApplication.shared
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let display = try XCTUnwrap(DisplayIdentity.uuidString(for: screen))
+        var connected = [screen]
+        let coordinator = coordinator(placement: .fixed(displayUUID: display),
+                                      screens: { connected }, mainScreen: { connected.first })
+        defer { coordinator.tearDown() }
+        XCTAssertTrue(coordinator.setupDockPanel(makeDockPanel: { frame in
+            DetachedDockPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: true)
+        }))
+        let panel = try XCTUnwrap(coordinator.dockPanel as? DetachedDockPanel)
+        var frontOrders = 0
+        panel.onOrderFront = { frontOrders += 1 }
+
+        coordinator.applySpaceFullscreen(false, source: "desktop")
+        connected.removeAll()
+        await flushPanelPresentation()
+        XCTAssertEqual(frontOrders, 0)
+        XCTAssertFalse(coordinator.panelsAreVisible)
+        XCTAssertFalse(panel.ordered)
+
+        connected = [screen]
+        coordinator.applyPanelVisibility()
+        await flushPanelPresentation()
+        XCTAssertEqual(frontOrders, 1)
+        XCTAssertTrue(panel.ordered)
+
+        coordinator.applySpaceFullscreen(true, source: "fullscreen")
+        coordinator.applySpaceFullscreen(false, source: "desktop")
+        coordinator.applySpaceFullscreen(true, source: "fullscreen-again")
+        await flushPanelPresentation()
+        XCTAssertEqual(frontOrders, 1)
+        XCTAssertFalse(panel.ordered)
+    }
+
+    func testNewSpaceEventRevokesPendingShowUntilFreshLayout() async throws {
+        _ = NSApplication.shared
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let display = try XCTUnwrap(DisplayIdentity.uuidString(for: screen))
+        let desktop = SpaceLayoutSnapshot(orderedSpaceIDs: [1, 2], fullscreenSpaceIDs: [2], currentSpaceID: 1)
+        let fullscreen = SpaceLayoutSnapshot(orderedSpaceIDs: [1, 2], fullscreenSpaceIDs: [2], currentSpaceID: 2)
+        let topology = ScreenTopologySnapshot(physicalDisplayCount: 1, identifiedDisplayUUIDs: [display],
+            attributionTable: .init(displays: [.init(uuid: display, cgFrame: screen.frame)], primaryUUID: display))
+        for freshLayout in [fullscreen, desktop] {
+            let layout = Mutex(fullscreen)
+            let holdNext = Mutex(false)
+            let reading = Mutex(false)
+            let release = DispatchSemaphore(value: 0)
+            let notifications = NotificationCenter()
+            let store = TaskbarSpaceStore(notifications: notifications, readLayouts: {
+                let hold = holdNext.withLock {
+                    defer { $0 = false }
+                    return $0
+                }
+                if hold {
+                    reading.withLock { $0 = true }
+                    _ = release.wait(timeout: .now() + 5)
+                }
+                return .success([display: layout.withLock { $0 }])
+            }, readMemberships: { _, _, _ in .success(.init(memberships: [:], failures: [])) })
+            let runtime = AppRuntime(tracker: PanelInventory())
+            var injectEvent = true
+            var frontOrders = 0
+            let orchestrator = TaskbarScreenOrchestrator(runtime: runtime,
+                stripOrderStore: StripOrderStore(defaults: TaskbarMemoryDefaults()),
+                displayTopologyStore: DisplayTopologyStore(initialSnapshot: topology), spaceStore: store,
+                topologySnapshotProvider: { topology }, startCoordinator: { unit in
+                    let existing = unit.onPanelPresentationChanged
+                    unit.onPanelPresentationChanged = { [weak unit] in
+                        existing?()
+                        guard unit?.hasPendingPanelShow == true, injectEvent else { return }
+                        injectEvent = false
+                        DispatchQueue.main.async {
+                            layout.withLock { $0 = freshLayout }
+                            holdNext.withLock { $0 = true }
+                            notifications.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+                        }
+                    }
+                    return unit.setupDockPanel(makeDockPanel: { frame in
+                        let panel = DetachedDockPanel(contentRect: frame, styleMask: .borderless,
+                                                      backing: .buffered, defer: true)
+                        panel.onOrderFront = { frontOrders += 1 }
+                        return panel
+                    })
+                }, windowAdjustmentEnabled: false)
+            defer {
+                release.signal()
+                orchestrator.suspendAndRelease()
+                runtime.stop()
+            }
+            runtime.start()
+            orchestrator.start()
+            let unit = try XCTUnwrap(orchestrator.units.first?.coordinator)
+            await waitUntil { unit.visibilityState == .fullscreen }
+            XCTAssertEqual(unit.visibilityState, .fullscreen)
+            for task in store.pendingWorkForTesting { await task.value }
+
+            layout.withLock { $0 = desktop }
+            notifications.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+            await waitUntil { reading.withLock { $0 } && !injectEvent }
+            XCTAssertTrue(reading.withLock { $0 })
+            XCTAssertFalse(injectEvent)
+            unit.applyPanelVisibility(source: "while-layout-is-held")
+            await flushPanelPresentation()
+            XCTAssertEqual(frontOrders, 0)
+            XCTAssertFalse(unit.panelsAreVisible)
+
+            release.signal()
+            if freshLayout == desktop {
+                await waitUntil { unit.panelsAreVisible }
+                XCTAssertEqual(frontOrders, 1)
+                XCTAssertTrue(unit.panelsAreVisible)
+            } else {
+                await waitUntil { unit.visibilityState == .fullscreen }
+                XCTAssertEqual(unit.visibilityState, .fullscreen)
+                XCTAssertEqual(frontOrders, 0)
+                XCTAssertFalse(unit.panelsAreVisible)
+            }
+        }
+    }
+
+    func testSpaceEventWithUnchangedSnapshotExpiresAbsentOrderWithoutPanels() async {
+        func record(_ id: String, pid: pid_t) -> WindowRecord {
+            WindowRecord(id: .init(rawValue: id), appID: .init(rawValue: id), pid: pid, bundleIdentifier: nil,
+                         title: id, bounds: nil, status: .inactive)
+        }
+        let first = record("a", pid: 41)
+        let second = record("b", pid: 42)
+        let inventory = PanelInventory(.init(windows: [first.id: first, second.id: second],
+                                             orderedWindowIDs: [first.id, second.id]))
+        let runtime = AppRuntime(tracker: inventory)
+        var elapsed: TimeInterval = 1
+        let order = StripOrderStore(defaults: TaskbarMemoryDefaults(), elapsed: { elapsed })
+        let notifications = NotificationCenter()
+        let store = TaskbarSpaceStore(read: { _ in nil }, notifications: notifications, pollInterval: 0)
+        let topology = ScreenTopologySnapshot(physicalDisplayCount: 0, identifiedDisplayUUIDs: [], attributionTable: .empty)
+        let orchestrator = TaskbarScreenOrchestrator(runtime: runtime, stripOrderStore: order,
+            displayTopologyStore: DisplayTopologyStore(initialSnapshot: topology), spaceStore: store,
+            topologySnapshotProvider: { topology }, windowAdjustmentEnabled: false)
+        defer { orchestrator.suspendAndRelease(); runtime.stop() }
+        runtime.start()
+        orchestrator.start()
+        await waitUntil { order.liveOrder == ["a", "b"] }
+        inventory.subject.send(.init(windows: [second.id: second], orderedWindowIDs: [second.id]))
+        await waitUntil { order.hasAbsentRankMemory }
+        XCTAssertEqual(order.liveOrder, ["a", "b"])
+        XCTAssertTrue(order.hasAbsentRankMemory)
+        XCTAssertTrue(orchestrator.units.isEmpty)
+        let unchanged = store.snapshot
+        elapsed += 6
+
+        notifications.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+
+        XCTAssertEqual(store.snapshot, unchanged)
+        XCTAssertEqual(order.liveOrder, ["b"])
+    }
+
+    #if !DESKMOTE_BASE && DESKMOTE_APPS_TEST_HOOKS
+    func testViewModeChooserCancelsOnFullscreenHideAndPanelStop() async throws {
+        _ = NSApplication.shared
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let display = try XCTUnwrap(DisplayIdentity.uuidString(for: screen))
+        let suite = "DeskMote.PanelViewModes.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var launches: [URL] = []
+        let store = makeAppsFixtureStore(defaults: defaults, applicationDirectories: [],
+            openApplication: { url, _ in launches.append(url) })
+        func detached(_ frame: CGRect) -> DetachedDockPanel {
+            DetachedDockPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: true)
+        }
+        let popup = AppsPopupController(makePanel: detached, reduceMotion: { true })
+        let module = AppsModule(store: store, appearance: appsTaskbarAppearance, makePanel: detached,
+            makeMenuItem: TaskbarNativeMenuFactory.actionItem, observeWorkspace: false, reduceMotion: { true },
+            makePopup: { popup })
+        let coordinator = coordinator(placement: .fixed(displayUUID: display), screens: { [screen] }, mainScreen: { screen })
+        coordinator.leadingSlotFactory = makeFullLeadingSlotFactory(module: module)
+        defer { coordinator.tearDown() }
+        XCTAssertTrue(coordinator.setupDockPanel(makeDockPanel: detached))
+        coordinator.presentInitialPanels()
+        coordinator.applySpaceFullscreen(false, source: "desktop")
+        await flushPanelPresentation()
+        XCTAssertTrue(coordinator.panelsAreVisible)
+        let content = try XCTUnwrap(coordinator.taskbarView?.taskbarContent)
+        let apps = try XCTUnwrap(content.subviews.compactMap { $0 as? NSButton }
+            .first { $0.accessibilityIdentifier() == "DeskMote.Apps" })
+
+        func find(_ identifier: String, in view: NSView) -> NSView? {
+            if view.identifier?.rawValue == identifier { return view }
+            return view.subviews.lazy.compactMap { find(identifier, in: $0) }.first
+        }
+        func searchField(in view: NSView) -> NSSearchField? {
+            if let search = view as? NSSearchField { return search }
+            return view.subviews.lazy.compactMap { searchField(in: $0) }.first
+        }
+        func action(_ button: NSButton) throws {
+            XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(button.action), to: button.target, from: button))
+        }
+        func openApps() async throws -> (AppsMenuView, DetachedDockPanel, NSButton) {
+            try action(apps)
+            let panel = try XCTUnwrap(popup.panel as? DetachedDockPanel)
+            let view = try XCTUnwrap(panel.contentView?.subviews.compactMap { $0 as? AppsMenuView }.first)
+            await waitUntil { find("mode", in: view) != nil }
+            let trigger = try XCTUnwrap(find("mode", in: view) as? NSButton)
+            return (view, panel, trigger)
+        }
+
+        let (first, firstPanel, firstTrigger) = try await openApps()
+        let search = try XCTUnwrap(searchField(in: first))
+        let searchFocus = try XCTUnwrap(firstPanel.firstResponder)
+        XCTAssertTrue(searchFocus === search.currentEditor())
+        try action(firstTrigger)
+        let old = try XCTUnwrap(find("mode-option-grid", in: first) as? NSButton)
+        XCTAssertFalse(firstPanel.firstResponder === searchFocus)
+        let beforeHide = firstPanel.responderRequests.count
+        coordinator.applySpaceFullscreen(true, source: "fullscreen")
+        XCTAssertFalse(content.hasExplicitPopup)
+        XCTAssertFalse(popup.isPresented)
+        XCTAssertNil(old.window)
+        XCTAssertFalse(firstPanel.responderRequests.dropFirst(beforeHide).contains(ObjectIdentifier(searchFocus)))
+        XCTAssertFalse(firstPanel.responderRequests.dropFirst(beforeHide).contains(ObjectIdentifier(search)))
+        try action(old)
+        XCTAssertEqual(store.catalogMode, .list)
+
+        coordinator.applySpaceFullscreen(false, source: "desktop-return")
+        await flushPanelPresentation()
+        let (reopened, panel, trigger) = try await openApps()
+        XCTAssertTrue(reopened === first)
+        try action(trigger)
+        let current = try XCTUnwrap(find("mode-option-list", in: reopened) as? NSButton)
+        XCTAssertEqual(current.state, .on)
+        try action(current)
+        XCTAssertNil(current.window)
+        XCTAssertEqual(store.catalogMode, .list)
+
+        let restoredFocus = try XCTUnwrap(panel.firstResponder)
+        try action(trigger)
+        let beforeStop = panel.responderRequests.count
+        reopened.stopMenuActions()
+        XCTAssertNil(current.window)
+        XCTAssertFalse(panel.responderRequests.dropFirst(beforeStop).contains(ObjectIdentifier(restoredFocus)))
+        XCTAssertFalse(panel.responderRequests.dropFirst(beforeStop).contains(ObjectIdentifier(search)))
+        try action(old)
+        XCTAssertEqual(store.catalogMode, .list)
+        XCTAssertTrue(store.pins.isEmpty)
+        XCTAssertTrue(launches.isEmpty)
+    }
+    #endif
 
     func testSuspendedPanelRejectsLaterSpaceVerdict() {
         let coordinator = coordinator()
@@ -453,7 +836,7 @@ final class PanelLifecycleTests: XCTestCase {
         var snapshot = ScreenTopologySnapshot(physicalDisplayCount: 0, identifiedDisplayUUIDs: [], attributionTable: .empty)
         var starts = 0
         let orchestrator = TaskbarScreenOrchestrator(runtime: AppRuntime(tracker: PanelInventory()),
-            stripOrderStore: StripOrderStore(),
+            stripOrderStore: StripOrderStore(defaults: TaskbarMemoryDefaults()),
             displayTopologyStore: DisplayTopologyStore(initialSnapshot: snapshot),
             spaceStore: TaskbarSpaceStore(read: { _ in nil }, notifications: NotificationCenter()),
             topologySnapshotProvider: { snapshot }, startCoordinator: { _ in starts += 1; return true })
@@ -473,7 +856,7 @@ final class PanelLifecycleTests: XCTestCase {
                              screens: @escaping @MainActor () -> [NSScreen] = { [] },
                              mainScreen: @escaping @MainActor () -> NSScreen? = { nil }) -> PanelCoordinator {
         PanelCoordinator(placement: placement, runtime: AppRuntime(tracker: PanelInventory()),
-                         stripOrderStore: StripOrderStore(),
+                         stripOrderStore: StripOrderStore(defaults: TaskbarMemoryDefaults()),
                          displayTopologyStore: DisplayTopologyStore(initialSnapshot: ScreenTopologySnapshot(
                             physicalDisplayCount: 0, identifiedDisplayUUIDs: [], attributionTable: .empty)),
                          screenProvider: screens, mainScreenProvider: mainScreen)
@@ -482,5 +865,11 @@ final class PanelLifecycleTests: XCTestCase {
     private func waitUntil(_ predicate: () -> Bool) async {
         let deadline = ContinuousClock.now + .seconds(2)
         while !predicate(), ContinuousClock.now < deadline { await Task.yield() }
+    }
+
+    private func flushPanelPresentation() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.main.async { continuation.resume() }
+        }
     }
 }

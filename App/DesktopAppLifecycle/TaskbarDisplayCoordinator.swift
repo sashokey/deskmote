@@ -49,6 +49,8 @@ final class TaskbarScreenOrchestrator: NSObject {
     private var topologyRefreshController: DisplayTopologyRefreshController?
     var windowAdjustmentAllowed: () -> Bool = { true }
     private var windowHeightFallback: WindowHeightFallback?
+    private var windowHeightPollingStopped = false
+    private var heightPollingReconciliationScheduled = false
     private let windowAdjustmentDisplays: (() -> [WindowAdjustmentDisplay])?
     private var spaceSubscriptions = Set<AnyCancellable>()
     private weak var transparencySettings: SettingsCoordinator?
@@ -150,12 +152,17 @@ final class TaskbarScreenOrchestrator: NSObject {
         let seedController = makeTopologyRefreshController()
         topologyRefreshController = seedController
         let snapshot = seedController.prepareForTopologyChange()
+        let spaceUpdates = spaceStore.$snapshot.merge(with: spaceStore.activeSpaceChanges.compactMap { [weak spaceStore] in
+            spaceStore?.snapshot
+        })
+        stripOrderStore.trackInventory(snapshots: runtime.$snapshot.eraseToAnyPublisher(),
+                                       spaceSnapshots: spaceUpdates.eraseToAnyPublisher())
+            .store(in: &spaceSubscriptions)
         startSpaceObservation()
         spaceStore.start(snapshots: runtime.$snapshot.eraseToAnyPublisher(), utilityOnActiveSpace: { [weak runtime] id in
             runtime?.utilityWindowOnActiveSpace(id)
         }, windowInvalidations: runtime.windowSpaceInvalidations)
         rebuildUnits(reason: "start", snapshot: snapshot)
-        windowHeightFallback?.start()
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(screenParametersChanged),
@@ -206,6 +213,7 @@ final class TaskbarScreenOrchestrator: NSObject {
         }
         applySpaceLayouts(spaceStore.activeLayouts,
                           displays: PanelDisplayState(snapshot: runtime.snapshot, table: snapshot.attributionTable))
+        scheduleWindowHeightPollingReconciliation()
     }
 
     private func makeUnit(key: String?) -> Unit? {
@@ -223,6 +231,7 @@ final class TaskbarScreenOrchestrator: NSObject {
         coordinator.onAccessoryInteraction = { [weak self] unit, kind in
             self?.admitAccessory(for: unit, kind: kind) ?? false
         }
+        coordinator.onPanelPresentationChanged = { [weak self] in self?.panelPresentationChanged() }
         guard startCoordinator(coordinator) else { return nil }
         return Unit(key: key, coordinator: coordinator)
     }
@@ -278,7 +287,7 @@ final class TaskbarScreenOrchestrator: NSObject {
     }
 
     private func heightFallbackContext(identity: HeightIdentitySource) -> WindowHeightFallbackContext? {
-        guard started, !isSuspended, windowAdjustmentAllowed(),
+        guard started, !isSuspended, !windowHeightPollingStopped, windowAdjustmentAllowed(),
               let revision = spaceStore.heightFallbackLayoutEpoch else { return nil }
         let displays = currentAdjustmentDisplays(identity: identity)
         var desktops: [String: Int] = [:]
@@ -353,7 +362,37 @@ final class TaskbarScreenOrchestrator: NSObject {
     }
 
     func stopWindowHeightPolling() {
+        guard !windowHeightPollingStopped else { return }
+        windowHeightPollingStopped = true
         windowHeightFallback?.stop()
+    }
+
+    private func panelPresentationChanged() {
+        guard !windowHeightPollingStopped, let windowHeightFallback else { return }
+        if !units.contains(where: { $0.coordinator.panelsAreVisible }) {
+            windowHeightFallback.invalidatePendingWork()
+        }
+        scheduleWindowHeightPollingReconciliation()
+    }
+
+    private func scheduleWindowHeightPollingReconciliation() {
+        guard !windowHeightPollingStopped, !heightPollingReconciliationScheduled,
+              windowHeightFallback != nil else { return }
+        heightPollingReconciliationScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.heightPollingReconciliationScheduled = false
+            self.reconcileWindowHeightPolling()
+        }
+    }
+
+    private func reconcileWindowHeightPolling() {
+        guard started, !isSuspended, !windowHeightPollingStopped, let windowHeightFallback else { return }
+        if units.contains(where: { $0.coordinator.panelsAreVisible }) {
+            windowHeightFallback.start()
+        } else if !units.contains(where: { $0.coordinator.hasPendingPanelShow }) {
+            windowHeightFallback.stop()
+        }
     }
 
     private func startSpaceObservation() {
@@ -362,6 +401,11 @@ final class TaskbarScreenOrchestrator: NSObject {
             .removeDuplicates()
         spaceStore.$activeLayouts.combineLatest(displays).sink { [weak self] layouts, displays in
             self?.applySpaceLayouts(layouts, displays: displays)
+        }.store(in: &spaceSubscriptions)
+        spaceStore.panelLayoutConfirmations.sink { [weak self] layouts in
+            guard let self else { return }
+            self.applySpaceLayouts(layouts, displays: PanelDisplayState(
+                snapshot: self.runtime.snapshot, table: self.displayTopologyStore.table))
         }.store(in: &spaceSubscriptions)
         spaceStore.activeSpaceChanges.sink { [weak self] _ in
             guard let self else { return }

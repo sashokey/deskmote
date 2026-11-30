@@ -490,6 +490,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         let ordering: StripOrderStore
         let presenter: TaskbarPresenter
         let spaces: TaskbarSpaceStore
+        private let orderObservation: AnyCancellable
 
         init(width: CGFloat = 800, displayUUID: String? = nil, additionalWindows: Int = 0,
              spaces: TaskbarSpaceStore = TaskbarSpaceStore(
@@ -503,6 +504,8 @@ final class TaskbarBehaviorTests: XCTestCase {
             inventory = BehaviorInventory(desktop)
             runtime = AppRuntime(tracker: inventory,
                 actionExecutor: PlatformActionExecutor(reader: reader, system: desktop, focusBackend: desktop), isAppFrontmost: { [desktop] pid in desktop.app(pid)?.isActive == true })
+            orderObservation = ordering.trackInventory(snapshots: runtime.$snapshot.eraseToAnyPublisher(),
+                                                       spaceSnapshots: spaces.$snapshot.eraseToAnyPublisher())
             view = TaskbarView(frame: CGRect(x: 0, y: 0, width: width, height: 32), popup: popup, contextMenu: menu,
                                delay: { _ in await Task.yield() })
             let attribution: WindowDisplayAttribution.Table = displayUUID == nil ? .empty : .init(displays: [
@@ -516,7 +519,12 @@ final class TaskbarBehaviorTests: XCTestCase {
                 contextMenuVisibilityChanged: { _ in }, system: desktop)
             runtime.start()
         }
-        func stop() { view.taskbarContent.prepareForHiding(); runtime.stop(); defaults.removePersistentDomain(forName: domain) }
+        func stop() {
+            view.taskbarContent.prepareForHiding()
+            orderObservation.cancel()
+            runtime.stop()
+            defaults.removePersistentDomain(forName: domain)
+        }
     }
 
     private func wait(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {

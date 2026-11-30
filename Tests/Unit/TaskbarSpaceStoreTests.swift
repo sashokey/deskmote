@@ -98,6 +98,7 @@ private final class StampPanelFixture {
 
     let clock: Clock
     let ordering: StripOrderStore
+    private let orderObservation: AnyCancellable
     let view = TaskbarView(frame: CGRect(x: 0, y: 0, width: 800, height: 32))
     private let presenter: TaskbarPresenter
     private let domain: String
@@ -115,6 +116,8 @@ private final class StampPanelFixture {
             clock.reads += 1
             return clock.now
         })
+        orderObservation = ordering.trackInventory(snapshots: runtime.$snapshot.eraseToAnyPublisher(),
+                                                   spaceSnapshots: store.$snapshot.eraseToAnyPublisher())
         presenter = TaskbarPresenter(view: view, runtime: runtime, ordering: ordering, topology: topology, spaces: store,
                                      displayUUID: display, backgroundMenu: { _, _ in },
                                      contextMenuVisibilityChanged: { _ in }, applicationName: applicationName)
@@ -122,7 +125,10 @@ private final class StampPanelFixture {
 
     var windows: [TaskbarWindowPresentation] { view.taskbarContent.groups.flatMap(\.windows) }
 
-    func removeDefaults() { defaults.removePersistentDomain(forName: domain) }
+    func stop() {
+        orderObservation.cancel()
+        defaults.removePersistentDomain(forName: domain)
+    }
 }
 
 @MainActor
@@ -177,9 +183,9 @@ private final class StampRefreshFixture {
 
     func stop() {
         outstandingRead?.release.signal()
+        for panel in panels { panel.stop() }
         store.stop()
         runtime.stop()
-        for panel in panels { panel.removeDefaults() }
     }
 }
 
@@ -764,6 +770,9 @@ final class TaskbarSpaceStoreTests: XCTestCase {
         let defaults = UserDefaults(suiteName: domain)!
         defer { defaults.removePersistentDomain(forName: domain) }
         let ordering = StripOrderStore(defaults: defaults)
+        let orderObservation = ordering.trackInventory(snapshots: runtime.$snapshot.eraseToAnyPublisher(),
+                                                       spaceSnapshots: store.$snapshot.eraseToAnyPublisher())
+        defer { orderObservation.cancel() }
         let view = TaskbarView(frame: CGRect(x: 0, y: 0, width: 800, height: 32))
         let topology = DisplayTopologyStore(initialSnapshot: ScreenTopologySnapshot(physicalDisplayCount: 1,
             identifiedDisplayUUIDs: ["left"], attributionTable: .empty))
@@ -1208,6 +1217,8 @@ final class TaskbarSpaceStoreTests: XCTestCase {
         let defaults = UserDefaults(suiteName: domain)!
         defer { defaults.removePersistentDomain(forName: domain) }
         let ordering = StripOrderStore(defaults: defaults)
+        let orderObservation = ordering.trackInventory(snapshots: runtime.$snapshot.eraseToAnyPublisher(),
+                                                       spaceSnapshots: store.$snapshot.eraseToAnyPublisher())
         let topology = DisplayTopologyStore(initialSnapshot: ScreenTopologySnapshot(
             physicalDisplayCount: 2, identifiedDisplayUUIDs: ["left", "right"],
             attributionTable: WindowDisplayAttribution.Table(displays: [
@@ -1227,6 +1238,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
         defer {
             bulkGate.signal()
             destinationGate.signal()
+            orderObservation.cancel()
             store.stop()
             runtime.stop()
             withExtendedLifetime(presenters) {}

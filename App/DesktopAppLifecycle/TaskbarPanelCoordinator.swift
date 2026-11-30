@@ -18,6 +18,9 @@ final class PanelCoordinator: NSObject {
     var lastHideWasForFullscreen = false
     var visibilityState = PanelVisibilityState.unknown
     var panelsAreVisible = false
+    var pendingPanelShowToken: UUID?
+    var hasPendingPanelShow: Bool { pendingPanelShowToken != nil }
+    var onPanelPresentationChanged: (() -> Void)?
     var leadingSlotFactory: TaskbarLeadingSlotFactory?
     var onAccessoryInteraction: ((PanelCoordinator, AccessoryKind) -> Bool)?
 
@@ -71,12 +74,10 @@ final class PanelCoordinator: NSObject {
     func tearDown(source: String = "teardown") {
         guard !isSuspendedForPermissionLoss else { return }
         isSuspendedForPermissionLoss = true
-        panelsAreVisible = false
         visibilityState = .unknown
         displayTopologySubscription?.cancel()
         displayTopologySubscription = nil
-        taskbarPresenter?.setPanelVisible(false)
-        orderDockSurfaceOut(source: source)
+        hidePanel(source: source)
         taskbarPresenter = nil
         dockContentHost = nil
         taskbarView = nil

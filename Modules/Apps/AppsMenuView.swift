@@ -402,7 +402,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     }
 
     private let store: AppsMenuStore
-    private let presentViewModes: (NSMenu, NSView) -> Void
+    private let viewModeTitle: (AppsMenuCatalogMode) -> String
     private let reduceMotion: () -> Bool
     private let runningWindows: (pid_t) -> [AppsWindowAction]
     private let makeMenuItem: AppsMenuItemFactory
@@ -414,6 +414,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     private var pendingQuitFocus: AppsPendingQuitFocus?
     private let dismiss: () -> Void
     private let surface = AppsMenuCanvas()
+    private var viewModeChooser: AppsViewModeChooser?
     private let searchBacking = AppsMenuBox(radius: 16, fill: .white.withAlphaComponent(0.08),
                                           border: .white.withAlphaComponent(0.17))
     private let searchField = NSSearchField()
@@ -590,9 +591,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     private let observeWorkspace: Bool
 
     init(observeWorkspace: Bool = true, makeMenuItem: @escaping AppsMenuItemFactory, frame: CGRect, store: AppsMenuStore,
-         presentViewModes: @escaping (NSMenu, NSView) -> Void = { menu, anchor in
-             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.bounds.maxY + 3), in: anchor)
-         },
+         viewModeTitle: @escaping (AppsMenuCatalogMode) -> String = { $0.title },
          reduceMotion: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion },
          runningWindows: @escaping (pid_t) -> [AppsWindowAction] = { _ in [] },
          buttonTransition: TimeInterval = 0.12, reorderTransition: TimeInterval = 0.16,
@@ -602,7 +601,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
          dismiss: @escaping () -> Void) {
         self.observeWorkspace = observeWorkspace
         self.store = store
-        self.presentViewModes = presentViewModes
+        self.viewModeTitle = viewModeTitle
         self.reduceMotion = reduceMotion
         self.runningWindows = runningWindows
         self.makeMenuItem = makeMenuItem
@@ -693,6 +692,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
         clearPointer()
         stopObservingApplications()
         if window == nil {
+            viewModeChooser?.invalidate()
             runningFooterSettled = false
             stopRunningFooterMotion(settle: true)
             clearRunningFooterAnimations()
@@ -706,6 +706,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
 
     override func viewDidHide() {
         super.viewDidHide()
+        viewModeChooser?.invalidate()
         invalidateRunningQuitIntent()
         clearPointer()
         stopRunningFooterMotion(settle: true)
@@ -744,6 +745,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     fileprivate private(set) var presentationRevision: UInt64 = 0
 
     func prepareForPresentation(size: CGSize) {
+        viewModeChooser?.invalidate()
         invalidateRunningQuitIntent()
         presentationRevision &+= 1
         clearPointer()
@@ -808,6 +810,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
 
     func stopMenuActions() {
         acceptsMenuActions = false
+        viewModeChooser?.invalidate()
         invalidateRunningQuitIntent()
         clearPointer()
         runningFooterSettled = false
@@ -903,6 +906,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
 
     private func rebuildCatalog(position: CGPoint? = nil, reveal identifier: String? = nil,
                                 transition: CatalogTransition = .none) {
+        viewModeChooser?.dismiss()
         let batchClip = !defersCatalogClipUpdates
         if batchClip { defersCatalogClipUpdates = true }
         let previousPins = transition == .pinned || transition == .expand ? pinButtons : [:]
@@ -1579,22 +1583,23 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     }
 
     private func showViewModes(at button: AppsMenuButton) {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        for mode in AppsMenuCatalogMode.allCases {
-            let item = makeMenuItem(mode.title) { [weak self, weak menu] in
-                menu?.cancelTrackingWithoutAnimation()
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, store.catalogMode != mode || category != nil else { return }
-                    store.catalogMode = mode
-                    category = nil
-                    rebuildCatalog(reveal: "mode", transition: .mode)
-                }
-            }
-            item.state = store.catalogMode == mode ? .on : .off
-            menu.addItem(item)
+        guard acceptsMenuActions, query.isEmpty, folderID == nil,
+              let window, button.window === window else { return }
+        clearPointer()
+        let chooser = viewModeChooser ?? AppsViewModeChooser(
+            title: viewModeTitle, buttonTransition: buttonTransition, searchField: searchField
+        ) { [weak self] mode in
+            self?.applyCatalogMode(mode)
         }
-        presentViewModes(menu, button)
+        viewModeChooser = chooser
+        chooser.show(from: button, in: surface, selected: store.catalogMode)
+    }
+
+    private func applyCatalogMode(_ mode: AppsMenuCatalogMode) {
+        guard store.catalogMode != mode || category != nil else { return }
+        store.catalogMode = mode
+        category = nil
+        rebuildCatalog(reveal: "mode", transition: .mode)
     }
 
     private func addHeading(_ title: String, y: CGFloat, to view: NSView) {
@@ -1914,6 +1919,7 @@ private extension AppsMenuView {
 
     func openFolder(_ id: UUID, rename: Bool = false) {
         guard store.pins.contains(where: { $0.id == id && $0.name != nil }) else { return }
+        viewModeChooser?.dismiss()
         folderID = id
         var draft: String?
         if rename, let folder = store.pins.first(where: { $0.id == id }) {
@@ -2814,6 +2820,187 @@ private class AppsMenuCanvas: NSView {
     }
 }
 
+@MainActor
+private final class AppsViewModeChooser {
+    private enum ChoiceCommand {
+        case move(Int), select, cancel, traverse(backward: Bool)
+    }
+
+    private final class Shield: AppsMenuCanvas {
+        override func rightMouseDown(with event: NSEvent) { onClick?() }
+        override func cancelOperation(_ sender: Any?) { onClick?() }
+    }
+
+    private final class Options: AppsMenuCanvas {
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            let background = AppsMenuBox(radius: 8, fill: .windowBackgroundColor, border: .separatorColor)
+            background.autoresizingMask = [.width, .height]
+            background.setAccessibilityElement(false)
+            addSubview(background)
+            identifier = NSUserInterfaceItemIdentifier("mode-chooser")
+            setAccessibilityElement(true)
+            setAccessibilityRole(.group)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func accessibilityChildren() -> [Any]? {
+            subviews.compactMap { $0 as? Choice }
+        }
+
+        override func mouseDown(with event: NSEvent) {}
+    }
+
+    private final class Choice: AppsMenuButton {
+        var onCommand: ((ChoiceCommand, Choice) -> Void)?
+        override var acceptsFirstResponder: Bool { true }
+
+        override func keyDown(with event: NSEvent) {
+            interpretKeyEvents([event])
+        }
+
+        override func moveUp(_ sender: Any?) { onCommand?(.move(-1), self) }
+        override func moveDown(_ sender: Any?) { onCommand?(.move(1), self) }
+        override func insertNewline(_ sender: Any?) { onCommand?(.select, self) }
+        override func insertTab(_ sender: Any?) { onCommand?(.traverse(backward: false), self) }
+        override func insertBacktab(_ sender: Any?) { onCommand?(.traverse(backward: true), self) }
+        override func cancelOperation(_ sender: Any?) { onCommand?(.cancel, self) }
+
+        override func insertText(_ insertString: Any) {
+            if (insertString as? String) == " " { onCommand?(.select, self) }
+            else { super.insertText(insertString) }
+        }
+    }
+
+    private let shield = Shield()
+    private let list = Options(frame: .zero)
+    private let selectionMark = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)
+    private let onSelection: (AppsMenuCatalogMode) -> Void
+    private var choices: [(mode: AppsMenuCatalogMode, button: Choice)] = []
+    private var preferredWidth: CGFloat = 138
+    private weak var searchField: NSSearchField?
+    private weak var presentationWindow: NSWindow?
+    private weak var priorFocus: NSResponder?
+
+    init(title: (AppsMenuCatalogMode) -> String, buttonTransition: TimeInterval, searchField: NSSearchField,
+         onSelection: @escaping (AppsMenuCatalogMode) -> Void) {
+        self.searchField = searchField
+        self.onSelection = onSelection
+        shield.setAccessibilityElement(false)
+        shield.onClick = { [weak self] in self?.dismiss() }
+        shield.addSubview(list)
+        for mode in AppsMenuCatalogMode.allCases {
+            let button = Choice(title: title(mode), buttonTransition: buttonTransition) { [weak self] sender in
+                self?.select(mode, sender: sender)
+            }
+            button.usesNativeContent = true
+            button.font = .systemFont(ofSize: 13)
+            button.alignment = .left
+            button.imagePosition = .imageTrailing
+            button.cell?.lineBreakMode = .byTruncatingTail
+            button.focusRingType = .default
+            button.identifier = NSUserInterfaceItemIdentifier("mode-option-\(mode.rawValue)")
+            button.setAccessibilityElement(true)
+            button.setAccessibilityRole(.radioButton)
+            button.setAccessibilityValue(0)
+            button.onCommand = { [weak self] command, sender in self?.handle(command, from: sender) }
+            list.addSubview(button)
+            choices.append((mode, button))
+            preferredWidth = max(preferredWidth, ceil(button.fittingSize.width) + 36)
+        }
+    }
+
+    func show(from anchor: AppsMenuButton, in surface: NSView, selected: AppsMenuCatalogMode) {
+        guard let window = surface.window, anchor.window === window, anchor.isDescendant(of: surface) else { return }
+        if shield.superview != nil {
+            dismiss()
+            return
+        }
+        let bounds = surface.bounds
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        if shield.frame != bounds { shield.frame = bounds }
+        let anchorFrame = surface.convert(anchor.bounds, from: anchor)
+        let width = min(preferredWidth, bounds.width)
+        let height = min(CGFloat(choices.count) * 27 + 12, bounds.height)
+        let x = min(max(anchorFrame.minX, bounds.minX), bounds.maxX - width)
+        let below = anchorFrame.maxY + 3
+        let preferredY = below + height <= bounds.maxY ? below : anchorFrame.minY - height - 3
+        let y = min(max(bounds.minY, preferredY), bounds.maxY - height)
+        let frame = CGRect(x: x, y: y, width: width, height: height)
+        if list.frame != frame { list.frame = frame }
+        list.setAccessibilityLabel(anchor.title)
+        let padding = min(6, width / 4, height / 4)
+        let rowHeight = (height - 2 * padding) / CGFloat(choices.count)
+        for (index, choice) in choices.enumerated() {
+            let row = CGRect(x: padding, y: padding + CGFloat(index) * rowHeight,
+                             width: width - 2 * padding, height: rowHeight)
+            if choice.button.frame != row { choice.button.frame = row }
+            choice.button.advanceBinding()
+            let state: NSControl.StateValue = choice.mode == selected ? .on : .off
+            if choice.button.state != state {
+                choice.button.state = state
+                choice.button.setAccessibilityValue(state == .on ? 1 : 0)
+            }
+            let image = state == .on ? selectionMark : nil
+            if choice.button.image !== image { choice.button.image = image }
+        }
+        if let editor = searchField?.currentEditor(), window.firstResponder === editor {
+            priorFocus = searchField
+        } else {
+            priorFocus = window.firstResponder
+        }
+        presentationWindow = window
+        surface.addSubview(shield)
+        if let choice = choices.first(where: { $0.mode == selected }) {
+            window.makeFirstResponder(choice.button)
+        }
+    }
+
+    func dismiss() { remove(restoringFocus: true) }
+
+    func invalidate() { remove(restoringFocus: false) }
+
+    private func remove(restoringFocus: Bool) {
+        guard shield.superview != nil else { return }
+        let window = presentationWindow
+        let ownedFocus = (window?.firstResponder as? NSView)?.isDescendant(of: list) == true
+        let previous = priorFocus as? NSView
+        presentationWindow = nil
+        priorFocus = nil
+        if ownedFocus { window?.makeFirstResponder(nil) }
+        shield.removeFromSuperview()
+        if restoringFocus, ownedFocus, let window, window.isKeyWindow, let previous,
+           previous.window === window, previous.acceptsFirstResponder, !previous.isHiddenOrHasHiddenAncestor {
+            window.makeFirstResponder(previous)
+        }
+    }
+
+    private func select(_ mode: AppsMenuCatalogMode, sender: AppsMenuButton) {
+        guard let window = presentationWindow, sender.window === window, sender.superview === list else { return }
+        dismiss()
+        onSelection(mode)
+    }
+
+    private func handle(_ command: ChoiceCommand, from sender: Choice) {
+        guard let window = presentationWindow, sender.window === window,
+              let index = choices.firstIndex(where: { $0.button === sender }) else { return }
+        switch command {
+        case .move(let offset):
+            let next = (index + choices.count + offset) % choices.count
+            window.makeFirstResponder(choices[next].button)
+        case .select:
+            if let action = sender.action { NSApp.sendAction(action, to: sender.target, from: sender) }
+        case .cancel:
+            dismiss()
+        case .traverse(let backward):
+            dismiss()
+            if backward { window.selectPreviousKeyView(nil) }
+            else { window.selectNextKeyView(nil) }
+        }
+    }
+}
+
 private final class AppsAllDocument: AppsMenuCanvas {
     var catalogAccessibilityChildren: (() -> [Any]?)?
 
@@ -2981,7 +3168,7 @@ private final class AppsMenuRunningTooltip: NSGlassEffectView {
     }
 }
 
-private final class AppsMenuButton: NSButton {
+private class AppsMenuButton: NSButton {
     enum Style {
         case standard, pinned, running, glassRow
     }

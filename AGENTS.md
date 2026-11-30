@@ -198,6 +198,8 @@ After foreground Quit, restore Search for apps once on the same presentation aft
 
 Reuse one prepared `AppsMenuView` per panel. Release cache on display disconnect. Cold click shows container before loading catalog. Reset search and transient menu state on reuse. Warm open shows current snapshot. Request refresh when opening animation settles or after present with Reduce Motion. Cancel pending refresh on close. On List, Category or Grid switch, reconcile visible content and hover once at final scroll position. Keep AppKit scroll reflection active. Retain last rendered List bitmap while detached. Refresh on actual window scale or appearance change, or source artwork change. Preserve 190 ms open/close animations and Reduce Motion. Slide prepared view vertically, hit-test visible portion at current position, reverse from there on early close. Cover cold/warm open, in-motion click, close and reopen. Isolate catalog fixtures from shared preferences.
 
+Reuse one in-panel View chooser per prepared Apps view. Apply choices synchronously and reject presses from an earlier chooser presentation. Dismiss the chooser during Search, folder presentation and catalog rebuild. Invalidate it when popup actions stop. Restore only a valid prior responder in the active panel. Use the Search control when its field editor previously held focus.
+
 ## Accessibility startup and runtime
 
 On normal installed launch without Accessibility grant, remain accessory app and request only native system prompt. Poll for grant without opening DeskMote guide or repeating prompt. Elapsed time, initial denial or missing grant doesn't prove broken permission record. Late grant starts taskbar once in same process. Quit while waiting prevents later grant from starting taskbar.
@@ -236,6 +238,8 @@ Land each completed AX read and release PID before reading next app. A slow app 
 
 On launch retry with empty or unread AX result, skip full CG list. Use fresh managed Space layout for panel visibility independent of window membership. Desktop shows panel immediately on its display. Full Screen and Split View hide it there. Stale fullscreen CG image cannot override confirmed Desktop return. Request one targeted refresh via existing inventory and show returning window button after confirming current membership. Diagnose layout confirmation, panel show and button projection separately. Old path delayed panel about one second waiting for stale fullscreen evidence.
 
+Track shared window order through inventory and Space publications. Suspend button projection, layout and icon work on hidden panels. Prepare the view from committed state before ordering it front. Admit external buttons and actions only with current projection evidence.
+
 Use ordinary AppKit Space collection behavior and transient Mission Control hiding. Removed service-Space `pin` often reported `spaceNotVisible` despite AppKit showing panel. Keep it out of panel and popup lifecycle. Leave native Dock preferences and placement to macOS and user.
 
 Use workspace and AX notifications to update inventory and focus. Refresh affected process or window. Keep system-focus check for tracked helper families. Schedule zero recurring window or Space reads while settled. Preserve focused-window identity when stale command or blocked read finishes.
@@ -263,6 +267,8 @@ May cache unresolved app icons between renders. Invalidate unresolved result on 
 ## Window height and native Fill
 
 Only 200 ms window scan triggers height correction. Existing scan queue owns timer and CG snapshots. Existing serial AX worker uses latest valid snapshot and never replays superseded rows. Eligible window top is exactly visible work area top or that top plus visible panel height. Window bottom crosses panel top. Use current width for AXSize or preserve X and size for AXPosition. Validate the exact owning display, Desktop and window identity. Require successful AX prerequisites for each correction. No input observation, cooldown or audits of CG-negative windows. Preserve corrected frame on quit.
+
+Start height polling when the first Desktop panel is shown. Coalesce visibility handoffs. Invalidate pending captures and AX work when the last shown panel hides. Stop after any pending show settles with every panel hidden.
 
 Allow one height correction exception to input observation and direct input-state ownership rules. Read left mouse button state once at start of each 200 ms tick via `CGEventSource.buttonState(.combinedSessionState, button: .left)`. If down, return before any other tick work.
 

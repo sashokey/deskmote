@@ -3,7 +3,7 @@ import Combine
 import Foundation
 import XCTest
 
-private final class CrossDisplayMemoryDefaults: UserDefaults, @unchecked Sendable {
+final class TaskbarMemoryDefaults: UserDefaults, @unchecked Sendable {
     private var memory: [String: Any] = [:]
 
     override func object(forKey defaultName: String) -> Any? { memory[defaultName] }
@@ -43,10 +43,76 @@ private final class CrossDisplayContextMenu: TaskbarContextMenuPresenting {
 
 @MainActor
 final class PresenterCrossDisplayRegressionTests: XCTestCase {
+    func testHiddenPanelCoalescesProjectionAndIconsOnShow() async throws {
+        let id = WindowID(rawValue: "window-0")
+        let initial = try XCTUnwrap(makeSnapshot(remoteTitleVersion: 0).windows[id])
+        func snapshot(title: String) -> DockSnapshot {
+            var record = initial
+            record.title = title
+            return DockSnapshot(windows: [id: record], orderedWindowIDs: [id])
+        }
+
+        let inventory = CrossDisplayInventory(snapshot(title: "Initial taskbar document"))
+        let runtime = AppRuntime(tracker: inventory)
+        let ordering = StripOrderStore(defaults: TaskbarMemoryDefaults())
+        let spaces = TaskbarSpaceStore(read: { _ in nil }, notifications: NotificationCenter(), pollInterval: 0)
+        let view = TaskbarView(frame: CGRect(x: 0, y: 0, width: 800, height: 32),
+                               popup: CrossDisplayPopup(), contextMenu: CrossDisplayContextMenu())
+        let icons = AppIconResolver(notifications: NotificationCenter())
+        var nameRequests = 0
+        let presenter = TaskbarPresenter(view: view, runtime: runtime, ordering: ordering,
+            topology: DisplayTopologyStore(initialSnapshot: .init(physicalDisplayCount: 1,
+                identifiedDisplayUUIDs: [], attributionTable: .empty)), spaces: spaces, displayUUID: nil,
+            backgroundMenu: { _, _ in }, contextMenuVisibilityChanged: { _ in }, icons: icons,
+            applicationName: { _ in nameRequests += 1; return "Fixture" })
+        let content = view.taskbarContent
+        var iconRequests = 0
+        content.iconProvider = { _ in iconRequests += 1; return nil }
+        runtime.start()
+        defer { presenter.setPanelVisible(false); runtime.stop() }
+        await waitUntil { content.buttonViews.count == 1 }
+        await flushPresenterQueue()
+        let original = content.layoutResult
+        nameRequests = 0
+        iconRequests = 0
+
+        presenter.setPanelVisible(false)
+        for title in ["Intermediate title", "Newest taskbar document"] {
+            inventory.values.send(snapshot(title: title))
+            icons.changes.send()
+            await waitUntil { runtime.snapshot.windows[id]?.title == title }
+        }
+        view.setFrameSize(CGSize(width: 100, height: 32))
+        view.layoutSubtreeIfNeeded()
+        await flushPresenterQueue()
+        XCTAssertEqual(nameRequests, 0)
+        XCTAssertEqual(iconRequests, 0)
+        XCTAssertEqual(content.layoutResult, original)
+
+        presenter.setPanelVisible(true)
+        XCTAssertEqual(content.buttonViews.values.first?.title, "Newest taskbar document")
+        XCTAssertEqual(content.bounds.width, 100)
+        XCTAssertNotEqual(content.layoutResult, original)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(content.layoutResult.buttons.first).frame.maxX, content.bounds.maxX)
+        XCTAssertEqual(nameRequests, 1)
+        XCTAssertEqual(iconRequests, 1)
+
+        nameRequests = 0
+        iconRequests = 0
+        icons.changes.send()
+        presenter.setPanelVisible(false)
+        presenter.setPanelVisible(true)
+        XCTAssertEqual(nameRequests, 1)
+        XCTAssertEqual(iconRequests, 1)
+        await flushPresenterQueue()
+        XCTAssertEqual(nameRequests, 1)
+        XCTAssertEqual(iconRequests, 1)
+    }
+
     func testHiddenPresenterDoesNotReloadButtonsForAnotherDisplaysTitleChanges() async {
         let inventory = CrossDisplayInventory(makeSnapshot(remoteTitleVersion: 0))
         let runtime = AppRuntime(tracker: inventory)
-        let ordering = StripOrderStore(defaults: CrossDisplayMemoryDefaults(), bootTimeProvider: { 1 })
+        let ordering = StripOrderStore(defaults: TaskbarMemoryDefaults(), bootTimeProvider: { 1 })
         let topology = DisplayTopologyStore(initialSnapshot: .init(physicalDisplayCount: 2,
             identifiedDisplayUUIDs: ["fixture", "remote"], attributionTable: .init(displays: [
                 .init(uuid: "fixture", cgFrame: CGRect(x: 0, y: 0, width: 1920, height: 1080)),

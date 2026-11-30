@@ -25,7 +25,8 @@ final class TaskbarPresenter {
     private var liveIDs: [String] = []
     private var renderedSpaceRevision: UInt64 = 0
     private var renderedNameGeneration: UInt64?
-    private var panelAllowsWindowActions = true
+    private var panelIsVisible: Bool
+    private var panelAllowsWindowActions: Bool
     private let panelInvalidations = PassthroughSubject<Void, Never>()
     private var closeBatch: CloseBatch?
 
@@ -34,13 +35,16 @@ final class TaskbarPresenter {
          backgroundMenu: @escaping (NSEvent, NSView) -> Void,
          contextMenuVisibilityChanged: @escaping (Bool) -> Void,
          icons: AppIconResolver = .shared, system: any WindowSystemAccess = NativeWindowSystem(),
-         applicationName: (@MainActor (StripItem) -> String)? = nil) {
+         applicationName: (@MainActor (StripItem) -> String)? = nil, initiallyVisible: Bool = true) {
         self.view = view
         self.runtime = runtime
         self.ordering = ordering
         self.topology = topology
         self.spaces = spaces
         self.displayUUID = displayUUID
+        panelIsVisible = initiallyVisible
+        panelAllowsWindowActions = initiallyVisible
+        view.taskbarContent.setPresentationSuspended(!initiallyVisible)
         self.applicationName = applicationName ?? { item in
             if let bundleID = item.bundleIdentifier {
                 return AppDisplayNameResolver.displayName(for: bundleID, origin: item.resourceOrigin)
@@ -107,8 +111,7 @@ final class TaskbarPresenter {
             .removeDuplicates(by: { [weak self] previous, current in
                 guard let self, previous == current,
                       let renderedNameGeneration = self.renderedNameGeneration,
-                      !self.runtime.hasRegisteredUtilityWindows,
-                      !self.ordering.hasAbsentRankMemory else { return false }
+                      !self.runtime.hasRegisteredUtilityWindows else { return false }
                 return renderedNameGeneration == AppDisplayNameResolver.cacheGeneration
             })
             .sink { [weak self] _ in self?.scheduleRefresh() }
@@ -119,6 +122,7 @@ final class TaskbarPresenter {
     }
 
     private var refreshScheduled = false
+    private var refreshGeneration: UInt64 = 0
     private var iconsDirty = false
     private var renderedOnlyLiveUtility = false
 
@@ -198,23 +202,37 @@ final class TaskbarPresenter {
     }
 
     func setPanelVisible(_ visible: Bool) {
-        guard panelAllowsWindowActions != visible else { return }
-        panelAllowsWindowActions = visible
-        if !visible { panelInvalidations.send() }
+        guard panelIsVisible != visible else { return }
+        panelIsVisible = visible
+        panelAllowsWindowActions = false
+        refreshGeneration &+= 1
+        refreshScheduled = false
+        guard visible else {
+            view?.taskbarContent.setPresentationSuspended(true)
+            panelInvalidations.send()
+            return
+        }
+        view?.layoutSubtreeIfNeeded()
+        view?.taskbarContent.setPresentationSuspended(false)
+        refresh()
+        view?.taskbarContent.layoutSubtreeIfNeeded()
+        panelAllowsWindowActions = panelIsVisible
     }
 
     private func scheduleRefresh(refreshIcons: Bool = false) {
         iconsDirty = iconsDirty || refreshIcons
-        guard !refreshing, !refreshScheduled else { return }
+        guard panelIsVisible, !refreshing, !refreshScheduled else { return }
         refreshScheduled = true
+        let generation = refreshGeneration
         DispatchQueue.main.async { [weak self] in
-            self?.refreshScheduled = false
-            self?.refresh()
+            guard let self, self.panelIsVisible, self.refreshGeneration == generation else { return }
+            self.refreshScheduled = false
+            self.refresh()
         }
     }
 
     private func refresh() {
-        guard !refreshing, let view else { return }
+        guard panelIsVisible, !refreshing, let view else { return }
         refreshing = true
         let refreshIcons = iconsDirty
         iconsDirty = false
@@ -225,7 +243,6 @@ final class TaskbarPresenter {
         let items = StripItem.openWindows(from: runtime.snapshot)
         liveIDs = items.map(\.id)
         let keys = Dictionary(items.map { ($0.id, $0.applicationKey) }, uniquingKeysWith: { first, _ in first })
-        ordering.sync(current: liveIDs, appKeyOf: keys)
         let order = TaskbarGroupOrdering.contiguous(ordering.reconciled(current: liveIDs, appKeyOf: keys), appKeys: keys)
         let confirmedSpaceRevision = spaces.confirmedSpaceRevision
         let permitsExternal = allowsExternalProjection(revision: confirmedSpaceRevision)

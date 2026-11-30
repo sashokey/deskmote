@@ -5,6 +5,10 @@ import XCTest
 
 @MainActor
 final class AppsMenuViewTests: XCTestCase {
+    private final class FocusView: NSView {
+        override var acceptsFirstResponder: Bool { true }
+    }
+
     private final class PointerPanel: NSPanel {
         var pointer = CGPoint.zero
         var simulatedBackingScale: CGFloat?
@@ -1711,18 +1715,13 @@ final class AppsMenuViewTests: XCTestCase {
         for scale in [1.0, 2.0] as [CGFloat] {
             let fixture = try makeCatalog(names: names, readIcon: { _ in NSImage(size: CGSize(width: 64, height: 64)) })
             defer { fixture.cleanUp() }
-            var selected = "Grid"
             let frame = CGRect(x: 0, y: 0, width: scale == 1 ? 642 : 600, height: 676)
             let panel = PointerPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
             panel.simulatedBackingScale = scale
             panel.isReleasedWhenClosed = false
             defer { panel.close() }
-            let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem, frame: frame, store: fixture.store, presentViewModes: { menu, _ in
-                guard let item = menu.items.first(where: { $0.title == selected }), let action = item.action else {
-                    return XCTFail("Missing mode \(selected)")
-                }
-                XCTAssertTrue(NSApp.sendAction(action, to: item.target, from: item))
-            }, reduceMotion: { true }) {}
+            let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
+                                    frame: frame, store: fixture.store, reduceMotion: { true }) {}
             panel.contentView = view
             try await waitForButton(names[0], in: view)
             let readyDeadline = ContinuousClock.now + .seconds(2)
@@ -1731,12 +1730,13 @@ final class AppsMenuViewTests: XCTestCase {
             XCTAssertEqual(view.preparedViewModes, Set(AppsMenuCatalogMode.allCases))
             for iteration in 0..<12 {
                 let from = iteration.isMultiple(of: 2) ? "List" : "Grid"
-                selected = iteration.isMultiple(of: 2) ? "Grid" : "List"
+                let mode: AppsMenuCatalogMode = iteration.isMultiple(of: 2) ? .grid : .list
+                let selected = mode.rawValue.capitalized
                 let control = try XCTUnwrap(button("View: \(from)", in: view))
                 let start = ContinuousClock.now
-                XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(control.action), to: control.target, from: control))
-                let deadline = start + .seconds(2)
-                while button("View: \(selected)", in: view) == nil, ContinuousClock.now < deadline { await Task.yield() }
+                try dispatchModeControl(control)
+                try dispatchModeControl(try modeOption(mode, in: view))
+                XCTAssertEqual(fixture.store.catalogMode, mode)
                 view.layoutSubtreeIfNeeded()
                 let duration = start.duration(to: .now).components
                 XCTAssertNotNil(button("View: \(selected)", in: view))
@@ -1761,14 +1761,13 @@ final class AppsMenuViewTests: XCTestCase {
         let last = try XCTUnwrap(apps.first { $0.name == names[89] })
         fixture.store.pin(first)
         let pin = try XCTUnwrap(fixture.store.pins.first)
-        let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem, frame: CGRect(x: 0, y: 0, width: 642, height: 676), store: fixture.store,
-                                presentViewModes: { menu, _ in
-            if let item = menu.items.first(where: { $0.title == "Grid" }), let action = item.action {
-                XCTAssertTrue(NSApp.sendAction(action, to: item.target, from: item))
-            } else {
-                XCTFail("Missing Grid menu item")
-            }
-        }) {}
+        let frame = CGRect(x: 0, y: 0, width: 642, height: 676)
+        let panel = PointerPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: true)
+        panel.isReleasedWhenClosed = false
+        defer { panel.close() }
+        let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
+                                frame: frame, store: fixture.store) {}
+        panel.contentView = view
         try await waitForButton("View: List", in: view)
         let deadline = ContinuousClock.now + .seconds(2)
         while catalogButton(first.id, in: view) == nil, ContinuousClock.now < deadline { await Task.yield() }
@@ -1777,7 +1776,8 @@ final class AppsMenuViewTests: XCTestCase {
             $0.identifier?.rawValue == "pin-\(pin.id)"
         })
         let toggle = try XCTUnwrap(button("View: List", in: view))
-        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(toggle.action), to: toggle.target, from: toggle))
+        try dispatchModeControl(toggle)
+        try dispatchModeControl(try modeOption(.grid, in: view))
         try await waitForButton("View: Grid", in: view)
         let gridHost = try XCTUnwrap(catalogButton(first.id, in: view)?.superview)
         XCTAssertTrue(listHost === gridHost)
@@ -2131,58 +2131,290 @@ final class AppsMenuViewTests: XCTestCase {
         XCTAssertNotNil(button("View: Grid", in: view))
     }
 
-    func testViewModeDefersLayoutUntilAfterTrackingAndReusesList() async throws {
-        let fixture = try makeCatalog()
+    func testViewModeAppliesImmediatelyAndReusesList() async throws {
+        var launched: [URL] = []
+        let fixture = try makeCatalog(openApplication: { url, _ in launched.append(url) })
         defer { fixture.cleanUp() }
-        var selectedMode = "Grid"
-        let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem, frame: CGRect(x: 0, y: 0, width: 642, height: 676), store: fixture.store,
-                                presentViewModes: { menu, anchor in
-            guard let item = menu.items.first(where: { $0.title == selectedMode }), let action = item.action else {
-                XCTFail("Missing menu item")
-                return
-            }
-            XCTAssertTrue(NSApp.sendAction(action, to: item.target, from: item))
-            XCTAssertNotNil(anchor.superview)
-            XCTAssertNotEqual(fixture.store.catalogMode.rawValue, selectedMode.lowercased())
-        }) {}
+        let frame = CGRect(x: 0, y: 0, width: 642, height: 676)
+        let panel = PointerPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: true)
+        panel.isReleasedWhenClosed = false
+        defer { panel.close() }
+        let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
+            frame: frame, store: fixture.store, reduceMotion: { true }) {}
+        panel.contentView = view
         try await waitForButton("Café Viewer", in: view)
         let originalRow = try XCTUnwrap(button("Café Viewer", in: view))
-        let all = try XCTUnwrap(originalRow.superview)
+        let host = try XCTUnwrap(originalRow.superview)
+        let trigger = try XCTUnwrap(button("View: List", in: view))
+        #if DESKMOTE_APPS_TEST_HOOKS
+        let before = view.catalogClipReconciliationCount
+        #endif
 
-        try XCTUnwrap(button("View: List", in: view)).performClick(nil)
-        try await waitForButton("View: Grid", in: view)
+        try dispatchModeControl(trigger)
+        let chooser = try XCTUnwrap(viewWithIdentifier("mode-chooser", in: view))
+        let choices = descendants(of: chooser, as: NSButton.self)
+        XCTAssertEqual(choices.count, 3)
+        XCTAssertEqual(choices.filter { $0.state == .on }.map(\.title), ["List"])
+        XCTAssertEqual(fixture.store.catalogMode, .list)
+        XCTAssertNotNil(trigger.superview)
+        #if DESKMOTE_APPS_TEST_HOOKS
+        XCTAssertEqual(view.catalogClipReconciliationCount, before)
+        #endif
+        try dispatchModeControl(try modeOption(.grid, in: view))
+        XCTAssertNil(chooser.window)
+        XCTAssertEqual(fixture.store.catalogMode, .grid)
+        XCTAssertEqual(fixture.defaults.string(forKey: "deskmote.appsMenu.catalogMode"), "grid")
+        #if DESKMOTE_APPS_TEST_HOOKS
+        XCTAssertEqual(view.catalogClipReconciliationCount - before, 1)
+        #endif
         let gridTile = try XCTUnwrap(button("Café Viewer", in: view))
         XCTAssertFalse(originalRow === gridTile)
-        XCTAssertTrue(gridTile.superview === all)
+        XCTAssertTrue(gridTile.superview === host)
 
-        selectedMode = "List"
-        try XCTUnwrap(button("View: Grid", in: view)).performClick(nil)
-        try await waitForButton("View: List", in: view)
+        try dispatchModeControl(try XCTUnwrap(button("View: Grid", in: view)))
+        XCTAssertTrue(viewWithIdentifier("mode-chooser", in: view) === chooser)
+        let reopened = descendants(of: chooser, as: NSButton.self)
+        XCTAssertEqual(reopened.map(ObjectIdentifier.init), choices.map(ObjectIdentifier.init))
+        XCTAssertEqual(reopened.filter { $0.state == .on }.map(\.title), ["Grid"])
+        try dispatchModeControl(try modeOption(.list, in: view))
         XCTAssertTrue(originalRow === button("Café Viewer", in: view))
 
-        let app = try XCTUnwrap(fixture.store.installedApplications().first)
-        fixture.store.pin(app)
-        selectedMode = "Grid"
-        try XCTUnwrap(button("View: List", in: view)).performClick(nil)
-        try await waitForButton("View: Grid", in: view)
+        fixture.store.pin(try XCTUnwrap(fixture.store.installedApplications().first))
+        let pins = fixture.store.pins
+        try dispatchModeControl(try XCTUnwrap(button("View: List", in: view)))
+        try dispatchModeControl(try modeOption(.grid, in: view))
+        XCTAssertEqual(fixture.store.catalogMode, .grid)
         XCTAssertTrue(descendants(of: view, as: NSButton.self).contains {
             $0.identifier?.rawValue.hasPrefix("pin-") == true
         })
+
+        try dispatchModeControl(try XCTUnwrap(button("View: Grid", in: view)))
+        try dispatchModeControl(try modeOption(.category, in: view))
+        try dispatchModeControl(try XCTUnwrap(button("Other", in: view)))
+        XCTAssertNotNil(viewWithIdentifier("category-back", in: view))
+        try dispatchModeControl(try XCTUnwrap(button("View: Category", in: view)))
+        try dispatchModeControl(try modeOption(.category, in: view))
+        XCTAssertNil(viewWithIdentifier("category-back", in: view))
+        XCTAssertNotNil(button("Other", in: view))
+        XCTAssertEqual(fixture.store.catalogMode, .category)
+        XCTAssertEqual(fixture.store.pins, pins)
+        XCTAssertTrue(launched.isEmpty)
+    }
+
+    #if DESKMOTE_APPS_TEST_HOOKS
+    func testViewModeIgnoresDetachedChoiceAndReusesValidControl() async throws {
+        let fixture = try makeCatalog()
+        defer { fixture.cleanUp() }
+        let frame = CGRect(x: 0, y: 0, width: 642, height: 676)
+        let panel = PointerPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: true)
+        panel.isReleasedWhenClosed = false
+        defer { panel.close() }
+        let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
+            frame: frame, store: fixture.store, reduceMotion: { true }) {}
+        panel.contentView = view
+        try await waitForButton("View: List", in: view)
+        let trigger = try XCTUnwrap(button("View: List", in: view))
+        let triggerAction = try XCTUnwrap(trigger.action)
+        let originalPreference = fixture.defaults.string(forKey: "deskmote.appsMenu.catalogMode")
+        let escape = try modeKey(53, characters: "\u{1b}", panel: panel)
+
+        try dispatchModeControl(trigger)
+        let choice = try modeOption(.grid, in: view)
+        let choiceAction = try XCTUnwrap(choice.action)
+        panel.firstResponder?.keyDown(with: escape)
+        XCTAssertNil(choice.window)
+        try dispatchModeControl(choice)
+        XCTAssertEqual(fixture.store.catalogMode, .list)
+        XCTAssertEqual(fixture.defaults.string(forKey: "deskmote.appsMenu.catalogMode"), originalPreference)
+
+        try dispatchModeControl(trigger)
+        XCTAssertTrue(try modeOption(.grid, in: view) === choice)
+        var tracked = false
+        view.withTrackedPressForTest(on: choice) {
+            tracked = true
+            panel.firstResponder?.keyDown(with: escape)
+            XCTAssertNil(choice.window)
+            XCTAssertTrue(NSApp.sendAction(triggerAction, to: trigger.target, from: trigger))
+            XCTAssertTrue(choice.window === panel)
+            XCTAssertTrue(NSApp.sendAction(choiceAction, to: choice.target, from: choice))
+            XCTAssertEqual(fixture.store.catalogMode, .list)
+            XCTAssertEqual(fixture.defaults.string(forKey: "deskmote.appsMenu.catalogMode"), originalPreference)
+        }
+        XCTAssertTrue(tracked)
+        XCTAssertTrue(try modeOption(.grid, in: view) === choice)
+        try dispatchModeControl(choice)
+        XCTAssertEqual(fixture.store.catalogMode, .grid)
+        XCTAssertEqual(fixture.defaults.string(forKey: "deskmote.appsMenu.catalogMode"), "grid")
+    }
+    #endif
+
+    func testViewModeChooserKeyboardAndLocalizedEdges() async throws {
+        let fixture = try makeCatalog()
+        defer { fixture.cleanUp() }
+        let frame = CGRect(x: 0, y: 0, width: 280, height: 676)
+        let panel = PointerPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: true)
+        panel.isReleasedWhenClosed = false
+        defer { panel.close() }
+        let localized: (AppsMenuCatalogMode) -> String = { mode in
+            mode.rawValue.capitalized + String(repeating: " Ansicht auswählen", count: 12)
+        }
+        var parentDismissals = 0
+        let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
+            frame: frame, store: fixture.store,
+            viewModeTitle: localized, reduceMotion: { true }) { parentDismissals += 1 }
+        panel.contentView = view
+        let prior = FocusView()
+        view.addSubview(prior)
+        XCTAssertTrue(panel.makeFirstResponder(prior))
+        try await waitForButton("View: List", in: view)
+        let trigger = try XCTUnwrap(button("View: List", in: view))
+        try dispatchModeControl(trigger)
+        let chooser = try XCTUnwrap(viewWithIdentifier("mode-chooser", in: view))
+        let shield = try XCTUnwrap(chooser.superview)
+        XCTAssertTrue(shield.bounds.contains(chooser.frame))
+        let options = try AppsMenuCatalogMode.allCases.map { try modeOption($0, in: view) }
+        XCTAssertEqual(options.map { $0.accessibilityLabel() }, AppsMenuCatalogMode.allCases.map { localized($0) })
+        let accessible = chooser.accessibilityChildren()?.compactMap { $0 as? NSButton } ?? []
+        XCTAssertEqual(accessible.map(ObjectIdentifier.init), options.map(ObjectIdentifier.init))
+        let anchor = shield.convert(trigger.bounds, from: trigger)
+        XCTAssertGreaterThanOrEqual(chooser.frame.minY, anchor.maxY)
+        XCTAssertTrue(panel.firstResponder === options[2])
+
+        func key(_ code: UInt16, _ characters: String) throws {
+            panel.firstResponder?.keyDown(with: try modeKey(code, characters: characters, panel: panel))
+        }
+        try key(126, "\u{f700}")
+        XCTAssertTrue(panel.firstResponder === options[1])
+        try key(125, "\u{f701}")
+        XCTAssertTrue(panel.firstResponder === options[2])
+        try key(53, "\u{1b}")
+        XCTAssertNil(chooser.window)
+        XCTAssertTrue(panel.firstResponder === prior)
+        XCTAssertEqual(parentDismissals, 0)
+
+        let search = try XCTUnwrap(descendants(of: view, as: NSSearchField.self).first)
+        XCTAssertTrue(panel.makeFirstResponder(search))
+        XCTAssertTrue(panel.firstResponder === search.currentEditor())
+        let surface = try XCTUnwrap(trigger.enclosingScrollView?.superview)
+        let parent = try XCTUnwrap(trigger.superview)
+        let nearBottom = CGPoint(x: max(0, surface.bounds.maxX - trigger.bounds.width),
+                                 y: surface.bounds.maxY - trigger.bounds.height - 2)
+        trigger.setFrameOrigin(parent.convert(nearBottom, from: surface))
+        try dispatchModeControl(trigger)
+        XCTAssertTrue(shield.bounds.contains(chooser.frame))
+        XCTAssertLessThanOrEqual(chooser.frame.maxY, shield.convert(trigger.bounds, from: trigger).minY)
+        try key(53, "\u{1b}")
+        XCTAssertTrue(panel.firstResponder === search.currentEditor())
+        XCTAssertEqual(parentDismissals, 0)
+
+        try dispatchModeControl(trigger)
+        try key(48, "\t")
+        XCTAssertNil(chooser.window)
+        XCTAssertFalse(options.contains { $0 === panel.firstResponder })
+
+        try dispatchModeControl(trigger)
+        panel.firstResponder?.keyDown(with: try modeKey(48, characters: "\u{19}", panel: panel, modifiers: .shift))
+        XCTAssertNil(chooser.window)
+        XCTAssertFalse(options.contains { $0 === panel.firstResponder })
+
+        try dispatchModeControl(trigger)
+        let outside = shield.convert(CGPoint(x: shield.bounds.minX, y: shield.bounds.minY), to: nil)
+        let click = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: outside, modifierFlags: [],
+            timestamp: 0, windowNumber: panel.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        shield.mouseDown(with: click)
+        XCTAssertNil(chooser.window)
+        XCTAssertEqual(fixture.store.catalogMode, .list)
+        XCTAssertEqual(parentDismissals, 0)
+
+        try dispatchModeControl(trigger)
+        try key(126, "\u{f700}")
+        try key(36, "\r")
+        XCTAssertEqual(fixture.store.catalogMode, .grid)
+        try dispatchModeControl(try XCTUnwrap(button("View: Grid", in: view)))
+        try key(126, "\u{f700}")
+        try key(49, " ")
+        XCTAssertEqual(fixture.store.catalogMode, .category)
+        XCTAssertEqual(parentDismissals, 0)
+    }
+
+    func testViewModeChooserDismissesForSearchFolderAndCatalogRebuild() async throws {
+        let fixture = try makeCatalog()
+        defer { fixture.cleanUp() }
+        let applications = fixture.store.installedApplications()
+        fixture.store.pin(try XCTUnwrap(applications.first { $0.name == "Café Viewer" }))
+        let pin = try XCTUnwrap(fixture.store.pins.first)
+        let folder = try XCTUnwrap(fixture.store.createFolder(from: pin.id))
+        let frame = CGRect(x: 0, y: 0, width: 642, height: 676)
+        let panel = PointerPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: true)
+        panel.isReleasedWhenClosed = false
+        defer { panel.close() }
+        let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
+            frame: frame, store: fixture.store, reduceMotion: { true }) {}
+        panel.contentView = view
+        try await waitForButton("View: List", in: view)
+        func open() throws -> NSView {
+            try dispatchModeControl(try XCTUnwrap(button("View: List", in: view)))
+            return try XCTUnwrap(viewWithIdentifier("mode-chooser", in: view))
+        }
+        let chooser = try open()
+        let search = try XCTUnwrap(descendants(of: view, as: NSSearchField.self).first)
+        search.stringValue = "cafe"
+        view.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))
+        XCTAssertNil(chooser.window)
+        XCTAssertNil(button("View: List", in: view))
+        search.stringValue = ""
+        view.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))
+
+        try await waitForButton("Calculator", in: view)
+        XCTAssertTrue(try open() === chooser)
+        let another = try XCTUnwrap(applications.first { $0.name == "Calculator" })
+        let row = try XCTUnwrap(catalogButton(another.id, in: view))
+        let pinItem = try runningMenuItem("Pin", on: row)
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(pinItem.action), to: pinItem.target, from: pinItem))
+        let pinDeadline = ContinuousClock.now + .seconds(1)
+        while !fixture.store.pins.contains(where: { $0.applicationIDs == [another.id] }),
+              ContinuousClock.now < pinDeadline { await Task.yield() }
+        XCTAssertTrue(fixture.store.pins.contains { $0.applicationIDs == [another.id] })
+        XCTAssertNil(chooser.window)
+
+        XCTAssertTrue(try open() === chooser)
+        try dispatchModeControl(try XCTUnwrap(viewWithIdentifier("pin-\(folder)", in: view) as? NSButton))
+        XCTAssertNotNil(viewWithIdentifier("folder-title", in: view))
+        XCTAssertNil(chooser.window)
+        XCTAssertEqual(fixture.store.catalogMode, .list)
+    }
+
+    private func dispatchModeControl(_ control: NSButton) throws {
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(control.action), to: control.target, from: control))
+    }
+
+    private func modeOption(_ mode: AppsMenuCatalogMode, in view: NSView) throws -> NSButton {
+        try XCTUnwrap(viewWithIdentifier("mode-option-\(mode.rawValue)", in: view) as? NSButton)
+    }
+
+    private func viewWithIdentifier(_ identifier: String, in view: NSView) -> NSView? {
+        if view.identifier?.rawValue == identifier { return view }
+        return view.subviews.lazy.compactMap { self.viewWithIdentifier(identifier, in: $0) }.first
+    }
+
+    private func modeKey(_ code: UInt16, characters: String, panel: NSPanel,
+                         modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+            windowNumber: panel.windowNumber, context: nil, characters: characters,
+            charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
     }
 
     #if DESKMOTE_APPS_TEST_HOOKS
     func testModeSwitchReconcilesVisibleCatalogOnlyOnce() async throws {
         let fixture = try makeCatalog(names: (0..<90).map { "Catalog App \($0)" })
         defer { fixture.cleanUp() }
-        var selectedMode = "Category"
-        let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem, frame: CGRect(x: 0, y: 0, width: 642, height: 676), store: fixture.store,
-                                presentViewModes: { menu, _ in
-            guard let item = menu.items.first(where: { $0.title == selectedMode }), let action = item.action else {
-                XCTFail("Missing \(selectedMode) menu item")
-                return
-            }
-            XCTAssertTrue(NSApp.sendAction(action, to: item.target, from: item))
-        }) {}
+        let frame = CGRect(x: 0, y: 0, width: 642, height: 676)
+        let panel = PointerPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: true)
+        panel.isReleasedWhenClosed = false
+        defer { panel.close() }
+        let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
+                                frame: frame, store: fixture.store) {}
+        panel.contentView = view
         try await waitForButton("Catalog App 0", in: view)
         let listButton = try XCTUnwrap(button("View: List", in: view))
         let scroll = try XCTUnwrap(listButton.enclosingScrollView)
@@ -2190,11 +2422,13 @@ final class AppsMenuViewTests: XCTestCase {
         clip.scroll(to: CGPoint(x: 0, y: 550))
         scroll.reflectScrolledClipView(clip)
 
-        for (from, to) in [("List", "Category"), ("Category", "Grid"), ("Grid", "List")] {
-            selectedMode = to
+        let transitions: [(String, AppsMenuCatalogMode)] = [("List", .category), ("Category", .grid), ("Grid", .list)]
+        for (from, to) in transitions {
             let before = view.catalogClipReconciliationCount
-            try XCTUnwrap(button("View: \(from)", in: view)).performClick(nil)
-            try await waitForButton("View: \(to)", in: view)
+            try dispatchModeControl(try XCTUnwrap(button("View: \(from)", in: view)))
+            try dispatchModeControl(try modeOption(to, in: view))
+            XCTAssertEqual(fixture.store.catalogMode, to)
+            XCTAssertNotNil(button("View: \(to.rawValue.capitalized)", in: view))
             XCTAssertEqual(view.catalogClipReconciliationCount - before, 1, "\(from) → \(to)")
         }
     }

@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Combine
 import XCTest
 
 @MainActor
@@ -88,6 +89,55 @@ final class WindowOrderingTests: XCTestCase {
         XCTAssertEqual(store.liveOrder, ["b"])
         store.sync(current: ["a", "b"])
         XCTAssertEqual(store.liveOrder, ["b", "a"])
+    }
+
+    func testInventoryOrderTracksAbsenceWithoutAPresenter() {
+        for (absence, expected) in [(4.0, ["a", "b"]), (6.0, ["b", "a"])] {
+            defaults.removePersistentDomain(forName: suite)
+            let store = makeStore()
+            store.sync(current: ["a", "b"])
+            let snapshots = CurrentValueSubject<DockSnapshot, Never>(orderInventory(["a", "b"]))
+            let spaces = PassthroughSubject<WindowSpaceSnapshot, Never>()
+            let observation = store.trackInventory(snapshots: snapshots.eraseToAnyPublisher(),
+                                                   spaceSnapshots: spaces.eraseToAnyPublisher())
+
+            snapshots.send(orderInventory(["b"]))
+            clock.addTimeInterval(absence)
+            snapshots.send(orderInventory(["b", "a"]))
+            XCTAssertEqual(store.liveOrder, expected)
+
+            observation.cancel()
+            snapshots.send(orderInventory(["b", "a", "c"]))
+            XCTAssertEqual(store.liveOrder, expected)
+        }
+    }
+
+    func testIdenticalOrderInputStillExpiresAnAbsentRank() {
+        let store = makeStore()
+        store.sync(current: ["a", "b"])
+        let snapshots = CurrentValueSubject<DockSnapshot, Never>(orderInventory(["a", "b"]))
+        let spaces = PassthroughSubject<WindowSpaceSnapshot, Never>()
+        let observation = store.trackInventory(snapshots: snapshots.eraseToAnyPublisher(),
+                                               spaceSnapshots: spaces.eraseToAnyPublisher())
+        defer { observation.cancel() }
+
+        var remaining = orderInventory(["b"])
+        snapshots.send(remaining)
+        XCTAssertEqual(store.liveOrder, ["a", "b"])
+        clock.addTimeInterval(6)
+        remaining.windows[WindowID(rawValue: "b")]?.title = "Updated title"
+        snapshots.send(remaining)
+        XCTAssertEqual(store.liveOrder, ["b"])
+    }
+
+    private func orderInventory(_ seats: [String]) -> DockSnapshot {
+        let records = seats.map { seat in
+            WindowRecord(id: WindowID(rawValue: seat), appID: AppID(rawValue: seat),
+                         pid: Int32(seat.utf8.first ?? 0), bundleIdentifier: nil,
+                         title: seat, bounds: nil, status: .inactive)
+        }
+        return DockSnapshot(windows: Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) }),
+                            orderedWindowIDs: records.map(\.id))
     }
 
     func testSameBootRestoresWindowOrderAndNewBootStartsFresh() {

@@ -35,10 +35,13 @@ final class TaskbarSpaceStore: ObservableObject {
     @Published private(set) var activeLayouts: Layouts = [:]
     @Published private(set) var snapshot = WindowSpaceSnapshot()
     @Published private(set) var confirmedSpaceRevision: UInt64 = 0
+    private(set) var isAwaitingPanelLayout = false
     private let activeSpaceChange = PassthroughSubject<Void, Never>()
+    private let panelLayoutConfirmation = PassthroughSubject<Layouts, Never>()
     private let desktopReturn = PassthroughSubject<Set<String>, Never>()
     var desktopReturns: AnyPublisher<Set<String>, Never> { desktopReturn.eraseToAnyPublisher() }
     var activeSpaceChanges: AnyPublisher<Void, Never> { activeSpaceChange.eraseToAnyPublisher() }
+    var panelLayoutConfirmations: AnyPublisher<Layouts, Never> { panelLayoutConfirmation.eraseToAnyPublisher() }
     var onCompatibilityFailure: ((String, String) -> Void)?
 
     private let readLayouts: LayoutRead?
@@ -132,6 +135,7 @@ final class TaskbarSpaceStore: ObservableObject {
             minimumProjectionRevision = spaceRevision
         }
         isRunning = false
+        isAwaitingPanelLayout = false
         verifiedHeightFallbackLayout = nil
         work.stop()
         if let spaceObserver { notifications.removeObserver(spaceObserver) }
@@ -229,6 +233,7 @@ final class TaskbarSpaceStore: ObservableObject {
     }
 
     private func activeSpaceChanged() {
+        isAwaitingPanelLayout = true
         invalidatedDisplays = Set(snapshot.layouts.keys)
         spaceRevision &+= 1
         layoutRevision &+= 1
@@ -496,6 +501,7 @@ final class TaskbarSpaceStore: ObservableObject {
             }
             report(failure, source: source.rawValue, reportToUser: true)
         case let .success(layouts):
+            let observedRevision = layoutRevision
             let prior = activeLayouts
             if source.corroboratesLayout {
                 corroboratedSpaceRevision = spaceRevision
@@ -522,7 +528,14 @@ final class TaskbarSpaceStore: ObservableObject {
             }
             requestTransfers(snapshot.transfers(in: requests, attachedDisplays: attachedDisplays))
             if needsMembershipRead { beginMembership() }
+            confirmPanelLayout(for: observedRevision)
         }
+    }
+
+    private func confirmPanelLayout(for revision: UInt64) {
+        guard isAwaitingPanelLayout, layoutRevision == revision, !activeLayouts.isEmpty else { return }
+        isAwaitingPanelLayout = false
+        panelLayoutConfirmation.send(activeLayouts)
     }
 
     private func acceptLayouts(_ layouts: Layouts) {
@@ -612,6 +625,7 @@ final class TaskbarSpaceStore: ObservableObject {
         }
         publish(updated)
         if changed && !unchangedWithoutEvidence { confirmedSpaceRevision = eventRevision }
+        if readLayouts == nil, eventRevision == spaceRevision { confirmPanelLayout(for: requestedLayout) }
     }
 
     private func report(_ failure: SpaceReadFailure, source: String, reportToUser: Bool) {

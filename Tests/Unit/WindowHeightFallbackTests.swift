@@ -21,11 +21,15 @@ final class WindowHeightFallbackTests: XCTestCase {
 
         private let delivery = Mutex<Delivery?>(nil)
         let installs = Mutex(0)
+        let cancellations = Mutex(0)
 
         func install(queue: DispatchQueue, fire: @escaping @Sendable () -> Void) -> @Sendable () -> Void {
             installs.withLock { $0 += 1 }
             delivery.withLock { $0 = Delivery(queue: queue, fire: fire) }
-            return { [self] in delivery.withLock { $0 = nil } }
+            return { [self] in
+                cancellations.withLock { $0 += 1 }
+                delivery.withLock { $0 = nil }
+            }
         }
 
         func tick() async {
@@ -47,6 +51,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         var leftMouseButtonReads = 0
         var frameReads = 0
         var resolutions: [WindowHeightScanRow] = []
+        var nextCapture: (@Sendable () -> Void)?
         var nextRead: (@Sendable () -> Void)?
         var reuseFirst = false
         var knownPositionElement: AXElementKey?
@@ -103,10 +108,12 @@ final class WindowHeightFallbackTests: XCTestCase {
                 }
             }
             controller = WindowHeightFallback(readFrame: read, write: write, capture: { context, ownPID in
-                let rows = inputs.withLock { state in
+                let (rows, hook) = inputs.withLock { state in
                     state.snapshots += 1
-                    return state.rows
+                    defer { state.nextCapture = nil }
+                    return (state.rows, state.nextCapture)
                 }
+                hook?()
                 return rows?.compactMap { row in
                     guard row.windowID != 0, row.pid != 0, row.pid != ownPID, (row.layer ?? 0) >= 0,
                           let frame = row.bounds, let display = context.heightScanDisplay(for: frame)
@@ -352,20 +359,200 @@ final class WindowHeightFallbackTests: XCTestCase {
         XCTAssertEqual(nativeReads.withLock { $0 }, 1)
     }
 
-    func testRuntimeHasOneAdjustmentTrigger() async {
+    private static func makeOrchestrator(runtime: AppRuntime, screen: NSScreen, displayID: String, fixture: Fixture,
+                                         order: StripOrderStore = StripOrderStore(defaults: TaskbarMemoryDefaults()),
+                                         topology: DisplayTopologyStore? = nil, primaryFallback: Bool = false,
+                                         startCoordinator: ((PanelCoordinator) -> Bool)? = nil) -> TaskbarScreenOrchestrator {
+        let snapshot = ScreenTopologySnapshot(physicalDisplayCount: primaryFallback ? 2 : 1,
+            identifiedDisplayUUIDs: [displayID], attributionTable: .init(
+                displays: [.init(uuid: displayID, cgFrame: screen.frame)], primaryUUID: primaryFallback ? nil : displayID))
+        return TaskbarScreenOrchestrator(runtime: runtime, stripOrderStore: order,
+            displayTopologyStore: topology ?? DisplayTopologyStore(initialSnapshot: snapshot),
+            spaceStore: TaskbarSpaceStore(read: { _ in nil }, notifications: NotificationCenter(), pollInterval: 0),
+            topologySnapshotProvider: { snapshot }, startCoordinator: startCoordinator ?? { coordinator in
+                coordinator.dockPanel = PanelLifecycleTests.DetachedDockPanel(
+                    contentRect: TaskbarMetrics.panelFrame(on: screen.frame),
+                    styleMask: .borderless, backing: .buffered, defer: true)
+                return true
+            }, makeHeightPoller: { _ in fixture.controller })
+    }
+
+    private static func flushPanelChanges() async {
+        for _ in 0..<3 {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+        }
+    }
+
+    func testHeightPollingTracksAggregatePanelVisibility() async throws {
+        _ = NSApplication.shared
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let displayID = try XCTUnwrap(DisplayIdentity.uuidString(for: screen))
+        let rightDisplay = WindowAdjustmentDisplay(frame: Self.display.frame.offsetBy(dx: 1800, dy: 0),
+            visibleFrame: Self.display.visibleFrame.offsetBy(dx: 1800, dy: 0),
+            panelFrame: Self.display.panelFrame?.offsetBy(dx: 1800, dy: 0), displayUUID: "right")
+        let fixture = Fixture(startImmediately: false, displays: [Self.display, rightDisplay])
+        let runtime = AppRuntime(tracker: BehaviorInventory(fixture.desktop))
+        let orchestrator = Self.makeOrchestrator(runtime: runtime, screen: screen, displayID: displayID,
+                                                 fixture: fixture, primaryFallback: true)
+        defer { orchestrator.suspendAndRelease(); runtime.stop() }
+        runtime.start()
+        orchestrator.start()
+        let left = try XCTUnwrap(orchestrator.units.first { $0.key == nil }?.coordinator)
+        let right = try XCTUnwrap(orchestrator.units.first { $0.key == displayID }?.coordinator)
+        await Self.flushPanelChanges()
+        XCTAssertEqual(fixture.clock.installs.withLock { $0 }, 0)
+        await fixture.tick()
+        XCTAssertEqual(fixture.inputs.withLock { $0.leftMouseButtonReads }, 0)
+
+        left.applySpaceFullscreen(false, source: "left-desktop")
+        await Self.flushPanelChanges()
+        XCTAssertTrue(left.panelsAreVisible)
+        XCTAssertEqual(fixture.clock.installs.withLock { $0 }, 1)
+        left.applySpaceFullscreen(true, source: "left-fullscreen")
+        right.applySpaceFullscreen(false, source: "right-desktop")
+        await Self.flushPanelChanges()
+        XCTAssertFalse(left.panelsAreVisible)
+        XCTAssertTrue(right.panelsAreVisible)
+        XCTAssertEqual(fixture.clock.installs.withLock { $0 }, 1)
+        XCTAssertEqual(fixture.clock.cancellations.withLock { $0 }, 0)
+
+        let hiddenLeft = WindowAdjustmentDisplay(frame: Self.display.frame, visibleFrame: Self.display.visibleFrame,
+                                                 panelFrame: nil, displayUUID: "left")
+        fixture.inputs.withLock {
+            $0.context?.displays = [hiddenLeft, rightDisplay]
+            $0.context?.desktopIDs = ["right": 1]
+        }
+        let rightFrame = Self.full.offsetBy(dx: 1800, dy: 0)
+        fixture.frames([(1001, Self.full, Self.full), (1002, rightFrame, rightFrame)])
+        await fixture.tick()
+        XCTAssertEqual(fixture.inputs.withLock { $0.resolutions.map(\.windowID) }, [1002])
+
+        right.applySpaceFullscreen(true, source: "right-fullscreen")
+        await Self.flushPanelChanges()
+        XCTAssertEqual(fixture.clock.cancellations.withLock { $0 }, 1)
+        let mouseReads = fixture.inputs.withLock { $0.leftMouseButtonReads }
+        let captures = fixture.inputs.withLock { $0.snapshots }
+        await fixture.tick(2)
+        XCTAssertEqual(fixture.inputs.withLock { $0.leftMouseButtonReads }, mouseReads)
+        XCTAssertEqual(fixture.inputs.withLock { $0.snapshots }, captures)
+
+        right.applySpaceFullscreen(false, source: "right-desktop-again")
+        await Self.flushPanelChanges()
+        XCTAssertEqual(fixture.clock.installs.withLock { $0 }, 2)
+        orchestrator.stopWindowHeightPolling()
+        right.applySpaceFullscreen(true, source: "terminal-hide")
+        right.applySpaceFullscreen(false, source: "terminal-show")
+        await Self.flushPanelChanges()
+        XCTAssertEqual(fixture.clock.installs.withLock { $0 }, 2)
+        XCTAssertEqual(fixture.clock.cancellations.withLock { $0 }, 2)
+    }
+
+    func testFullscreenHideRejectsHeldHeightWrite() async throws {
+        _ = NSApplication.shared
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let displayID = try XCTUnwrap(DisplayIdentity.uuidString(for: screen))
         let fixture = Fixture(startImmediately: false)
         let runtime = AppRuntime(tracker: BehaviorInventory(fixture.desktop))
-        let topology = DisplayTopologyStore(initialSnapshot: .init(
-            physicalDisplayCount: 0, identifiedDisplayUUIDs: [], attributionTable: .empty))
-        let orchestrator = TaskbarScreenOrchestrator(runtime: runtime, stripOrderStore: StripOrderStore(),
-            displayTopologyStore: topology,
-            topologySnapshotProvider: { .init(physicalDisplayCount: 0, identifiedDisplayUUIDs: [], attributionTable: .empty) },
-            windowAdjustmentEnabled: true, makeHeightPoller: { _ in fixture.controller })
+        let orchestrator = Self.makeOrchestrator(runtime: runtime, screen: screen, displayID: displayID, fixture: fixture)
+        defer { orchestrator.suspendAndRelease(); runtime.stop() }
+        runtime.start()
+        orchestrator.start()
+        let panel = try XCTUnwrap(orchestrator.units.first?.coordinator)
+        panel.applySpaceFullscreen(false, source: "desktop")
+        await Self.flushPanelChanges()
+        XCTAssertTrue(panel.panelsAreVisible)
+        XCTAssertEqual(fixture.clock.installs.withLock { $0 }, 1)
+
+        for holdCapture in [false, true] {
+            let entered = expectation(description: holdCapture ? "Capture held" : "AX read held")
+            let release = DispatchSemaphore(value: 0)
+            let didTimeOut = Mutex(false)
+            let hold: @Sendable () -> Void = {
+                entered.fulfill()
+                if release.wait(timeout: .now() + 4) == .timedOut { didTimeOut.withLock { $0 = true } }
+            }
+            fixture.frames([(1001, Self.full, Self.full)])
+            fixture.inputs.withLock {
+                if holdCapture { $0.nextCapture = hold }
+                else { $0.nextRead = hold }
+            }
+            let previousSizes = fixture.sizes
+            let previousResolutions = fixture.inputs.withLock { $0.resolutions.count }
+            let tick = Task { await fixture.clock.tick() }
+            await fulfillment(of: [entered], timeout: 1)
+            panel.applySpaceFullscreen(true, source: "fullscreen")
+            XCTAssertFalse(panel.panelsAreVisible)
+            panel.applySpaceFullscreen(false, source: "same-desktop")
+            XCTAssertTrue(panel.panelsAreVisible)
+            release.signal()
+            await tick.value
+            await fixture.controller.drainForTesting()
+            XCTAssertFalse(didTimeOut.withLock { $0 })
+            XCTAssertEqual(fixture.sizes, previousSizes)
+            if holdCapture { XCTAssertEqual(fixture.inputs.withLock { $0.resolutions.count }, previousResolutions) }
+            XCTAssertEqual(fixture.clock.installs.withLock { $0 }, 1)
+            XCTAssertEqual(fixture.clock.cancellations.withLock { $0 }, 0)
+
+            fixture.frames([(1001, Self.full, Self.full)])
+            await fixture.tick()
+            XCTAssertEqual(fixture.sizes.count, previousSizes.count + 1)
+            XCTAssertEqual(fixture.sizes.last, Self.clear.size)
+        }
+    }
+
+    func testRejectedPanelShowDoesNotStartHeightPolling() async throws {
+        _ = NSApplication.shared
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let displayID = try XCTUnwrap(DisplayIdentity.uuidString(for: screen))
+        let fixture = Fixture(startImmediately: false)
+        let runtime = AppRuntime(tracker: BehaviorInventory(fixture.desktop))
+        let orchestrator = Self.makeOrchestrator(runtime: runtime, screen: screen, displayID: displayID,
+                                                fixture: fixture, startCoordinator: { coordinator in
+            coordinator.setupDockPanel(makeDockPanel: { frame in
+                PanelLifecycleTests.DetachedDockPanel(contentRect: frame, styleMask: .borderless,
+                                                       backing: .buffered, defer: true)
+            })
+        })
+        defer { orchestrator.suspendAndRelease(); runtime.stop() }
+        runtime.start()
+        orchestrator.start()
+        let unit = try XCTUnwrap(orchestrator.units.first?.coordinator)
+        let panel = try XCTUnwrap(unit.dockPanel as? PanelLifecycleTests.DetachedDockPanel)
+        unit.applySpaceFullscreen(false, source: "desktop")
+        XCTAssertTrue(unit.hasPendingPanelShow)
+        unit.dockPanel = nil
+        await Self.flushPanelChanges()
+        XCTAssertFalse(unit.hasPendingPanelShow)
+        XCTAssertFalse(panel.ordered)
+        XCTAssertEqual(fixture.clock.installs.withLock { $0 }, 0)
+
+        unit.dockPanel = panel
+        unit.applyPanelVisibility()
+        XCTAssertTrue(unit.hasPendingPanelShow)
+        XCTAssertEqual(fixture.clock.installs.withLock { $0 }, 0)
+        await Self.flushPanelChanges()
+        XCTAssertTrue(panel.ordered)
+        XCTAssertEqual(fixture.clock.installs.withLock { $0 }, 1)
+    }
+
+    func testRuntimeHasOneAdjustmentTrigger() async throws {
+        _ = NSApplication.shared
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let displayID = try XCTUnwrap(DisplayIdentity.uuidString(for: screen))
+        let fixture = Fixture(startImmediately: false)
+        let runtime = AppRuntime(tracker: BehaviorInventory(fixture.desktop))
+        let orchestrator = Self.makeOrchestrator(runtime: runtime, screen: screen, displayID: displayID, fixture: fixture)
         defer { orchestrator.suspendAndRelease(); runtime.stop() }
         fixture.frames([(1001, Self.full, Self.full)])
         runtime.start()
         orchestrator.start()
         orchestrator.start()
+        let panel = try XCTUnwrap(orchestrator.units.first?.coordinator)
+        panel.applySpaceFullscreen(false, source: "desktop")
+        await Self.flushPanelChanges()
+        XCTAssertTrue(panel.panelsAreVisible)
         XCTAssertEqual(fixture.clock.installs.withLock { $0 }, 1)
         runtime.refreshFrontmostWindow()
         await fixture.controller.drainForTesting()
@@ -379,21 +566,34 @@ final class WindowHeightFallbackTests: XCTestCase {
     }
 
     static func verifyQuitKeepsCorrectedHeight() async {
+        _ = NSApplication.shared
+        guard let screen = NSScreen.main ?? NSScreen.screens.first,
+              let displayID = DisplayIdentity.uuidString(for: screen) else {
+            return XCTFail("A screen is required for the detached height fixture")
+        }
         let display = WindowAdjustmentDisplay(frame: CGRect(x: 0, y: 0, width: 1920, height: 1080),
             visibleFrame: CGRect(x: 0, y: 30, width: 1920, height: 1050),
             panelFrame: CGRect(x: 0, y: 1048, width: 1920, height: 32), displayUUID: "left")
         let height = Fixture(startImmediately: false, displays: [display])
         let frame = CGRect(x: 200, y: 30, width: 700, height: 1050)
+        var orchestrator: TaskbarScreenOrchestrator?
         let fixture = ApplicationBehaviorTests.Fixture(trusted: true, configureEnvironment: { environment, _ in
             environment.makePanels = { runtime, order, topology in
-                TaskbarScreenOrchestrator(runtime: runtime, stripOrderStore: order, displayTopologyStore: topology,
-                    topologySnapshotProvider: { .init(physicalDisplayCount: 0, identifiedDisplayUUIDs: [], attributionTable: .empty) },
-                    windowAdjustmentEnabled: true, makeHeightPoller: { _ in height.controller })
+                let panels = makeOrchestrator(runtime: runtime, screen: screen, displayID: displayID,
+                                              fixture: height, order: order, topology: topology)
+                orchestrator = panels
+                return panels
             }
         })
         defer { fixture.stop() }
         height.frames([(1001, frame, frame)])
         fixture.launch()
+        guard let panel = orchestrator?.units.first?.coordinator else {
+            return XCTFail("The application must start the detached height fixture")
+        }
+        panel.applySpaceFullscreen(false, source: "desktop")
+        await flushPanelChanges()
+        XCTAssertTrue(panel.panelsAreVisible)
         await height.tick()
         XCTAssertEqual(height.sizes, [CGSize(width: 700, height: 1018)])
         XCTAssertEqual(fixture.delegate.applicationShouldTerminate(NSApplication.shared), NSApplication.TerminateReply.terminateNow)

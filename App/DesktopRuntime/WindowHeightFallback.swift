@@ -132,6 +132,7 @@ final class WindowHeightFallback: Sendable {
     private struct State {
         var run: UInt64 = 0
         var tick: UInt64 = 0
+        var eligibilityRevision: UInt64 = 0
         var running = false
         var draining = false
         var cancel: (@Sendable () -> Void)?
@@ -149,6 +150,10 @@ final class WindowHeightFallback: Sendable {
 
         func accepts(_ work: Work) -> Bool {
             running && run == work.run && snapshot?.candidates[work.key]?.continuity == work.candidate.continuity
+        }
+
+        func acceptsScan(run: UInt64, eligibilityRevision: UInt64) -> Bool {
+            running && self.run == run && self.eligibilityRevision == eligibilityRevision
         }
 
         mutating func adopt(_ snapshot: Snapshot) {
@@ -270,22 +275,30 @@ final class WindowHeightFallback: Sendable {
         cancel?()
     }
 
+    func invalidatePendingWork() {
+        state.withLock {
+            $0.eligibilityRevision &+= 1
+            $0.discard()
+        }
+    }
+
     private func scan(run: UInt64) {
-        guard !isLeftMouseButtonDown() else { return }
-        let tick = state.withLock { state -> UInt64? in
+        let admission = state.withLock { state -> (tick: UInt64, revision: UInt64)? in
             guard state.running, state.run == run else { return nil }
             state.tick &+= 1
-            return state.tick
+            return (state.tick, state.eligibilityRevision)
         }
-        guard let tick else { return }
+        guard let admission, !isLeftMouseButtonDown() else { return }
         guard let current = context(), current.displays.contains(where: current.permits),
               let matching = capture(current, ProcessInfo.processInfo.processIdentifier) else {
-            state.withLock { if $0.run == run { $0.discard() } }
+            state.withLock {
+                if $0.acceptsScan(run: run, eligibilityRevision: admission.revision) { $0.discard() }
+            }
             return
         }
 
         let scheduleDrain = state.withLock { state in
-            guard state.running, state.run == run else { return false }
+            guard state.acceptsScan(run: run, eligibilityRevision: admission.revision) else { return false }
             let previous = state.snapshot.flatMap { snapshot in
                 snapshot.context.epoch == current.epoch && snapshot.context.desktopIDs == current.desktopIDs
                     ? snapshot.candidates : nil
@@ -296,11 +309,11 @@ final class WindowHeightFallback: Sendable {
                 let key = Key(row)
                 guard candidates[key] == nil else { continue }
                 let old = previous?[key]
-                let continuity = old?.display == display ? old?.continuity ?? tick : tick
+                let continuity = old?.display == display ? old?.continuity ?? admission.tick : admission.tick
                 candidates[key] = Candidate(row: row, display: display, continuity: continuity)
                 order.append(key)
             }
-            state.snapshot = Snapshot(id: tick, context: current, candidates: candidates, order: order)
+            state.snapshot = Snapshot(id: admission.tick, context: current, candidates: candidates, order: order)
             guard !state.draining, !order.isEmpty else { return false }
             state.draining = true
             return true

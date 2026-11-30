@@ -37,9 +37,8 @@ extension PanelCoordinator {
             contextMenuVisibilityChanged: { [weak self] visible in
                 guard let self, visible else { return }
                 _ = self.onAccessoryInteraction?(self, .explicit)
-            }
+            }, initiallyVisible: false
         )
-        taskbarPresenter?.setPanelVisible(false)
         return true
     }
 

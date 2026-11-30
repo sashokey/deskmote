@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 @MainActor
@@ -64,6 +65,28 @@ final class StripOrderStore: ObservableObject {
         if legacy { liveOrder = orderRetainingRanks(at: timestamp) }
         unconfirmedSavedSeats = Set(liveOrder)
         if legacy { persistLiveOrder() }
+    }
+
+    func trackInventory(snapshots: AnyPublisher<DockSnapshot, Never>,
+                        spaceSnapshots: AnyPublisher<WindowSpaceSnapshot, Never>) -> AnyCancellable {
+        var latest: (ids: [String], appKeys: [String: String])?
+        let inventory = snapshots.sink { [weak self] snapshot in
+            guard let self else { return }
+            let items = StripItem.openWindows(from: snapshot)
+            let ids = items.map(\.id)
+            let appKeys = Dictionary(items.map { ($0.id, $0.applicationKey) }, uniquingKeysWith: { first, _ in first })
+            guard latest?.ids != ids || latest?.appKeys != appKeys || self.hasAbsentRankMemory else { return }
+            latest = (ids, appKeys)
+            self.sync(current: ids, appKeyOf: appKeys)
+        }
+        let spaces = spaceSnapshots.sink { [weak self] _ in
+            guard let self, self.hasAbsentRankMemory, let latest else { return }
+            self.sync(current: latest.ids, appKeyOf: latest.appKeys)
+        }
+        return AnyCancellable {
+            inventory.cancel()
+            spaces.cancel()
+        }
     }
 
     func reconciled(current: [String], appKeyOf: [String: String] = [:]) -> [String] {

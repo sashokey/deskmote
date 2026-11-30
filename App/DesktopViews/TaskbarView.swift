@@ -143,6 +143,8 @@ final class TaskbarContentView: NSView {
     private var measuredLayoutGroups: [String: TaskbarLayoutGroup]?
     private var lastLayoutBounds: CGRect?
     private var lastLayoutLeadingInset: CGFloat?
+    private var presentationSuspended = false
+    private var deferredPresentationLayout = false
 
     private var leadingInset: CGFloat { leadingSlot?.leadingInset ?? TaskbarMetrics.leadingInset }
 
@@ -250,10 +252,22 @@ final class TaskbarContentView: NSView {
         needsLayout = true
     }
 
+    func setPresentationSuspended(_ suspended: Bool) {
+        guard presentationSuspended != suspended else { return }
+        presentationSuspended = suspended
+        if !suspended, deferredPresentationLayout || needsLayout || lastLayoutBounds != bounds {
+            deferredPresentationLayout = true
+            needsLayout = true
+        }
+    }
+
     func update(groups: [TaskbarGroupPresentation], refreshIcons: Bool = false) {
         let groupsChanged = self.groups != groups
         guard groupsChanged || lastLayoutBounds != bounds else {
-            if refreshIcons { refreshImages() }
+            if deferredPresentationLayout {
+                layoutSubtreeIfNeeded()
+                if refreshIcons { windowList?.refreshIcons() }
+            } else if refreshIcons { refreshImages() }
             return
         }
         let canReuseLayout = !refreshIcons && canUpdateActiveButtons(for: groups)
@@ -311,6 +325,11 @@ final class TaskbarContentView: NSView {
 
     override func layout() {
         super.layout()
+        guard !presentationSuspended else {
+            deferredPresentationLayout = true
+            return
+        }
+        deferredPresentationLayout = false
         lastLayoutBounds = bounds
         if !replacingBackgroundSurface { leadingSlot?.update(bounds, window) }
         let groupLookup = groupsByID
