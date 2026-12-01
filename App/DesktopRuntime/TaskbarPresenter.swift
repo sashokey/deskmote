@@ -160,10 +160,11 @@ final class TaskbarPresenter {
         return items
     }
 
-    private func allowsExternalProjection(revision: UInt64) -> Bool {
+    private func allowsExternalProjection(revision: UInt64, includePendingTransfers: Bool = false) -> Bool {
         if displayFilter.needsPrimaryDisplayEvidence(layoutCount: spaces.snapshot.layouts.count),
            !spaces.snapshot.layouts.isEmpty, spaces.snapshot.layouts["Main"] == nil { return false }
-        return spaces.canUseProjection(on: displayUUID ?? topology.table.primaryUUID, renderedSpaceRevision: revision)
+        return spaces.canUseProjection(on: displayUUID ?? topology.table.primaryUUID, renderedSpaceRevision: revision,
+                                       includePendingTransfers: includePendingTransfers)
     }
 
     private func utilityOnPanelDisplay(_ id: WindowID) -> Bool? {
@@ -224,7 +225,7 @@ final class TaskbarPresenter {
         guard panelIsVisible, !refreshing, !refreshScheduled else { return }
         refreshScheduled = true
         let generation = refreshGeneration
-        DispatchQueue.main.async { [weak self] in
+        spaces.schedulePresenterRefresh { [weak self] in
             guard let self, self.panelIsVisible, self.refreshGeneration == generation else { return }
             self.refreshScheduled = false
             self.refresh()
@@ -245,7 +246,7 @@ final class TaskbarPresenter {
         let keys = Dictionary(items.map { ($0.id, $0.applicationKey) }, uniquingKeysWith: { first, _ in first })
         let order = TaskbarGroupOrdering.contiguous(ordering.reconciled(current: liveIDs, appKeyOf: keys), appKeys: keys)
         let confirmedSpaceRevision = spaces.confirmedSpaceRevision
-        let permitsExternal = allowsExternalProjection(revision: confirmedSpaceRevision)
+        let permitsExternal = allowsExternalProjection(revision: confirmedSpaceRevision, includePendingTransfers: true)
         let liveUtility = permitsExternal ? [] : visibleItems().values.filter(isLiveUtility)
         renderedOnlyLiveUtility = !liveUtility.isEmpty
         let activeItemID = runtime.effectiveActiveWindowID.flatMap { runtime.snapshot.windows[$0]?.groupID }

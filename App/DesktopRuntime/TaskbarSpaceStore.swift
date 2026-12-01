@@ -248,13 +248,15 @@ final class TaskbarSpaceStore: ObservableObject {
         }
     }
 
-    func canUseProjection(on displayUUID: String?, renderedSpaceRevision: UInt64) -> Bool {
+    func canUseProjection(on displayUUID: String?, renderedSpaceRevision: UInt64,
+                          includePendingTransfers: Bool = false) -> Bool {
         guard !isAwaitingTopologyLayout, renderedSpaceRevision >= minimumProjectionRevision,
               confirmedSpaceRevision >= minimumProjectionRevision,
               snapshot.permitsProjection(on: displayUUID) else { return false }
         if readLayouts != nil {
             guard !activeLayouts.isEmpty, !snapshot.layouts.isEmpty,
-                  requests.isEmpty || snapshot.hasProjectionMembership else { return false }
+                  requests.isEmpty || snapshot.hasProjectionMembership ||
+                    (includePendingTransfers && snapshot.hasRetainedTransferPlacement) else { return false }
             if let displayUUID {
                 guard let active = activeLayouts[displayUUID] ?? activeLayouts["Main"],
                       active == (snapshot.layouts[displayUUID] ?? snapshot.layouts["Main"]) else { return false }
@@ -263,6 +265,19 @@ final class TaskbarSpaceStore: ObservableObject {
         if renderedSpaceRevision == spaceRevision { return true }
         guard let displayUUID else { return invalidatedDisplays.isEmpty }
         return !invalidatedDisplays.contains(displayUUID) && !invalidatedDisplays.contains("Main")
+    }
+
+    private var pendingPresenterRefreshes: [@MainActor () -> Void] = []
+
+    func schedulePresenterRefresh(_ refresh: @escaping @MainActor () -> Void) {
+        pendingPresenterRefreshes.append(refresh)
+        guard pendingPresenterRefreshes.count == 1 else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let refreshes = self.pendingPresenterRefreshes
+            self.pendingPresenterRefreshes.removeAll()
+            refreshes.forEach { $0() }
+        }
     }
 
     var heightFallbackLayoutEpoch: UInt64? {
@@ -359,7 +374,8 @@ final class TaskbarSpaceStore: ObservableObject {
         let transferring = Set(transfers.map(\.identity))
         let changed = changedRequests.filter { request in
             guard !transferring.contains(request.identity) else { return false }
-            return request.displayOverlap != nil || previous[request.identity].map {
+            return request.displayOverlap != nil || updated.retainsOverlapPlacement(for: request.identity)
+                || previous[request.identity].map {
                 $0.displayOverlap == nil || $0.displayUUID != request.displayUUID || $0.isParked != request.isParked
                     || $0.isOnDesktop != request.isOnDesktop || $0.isUtility != request.isUtility
             } != false
@@ -625,24 +641,32 @@ final class TaskbarSpaceStore: ObservableObject {
                 }
             }
         }
-        if !accepted.isEmpty || !corroborated.isEmpty {
-            if readLayouts == nil { acceptLayouts(liveLayouts) }
+        let hasNewEvidence = !accepted.isEmpty || !corroborated.isEmpty
+        if hasNewEvidence, readLayouts == nil { acceptLayouts(liveLayouts) }
+        var updated = snapshot
+        if hasNewEvidence {
             let observed = WindowSpaceSnapshot(layouts: liveLayouts, memberships: accepted)
-            var updated = snapshot.updating(with: observed, requests: liveUtilityRequests(requests),
+            updated = snapshot.updating(with: observed, requests: liveUtilityRequests(requests),
                 afterSpaceChange: readLayouts != nil && snapshot.layouts.isEmpty,
                 attachedDisplays: attachedDisplays, targetedTransferRead: true)
             let landed = completed.compactMap { current[$0.identity] }
             recordHeightMemberships(observed, requested: landed.filter { accepted[$0.identity] != nil },
                                     windowRevision: windowRevision, layoutRevision: layoutRevision, into: &updated)
             for request in landed where hasCurrentOverlap(request) {
-                updated.recordOverlapMembership(for: request, spaces: corroborated[request.identity])
+                updated.recordOverlapMembership(for: request, spaces: corroborated[request.identity],
+                                                attachedDisplays: attachedDisplays)
                 if corroborated[request.identity] != nil, let attachedDisplays,
                    updated.resolveAlternateTransfer(for: request, attachedDisplays: attachedDisplays) {
                     activeTransfers[request.identity] = nil
                 }
             }
-            publish(updated)
         }
+        for request in completed {
+            if case .exhausted = activeTransfers[request.identity]?.phase {
+                updated.releaseUnconfirmedTransferPlacement(for: request.identity)
+            }
+        }
+        publish(updated)
         requestTransfers(snapshot.transfers(in: requests, attachedDisplays: attachedDisplays))
     }
 
@@ -840,7 +864,8 @@ final class TaskbarSpaceStore: ObservableObject {
             recordHeightMemberships(relevant, requested: current, windowRevision: windowRevision,
                                     layoutRevision: requestedLayout, into: &updated)
             for request in current where hasCurrentOverlap(request) {
-                updated.recordOverlapMembership(for: request, spaces: relevant.memberships[request.identity])
+                updated.recordOverlapMembership(for: request, spaces: relevant.memberships[request.identity],
+                                                attachedDisplays: attachedDisplays)
             }
         }
         publish(updated)

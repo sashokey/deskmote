@@ -2157,7 +2157,8 @@ extension TaskbarSpaceStoreTests {
         let views = (0..<2).map { _ in TaskbarView(frame: CGRect(x: 0, y: 0, width: 800, height: 32)) }
         let presenters: [TaskbarPresenter]
 
-        init(inventory: SpaceInventory, store: TaskbarSpaceStore) {
+        init(inventory: SpaceInventory, store: TaskbarSpaceStore,
+             windowInvalidations: AnyPublisher<CGWindowID, Never> = Empty().eraseToAnyPublisher()) {
             self.store = store
             runtime = AppRuntime(tracker: inventory, actionExecutor: executor)
             let displays = ["left", "right"]
@@ -2174,7 +2175,7 @@ extension TaskbarSpaceStoreTests {
                                  contextMenuVisibilityChanged: { _ in })
             }
             runtime.start()
-            store.start(snapshots: runtime.$snapshot.eraseToAnyPublisher())
+            store.start(snapshots: runtime.$snapshot.eraseToAnyPublisher(), windowInvalidations: windowInvalidations)
         }
 
         var buttonIDs: [[String]] {
@@ -2194,6 +2195,321 @@ extension TaskbarSpaceStoreTests {
 }
 
 extension TaskbarSpaceStoreTests {
+    func testKeepsSourceButtonWhenSpaceMembershipArrivesBeforeDisplayAttribution() async throws {
+        var original = inventory()
+        let moving = try XCTUnwrap(original.orderedWindowIDs.first)
+        original.windows[moving]?.isOnDesktop = true
+        let identity = try XCTUnwrap(StripItem.openWindows(from: original).first?.spaceIdentity)
+        let fixture = SpaceInventory(original)
+        let invalidations = PassthroughSubject<CGWindowID, Never>()
+        let observedSpace = Mutex(1)
+        let destinationRead = HeldStampMembership(window: identity.windowID, membership: [10])
+        let layouts = twoDisplayLayouts
+        let store = TaskbarSpaceStore(notifications: NotificationCenter(), readLayouts: { .success(layouts) },
+            readMemberships: { requests, _, _ in
+                if requests.contains(where: { $0.identity == identity && $0.displayUUID == "right" }) {
+                    destinationRead.wait()
+                }
+                return .success(.init(memberships: Dictionary(uniqueKeysWithValues:
+                    requests.map { ($0.identity, $0.identity == identity ? [observedSpace.withLock { $0 }] : [1]) }),
+                    failures: []))
+            })
+        let projection = TransferProjection(inventory: fixture, store: store,
+                                            windowInvalidations: invalidations.eraseToAnyPublisher())
+        defer { destinationRead.release.signal(); projection.stop() }
+        let source = projection.views[0].taskbarContent
+        let destination = projection.views[1].taskbarContent
+        let key = "window:window-1"
+        await waitUntil { source.buttonViews[key] != nil && store.snapshot.memberships[identity] == [1] }
+        let initialButton = try XCTUnwrap(source.buttonViews[key])
+
+        observedSpace.withLock { $0 = 10 }
+        invalidations.send(identity.windowID)
+        await waitUntil { store.snapshot.memberships[identity] == [10] }
+        await flushSnapshotDelivery()
+        XCTAssertTrue(source.buttonViews[key] === initialButton, "The newer Space read must not erase the still-visible source button")
+        XCTAssertNil(destination.buttonViews[key])
+
+        sendDisplayTransfer(fixture, identities: [identity])
+        await waitUntil { destinationRead.entered.withLock { $0 } }
+        await flushSnapshotDelivery()
+        XCTAssertTrue(source.buttonViews[key] === initialButton)
+        destinationRead.release.signal()
+        await waitUntil { source.buttonViews[key] == nil && destination.buttonViews[key] != nil }
+        XCTAssertTrue(projection.views.allSatisfy { $0.window == nil })
+    }
+
+    func testOrdinaryOverlapConfirmationKeepsButtonThroughProofRefreshAndLoss() async throws {
+        var original = inventory()
+        let moving = try XCTUnwrap(original.orderedWindowIDs.first)
+        let displays: Set<String> = ["left", "right"]
+        let initialOverlap = WindowDisplayOverlap(displays: displays, revision: 1)
+        original.windows[moving]?.isOnDesktop = true
+        original.windows[moving]?.displayUUID = "right"
+        original.windows[moving]?.displayOverlap = initialOverlap
+        let identity = try XCTUnwrap(StripItem.openWindows(from: original).first?.spaceIdentity)
+        let fixture = SpaceInventory(original)
+        let untilRefresh = HeldStampMembership(window: identity.windowID, membership: [1])
+        let readsWithoutOverlap = Mutex(0)
+        let layouts = twoDisplayLayouts
+        let store = TaskbarSpaceStore(notifications: NotificationCenter(), readLayouts: { .success(layouts) },
+            readMemberships: { requests, _, _ in
+                if requests.contains(where: { $0.identity == identity && $0.displayOverlap?.revision == 2 }) {
+                    untilRefresh.wait()
+                }
+                let values = requests.map { request -> (WindowSpaceIdentity, Set<Int>) in
+                    if request.identity == identity && request.displayOverlap == nil {
+                        readsWithoutOverlap.withLock { $0 += 1 }
+                        return (request.identity, [10])
+                    }
+                    return (request.identity, [1])
+                }
+                return .success(.init(memberships: Dictionary(uniqueKeysWithValues: values), failures: []))
+            })
+        let projection = TransferProjection(inventory: fixture, store: store)
+        defer { untilRefresh.release.signal(); projection.stop() }
+        let source = projection.views[0].taskbarContent
+        let destination = projection.views[1].taskbarContent
+        let key = "window:window-1"
+        await waitUntil { source.buttonViews[key] != nil }
+        let initialButton = try XCTUnwrap(source.buttonViews[key])
+
+        let renewedOverlap = WindowDisplayOverlap(displays: displays, revision: 2)
+        var moved = original
+        moved.windows[moving]?.displayOverlap = renewedOverlap
+        fixture.values.send(moved)
+        await waitUntil { untilRefresh.entered.withLock { $0 } }
+        await flushSnapshotDelivery()
+        XCTAssertTrue(source.buttonViews[key] === initialButton, "Ordinary overlap confirmation must retain the button through its next update")
+        untilRefresh.release.signal()
+        await waitUntil {
+            store.snapshot.alternateDisplay(for: identity, owner: "right", overlap: renewedOverlap,
+                                            attachedDisplays: displays) == "left" && source.buttonViews[key] != nil
+        }
+
+        moved.windows[moving]?.displayOverlap = nil
+        fixture.values.send(moved)
+        await waitUntil { projection.runtime.snapshot.windows[moving]?.displayOverlap == nil }
+        await flushSnapshotDelivery()
+        await settleDisplayTransferReads(store)
+        await flushSnapshotDelivery()
+        XCTAssertEqual(readsWithoutOverlap.withLock { $0 }, 1, "Losing overlap must refresh the destination membership")
+        XCTAssertNil(source.buttonViews[key])
+        XCTAssertNotNil(destination.buttonViews[key])
+        XCTAssertTrue(projection.views.allSatisfy { $0.window == nil })
+    }
+
+    func testUnconfirmedSourcePlacementIsRevokedWhenADisplayDisconnects() async throws {
+        var original = inventory()
+        let moving = try XCTUnwrap(original.orderedWindowIDs.first)
+        original.windows[moving]?.isOnDesktop = true
+        let identity = try XCTUnwrap(StripItem.openWindows(from: original).first?.spaceIdentity)
+        let fixture = SpaceInventory(original)
+        let delayedTransfer = HeldStampMembership(window: identity.windowID, membership: [10])
+        let layouts = twoDisplayLayouts
+        let store = TaskbarSpaceStore(notifications: NotificationCenter(), readLayouts: { .success(layouts) },
+            readMemberships: { requests, _, _ in
+                if requests.contains(where: { $0.identity == identity && $0.displayUUID == "right" }) {
+                    delayedTransfer.wait()
+                }
+                return .success(.init(memberships: Dictionary(uniqueKeysWithValues:
+                    requests.map { ($0.identity, $0.displayUUID == "right" ? [10] : [1]) }), failures: []))
+            })
+        let projection = TransferProjection(inventory: fixture, store: store)
+        defer { delayedTransfer.release.signal(); projection.stop() }
+        await waitUntil { projection.buttonIDs == [["window-1", "window-2"], []] && store.snapshot.memberships[identity] == [1] }
+        sendDisplayTransfer(fixture, identities: [identity])
+        await waitUntil { delayedTransfer.entered.withLock { $0 } }
+        XCTAssertTrue(store.snapshot.hasRetainedTransferPlacement)
+
+        store.updateTopology(.init(physicalDisplayCount: 1, identifiedDisplayUUIDs: ["left"],
+                                   attributionTable: .init(displays: [
+                                    .init(uuid: "left", cgFrame: CGRect(x: 0, y: 0, width: 800, height: 600))
+                                   ], primaryUUID: "left")))
+        XCTAssertFalse(store.snapshot.hasRetainedTransferPlacement, "Disconnecting the destination must revoke provisional placement immediately")
+        XCTAssertTrue(projection.views.allSatisfy { $0.window == nil })
+    }
+
+    func testExhaustedConfirmationDoesNotLeaveAnInertSourceButton() async throws {
+        var original = inventory()
+        let moving = try XCTUnwrap(original.orderedWindowIDs.first)
+        original.windows[moving]?.isOnDesktop = true
+        let identity = try XCTUnwrap(StripItem.openWindows(from: original).first?.spaceIdentity)
+        let fixture = SpaceInventory(original)
+        let destinationReads = Mutex(0)
+        let layouts = twoDisplayLayouts
+        let store = TaskbarSpaceStore(notifications: NotificationCenter(), readLayouts: { .success(layouts) },
+            readMemberships: { requests, _, _ in
+                if requests.contains(where: { $0.identity == identity && $0.displayUUID == "right" }) {
+                    destinationReads.withLock { $0 += 1 }
+                }
+                return .success(.init(memberships: Dictionary(uniqueKeysWithValues:
+                    requests.map { ($0.identity, [1]) }), failures: []))
+            })
+        let projection = TransferProjection(inventory: fixture, store: store)
+        defer { projection.stop() }
+        await waitUntil { projection.buttonIDs == [["window-1", "window-2"], []] && store.snapshot.memberships[identity] == [1] }
+        sendDisplayTransfer(fixture, identities: [identity])
+        await waitUntil { destinationReads.withLock { $0 } == 2 }
+        await settleDisplayTransferReads(store)
+        await flushSnapshotDelivery()
+        XCTAssertEqual(projection.buttonIDs, [["window-2"], []])
+        XCTAssertFalse(store.snapshot.hasRetainedTransferPlacement)
+        XCTAssertTrue(projection.views.allSatisfy { $0.window == nil })
+    }
+
+    func testKeepsSourceButtonUntilFirstConfirmedDestinationRender() async throws {
+        var original = inventory()
+        let moving = try XCTUnwrap(original.orderedWindowIDs.first)
+        let unrelated = try XCTUnwrap(original.orderedWindowIDs.last)
+        original.windows.removeValue(forKey: unrelated)
+        original.orderedWindowIDs = [moving]
+        original.windows[moving]?.isOnDesktop = true
+        let identity = try XCTUnwrap(StripItem.openWindows(from: original).first?.spaceIdentity)
+        let fixture = SpaceInventory(original)
+        let gate = HeldStampMembership(window: identity.windowID, membership: [10])
+        let layouts = twoDisplayLayouts
+        let store = TaskbarSpaceStore(notifications: NotificationCenter(), readLayouts: { .success(layouts) },
+            readMemberships: { requests, _, _ in
+                if requests.contains(where: { $0.identity == identity && $0.displayUUID == "right" }) { gate.wait() }
+                return .success(.init(memberships: Dictionary(uniqueKeysWithValues:
+                    requests.map { ($0.identity, $0.displayUUID == "right" ? [10] : [1]) }), failures: []))
+            })
+        let projection = TransferProjection(inventory: fixture, store: store)
+        defer { gate.release.signal(); projection.stop() }
+        let source = projection.views[0].taskbarContent
+        let destination = projection.views[1].taskbarContent
+        let key = "window:window-1"
+        await waitUntil { source.buttonViews[key] != nil && store.snapshot.memberships[identity] == [1] }
+        let originalButton = try XCTUnwrap(source.buttonViews[key])
+
+        var firstConfirmedRender: [Bool]?
+        let observation = store.$snapshot.sink { snapshot in
+            guard snapshot.memberships[identity] == [10], firstConfirmedRender == nil else { return }
+            DispatchQueue.main.async {
+                DispatchQueue.main.async {
+                    if firstConfirmedRender == nil {
+                        firstConfirmedRender = [source.buttonViews[key] != nil, destination.buttonViews[key] != nil]
+                    }
+                }
+            }
+        }
+        defer { observation.cancel() }
+        sendDisplayTransfer(fixture, identities: [identity])
+        await waitUntil { gate.entered.withLock { $0 } }
+        await flushSnapshotDelivery()
+        XCTAssertTrue(source.buttonViews[key] === originalButton, "The source button must stay mounted while ownership is unresolved")
+        XCTAssertNil(destination.buttonViews[key])
+        await projection.close(identity.actionIdentity, on: 0)
+        XCTAssertTrue(projection.executor.calls.withLock { $0.isEmpty })
+
+        gate.release.signal()
+        await waitUntil { firstConfirmedRender != nil }
+        XCTAssertEqual(firstConfirmedRender, [false, true], "The first render after confirmation must show the destination button")
+        XCTAssertFalse(gate.timedOut.withLock { $0 })
+        XCTAssertTrue(projection.views.allSatisfy { $0.window == nil })
+    }
+
+    func testNewButtonRendersOnFirstMembershipTurnWhileTransferIsPending() async throws {
+        var original = inventory()
+        let moving = try XCTUnwrap(original.orderedWindowIDs.first)
+        original.windows[moving]?.isOnDesktop = true
+        let identity = try XCTUnwrap(StripItem.openWindows(from: original).first?.spaceIdentity)
+        let fixture = SpaceInventory(original)
+        let gate = HeldStampMembership(window: identity.windowID, membership: [10])
+        let layouts = twoDisplayLayouts
+        let store = TaskbarSpaceStore(notifications: NotificationCenter(), readLayouts: { .success(layouts) },
+            readMemberships: { requests, _, _ in
+                if requests.contains(where: { $0.identity == identity && $0.displayUUID == "right" }) { gate.wait() }
+                return .success(.init(memberships: Dictionary(uniqueKeysWithValues:
+                    requests.map { ($0.identity, $0.displayUUID == "right" ? [10] : [1]) }), failures: []))
+            })
+        let projection = TransferProjection(inventory: fixture, store: store)
+        defer { gate.release.signal(); projection.stop() }
+        let destination = projection.views[1].taskbarContent
+        await waitUntil { projection.buttonIDs == [["window-1", "window-2"], []] && store.snapshot.memberships[identity] == [1] }
+        sendDisplayTransfer(fixture, identities: [identity])
+        await waitUntil { gate.entered.withLock { $0 } }
+
+        let added = WindowRecord(id: WindowID(rawValue: "window-3"), appID: AppID(rawValue: "app-3"), pid: 43,
+            bundleIdentifier: "test.space.3", title: "Window 3", bounds: nil, status: .inactive, cgWindowID: 3,
+            isOnDesktop: true, displayUUID: "right")
+        let addedIdentity = try XCTUnwrap(WindowSpaceIdentity(added.actionIdentity))
+        var firstConfirmedRender: Bool?
+        let observation = store.$snapshot.sink { snapshot in
+            guard snapshot.memberships[addedIdentity] == [10], firstConfirmedRender == nil else { return }
+            DispatchQueue.main.async {
+                DispatchQueue.main.async {
+                    if firstConfirmedRender == nil {
+                        firstConfirmedRender = destination.buttonViews["window:window-3"] != nil
+                    }
+                }
+            }
+        }
+        defer { observation.cancel() }
+        var withAddedWindow = fixture.values.value
+        withAddedWindow.windows[added.id] = added
+        withAddedWindow.orderedWindowIDs.append(added.id)
+        fixture.values.send(withAddedWindow)
+        await waitUntil { firstConfirmedRender != nil }
+        XCTAssertEqual(firstConfirmedRender, true)
+        XCTAssertNil(store.snapshot.memberships[identity])
+        XCTAssertNil(destination.buttonViews["window:window-1"])
+        XCTAssertFalse(gate.timedOut.withLock { $0 })
+        XCTAssertTrue(projection.views.allSatisfy { $0.window == nil })
+    }
+
+    func testKeepsSourceButtonWhileOverlapIsRechecked() async throws {
+        var original = inventory()
+        let moving = try XCTUnwrap(original.orderedWindowIDs.first)
+        let displays: Set<String> = ["left", "right"]
+        original.windows[moving]?.isOnDesktop = true
+        original.windows[moving]?.displayOverlap = .init(displays: displays, revision: 1)
+        let identity = try XCTUnwrap(StripItem.openWindows(from: original).first?.spaceIdentity)
+        let fixture = SpaceInventory(original)
+        let gate = HeldStampMembership(window: identity.windowID, membership: [10])
+        let layouts = twoDisplayLayouts
+        let store = TaskbarSpaceStore(notifications: NotificationCenter(), readLayouts: { .success(layouts) },
+            readMemberships: { requests, _, _ in
+                let reachesDestination = requests.contains { $0.identity == identity && $0.displayOverlap?.revision == 3 }
+                if reachesDestination { gate.wait() }
+                return .success(.init(memberships: Dictionary(uniqueKeysWithValues:
+                    requests.map { ($0.identity, $0.identity == identity && reachesDestination ? [10] : [1]) }),
+                    failures: []))
+            })
+        let projection = TransferProjection(inventory: fixture, store: store)
+        defer { gate.release.signal(); projection.stop() }
+        let source = projection.views[0].taskbarContent
+        let destination = projection.views[1].taskbarContent
+        let key = "window:window-1"
+        await waitUntil { source.buttonViews[key] != nil && store.snapshot.memberships[identity] == [1] }
+
+        let secondFrame = WindowDisplayOverlap(displays: displays, revision: 2)
+        var moved = original
+        moved.windows[moving]?.displayUUID = "right"
+        moved.windows[moving]?.displayOverlap = secondFrame
+        fixture.values.send(moved)
+        await waitUntil {
+            store.snapshot.alternateDisplay(for: identity, owner: "right", overlap: secondFrame,
+                                             attachedDisplays: displays) == "left" && source.buttonViews[key] != nil
+        }
+        let originalButton = try XCTUnwrap(source.buttonViews[key])
+
+        moved.windows[moving]?.displayOverlap = .init(displays: displays, revision: 3)
+        fixture.values.send(moved)
+        await waitUntil { gate.entered.withLock { $0 } }
+        await flushSnapshotDelivery()
+        XCTAssertTrue(source.buttonViews[key] === originalButton, "Refreshing overlapping bounds must keep the source button mounted")
+        XCTAssertNil(destination.buttonViews[key])
+        await projection.close(identity.actionIdentity, on: 0)
+        XCTAssertTrue(projection.executor.calls.withLock { $0.isEmpty })
+
+        gate.release.signal()
+        await waitUntil { source.buttonViews[key] == nil && destination.buttonViews[key] != nil }
+        XCTAssertFalse(gate.timedOut.withLock { $0 })
+        XCTAssertTrue(projection.views.allSatisfy { $0.window == nil })
+    }
+
     func testTopologyChangeHoldsTheReservationUntilItsLayoutsAreObserved() async throws {
         let original = inventory()
         let fixture = SpaceInventory(original)

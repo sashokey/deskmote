@@ -19,19 +19,26 @@ struct TaskbarGroupPresentation: Equatable {
 
 enum TaskbarPresentation {
     static func visibleItems(_ items: [StripItem], filter: StripDisplayFilter, spaces: WindowSpaceSnapshot,
+                             includePendingTransfers: Bool = false,
                              utilityOnPanelDisplay: (WindowID) -> Bool? = { _ in nil },
                              utilityOnActiveSpace: (WindowID) -> Bool? = { _ in nil }) -> [String: StripItem] {
         let needsPrimaryEvidence = filter.needsPrimaryDisplayEvidence(layoutCount: spaces.layouts.count)
         return Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }).filter { _, item in
             let parked = item.status == WindowStatus.minimized.rawValue || item.status == WindowStatus.hidden.rawValue
             if case .external = item.source, !parked {
-                guard spaces.matchesExternalDisplay(item.spaceIdentity, displayUUID: item.displayUUID) else { return false }
-                if let overlap = item.displayOverlap,
+                let matchesDisplay = spaces.matchesExternalDisplay(item.spaceIdentity, displayUUID: item.displayUUID)
+                if matchesDisplay, let overlap = item.displayOverlap,
                    filter.connectedUUIDs.count == filter.physicalDisplayCount,
                    let alternate = spaces.alternateDisplay(for: item.spaceIdentity, owner: item.displayUUID,
                                                            overlap: overlap, attachedDisplays: filter.connectedUUIDs) {
                     return alternate == (filter.scope ?? filter.primaryUUID)
                 }
+                if includePendingTransfers, item.isOnDesktop, filter.connectedUUIDs.count == filter.physicalDisplayCount,
+                   let retainedDisplay = spaces.retainedDisplayDuringTransfer(item.spaceIdentity,
+                        observedDisplay: item.displayUUID, attachedDisplays: filter.connectedUUIDs) {
+                    return retainedDisplay == (filter.scope ?? filter.primaryUUID)
+                }
+                guard matchesDisplay else { return false }
             }
             let parkedDisplay = parked ? spaces.uniqueDisplay(for: item.spaceIdentity, among: filter.connectedUUIDs) : nil
             let physicalMatch: Bool?
@@ -66,7 +73,8 @@ enum TaskbarPresentation {
                        utilityOnPanelDisplay: (WindowID) -> Bool? = { _ in nil },
                        utilityOnActiveSpace: (WindowID) -> Bool? = { _ in nil },
                        appName: (StripItem) -> String) -> [TaskbarGroupPresentation] {
-        let lookup = visibleItems(items, filter: filter, spaces: spaces, utilityOnPanelDisplay: utilityOnPanelDisplay,
+        let lookup = visibleItems(items, filter: filter, spaces: spaces, includePendingTransfers: true,
+                                  utilityOnPanelDisplay: utilityOnPanelDisplay,
                                   utilityOnActiveSpace: utilityOnActiveSpace)
         var groupOrder: [String] = []
         var members: [String: [TaskbarWindowPresentation]] = [:]
