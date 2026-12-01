@@ -2,5 +2,5 @@
   "version": "v21",
   "draft": false,
   "prerelease": false,
-  "notes": "- Keep taskbar buttons visible while windows move between displays, including while a window straddles the boundary. Update both taskbars together when the destination is confirmed."
+  "notes": "- Keep taskbar buttons visible while windows move between displays, including while a window straddles the boundary. Update both taskbars together when the destination is confirmed. Show newly opened windows on the first update with confirmed Space membership."
 }

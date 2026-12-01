@@ -1,7 +1,10 @@
 name: Release
-run-name: ${{ format('Manual release {0} (draft={1}, prerelease={2})', inputs.version, inputs.draft, inputs.prerelease) }}
+run-name: ${{ github.event_name == 'push' && 'Release from committed manifest' || format('Manual release {0} (draft={1}, prerelease={2})', inputs.version, inputs.draft, inputs.prerelease) }}
 
 on:
+  push:
+    branches: [master]
+    paths: [.github/release.json]
   workflow_dispatch:
     inputs:
       version:
@@ -53,18 +56,26 @@ jobs:
           RELEASE_PRERELEASE: ${{ inputs.prerelease }}
         with:
           script: |
-            if (context.eventName !== 'workflow_dispatch' || context.ref !== 'refs/heads/master') {
+            const fromPush = context.eventName === 'push';
+            if ((!fromPush && context.eventName !== 'workflow_dispatch') || context.ref !== 'refs/heads/master') {
               throw new Error('Unsupported release event');
             }
-            const version = process.env.RELEASE_VERSION;
-            const draft = process.env.RELEASE_DRAFT !== 'false';
-            const prerelease = process.env.RELEASE_PRERELEASE !== 'false';
-            if (typeof version !== 'string' || !/^v[1-9][0-9]*$/.test(version) || version !== version.trim()) {
+            const isVersion = value => typeof value === 'string' && /^v[1-9][0-9]*$/.test(value) && value === value.trim();
+            if (!fromPush && !isVersion(process.env.RELEASE_VERSION)) {
               throw new Error('Version must be vN');
             }
             const fs = require('node:fs/promises');
             const manifest = JSON.parse(await fs.readFile('.github/release.json', 'utf8'));
-            if (version !== manifest.version) throw new Error('Manual release must match the committed release version');
+            const version = fromPush ? manifest.version : process.env.RELEASE_VERSION;
+            if (fromPush && !isVersion(version)) throw new Error('Version must be vN');
+            if (fromPush && (typeof manifest.draft !== 'boolean' || typeof manifest.prerelease !== 'boolean')) {
+              throw new Error('Release manifest draft and prerelease must be booleans');
+            }
+            if (!fromPush && version !== manifest.version) {
+              throw new Error('Manual release must match the committed release version');
+            }
+            const draft = fromPush ? manifest.draft : process.env.RELEASE_DRAFT !== 'false';
+            const prerelease = fromPush ? manifest.prerelease : process.env.RELEASE_PRERELEASE !== 'false';
             const { resume_run_id: runID } = manifest;
             let { notes = '' } = manifest;
             if (typeof notes !== 'string') {
@@ -236,6 +247,24 @@ jobs:
             const checksum = crypto.createHash('sha256').update(packageBytes).digest('hex');
             if (!resume && checksum !== process.env.RELEASE_ZIP_SHA256) {
               throw new Error('Checksum mismatch: ' + packageName);
+            }
+            if (context.eventName === 'push' && !resume) {
+              const { setTimeout: wait } = require('node:timers/promises');
+              let passed = false;
+              for (let attempt = 0; attempt < 180; attempt++) {
+                const { data } = await github.rest.actions.listWorkflowRuns({
+                  ...context.repo, workflow_id: 'ci.yml', branch: 'master',
+                  event: 'push', head_sha: sourceSHA, per_page: 100
+                });
+                const runs = data.workflow_runs.filter(run =>
+                  run.head_sha === sourceSHA && run.head_branch === 'master' && run.event === 'push');
+                const failed = runs.find(run => run.status === 'completed' && run.conclusion !== 'success');
+                if (failed) throw new Error('Standalone CI finished with ' + failed.conclusion);
+                passed = runs.length > 0 && runs.every(run => run.status === 'completed' && run.conclusion === 'success');
+                if (passed) break;
+                await wait(15_000);
+              }
+              if (!passed) throw new Error('Standalone CI did not pass within 45 minutes for ' + sourceSHA);
             }
             const releases = await github.paginate(github.rest.repos.listReleases, {
               ...context.repo, per_page: 100

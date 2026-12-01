@@ -43,8 +43,10 @@ test('standalone CI covers every master push including manifest-only changes', (
   assert.match(ci, /^  push:\n    branches: \[master\]\n  pull_request:/m);
 });
 
-test('Release exposes only the manual dispatch trigger', () => {
-  assert.deepEqual([...triggers(workflow).matchAll(/^  (\w+):/gm)].map((event) => event[1]), ['workflow_dispatch']);
+test('Release runs for master changes to the release manifest and supports manual dispatch', () => {
+  const release = triggers(workflow);
+  assert.deepEqual([...release.matchAll(/^  (\w+):/gm)].map((event) => event[1]), ['push', 'workflow_dispatch']);
+  assert.match(release, /^  push:\n    branches: \[master\]\n    paths: \[\.github\/release\.json\]\n  workflow_dispatch:/m);
 });
 
 test('version validation rejects malformed input before accessing GitHub', async () => {
@@ -75,13 +77,16 @@ test('new version is accepted only when the tag lookup returns 404', async () =>
 function fixture({
   draft = true, corrupt = false, failUpload = false, notes, conflictingTag = false, moveAfterUpload = false,
   existingAsset, sourceSHA = context.sha, metadataTarget = sourceSHA, encodedLookupBroken = false,
-  missingTag = false, existingPublished = false, resume = false, refChange, publishedTag
+  missingTag = false, existingPublished = false, resume = false, refChange, publishedTag,
+  eventName = context.eventName, ciSamples = []
 } = {}) {
   const names = ['DeskMote-v1.zip'];
   const files = new Map(names.map((name, i) => ['dist/' + name, Buffer.from('archive-' + i)]));
   const checksum = createHash('sha256').update(files.get('dist/' + names[0])).digest('hex');
   if (corrupt) files.set('dist/' + names[0], Buffer.from('changed'));
   const calls = [];
+  let ciReads = 0;
+  let ciWaits = 0;
   let tagExists = (existingAsset !== undefined || resume) && !missingTag;
   let tagMoved = conflictingTag;
   let summarized = false;
@@ -140,6 +145,13 @@ function fixture({
       return { data: release };
     }
   } } };
+  github.rest.actions = { async listWorkflowRuns(request) {
+    assert.deepEqual(request, { ...context.repo, workflow_id: 'ci.yml', branch: 'master',
+      event: 'push', head_sha: sourceSHA, per_page: 100 });
+    const runs = ciSamples[ciReads++];
+    assert.ok(runs, 'Unexpected additional CI request');
+    return { data: { workflow_runs: runs } };
+  } };
   github.request = async (route, request) => {
     assert.equal(route, 'GET /repos/{owner}/{repo}/git/ref/tags/{tag}');
     assert.equal(request.tag, 'v1');
@@ -149,6 +161,7 @@ function fixture({
   const core = { summary: { addLink() {}, async write() { summarized = true; } } };
   const require = name => {
     if (name === 'node:crypto') return { createHash };
+    if (name === 'node:timers/promises') return { setTimeout: async () => { ciWaits++; } };
     assert.equal(name, 'node:fs/promises');
     return { async readFile(path, encoding) {
       assert.ok(files.has(path));
@@ -159,9 +172,31 @@ function fixture({
     RELEASE_VERSION: 'v1', RELEASE_DRAFT: String(draft), RELEASE_PRERELEASE: 'true', RELEASE_NOTES: notes,
     RELEASE_SOURCE_SHA: sourceSHA, RELEASE_ZIP_SHA256: checksum, RELEASE_RESUME: String(resume)
   } };
-  return { calls, hasTag: () => tagExists, summarized: () => summarized,
-    run: () => publish(github, context, core, require, process) };
+  return { calls, hasTag: () => tagExists, summarized: () => summarized, ciWaits: () => ciWaits,
+    run: () => publish(github, { ...context, eventName }, core, require, process) };
 }
+
+test('automatic publication waits for successful standalone master CI on the exact source SHA', async () => {
+  const related = { head_sha: context.sha, head_branch: 'master', event: 'push', status: 'completed', conclusion: 'success' };
+  const f = fixture({ eventName: 'push', draft: false, ciSamples: [
+    [{ ...related, head_sha: 'b'.repeat(40) }, { ...related, event: 'pull_request' }],
+    [{ ...related, status: 'in_progress', conclusion: null }],
+    [related]
+  ] });
+  await f.run();
+  assert.equal(f.ciWaits(), 2);
+  assert.ok(f.hasTag());
+  assert.deepEqual(f.calls.map(call => call[0]), ['create', 'upload', 'publish']);
+});
+
+test('a failed standalone CI run blocks automatic publication before any release mutations', async () => {
+  const f = fixture({ eventName: 'push', ciSamples: [[
+    { head_sha: context.sha, head_branch: 'master', event: 'push', status: 'completed', conclusion: 'failure' }
+  ]] });
+  await assert.rejects(f.run(), /Standalone CI.*failure/);
+  assert.equal(f.hasTag(), false);
+  assert.deepEqual(f.calls, []);
+});
 
 test('draft upload attaches only the verified application archive to the exact commit', async () => {
   const f = fixture();
@@ -222,11 +257,22 @@ function manifestFixture(request, ref = 'refs/heads/master') {
   };
 }
 
-test('Release validation rejects a master push before tag lookup', async () => {
-  const f = manifestFixture({ version: 'v1', draft: false, prerelease: false, notes: 'No automatic release' });
-  await assert.rejects(f.run('push'), /Unsupported release event/);
-  assert.equal(f.tag(), null);
-  assert.deepEqual(f.outputs, {});
+test('a master push uses the committed version and flags for an automatic release', async () => {
+  const f = manifestFixture({ version: 'v1', draft: false, prerelease: true, notes: 'Release notes' });
+  await f.run('push', { RELEASE_VERSION: 'v2', RELEASE_DRAFT: 'true', RELEASE_PRERELEASE: 'false' });
+  assert.equal(f.tag(), 'tags/v1');
+  assert.deepEqual(f.outputs, { version: 'v1', draft: 'false', prerelease: 'true', notes: 'Release notes' });
+});
+
+test('push release requests require explicit boolean flags and reject other branches', async () => {
+  for (const flags of [{ draft: 'false', prerelease: false }, { draft: false }]) {
+    const f = manifestFixture({ version: 'v1', ...flags });
+    await assert.rejects(f.run('push'), /draft and prerelease must be booleans/);
+    assert.equal(f.tag(), null);
+  }
+  const otherBranch = manifestFixture({ version: 'v1', draft: false, prerelease: false }, 'refs/heads/feature');
+  await assert.rejects(otherBranch.run('push'), /Unsupported release event/);
+  assert.equal(otherBranch.tag(), null);
 });
 
 test('invalid manifest recovery IDs fail during manual validation before tag lookup', async () => {
