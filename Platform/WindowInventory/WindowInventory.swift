@@ -2327,7 +2327,9 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     private func handleWindowCreated(pid: pid_t, element: AXElementKey) {
         markReconcileGateDirty(pid: pid)
         clearFirstHiddenMarks(pid: pid)
-        if launchObservations[pid]?.admittedFirstWindow == false {
+        if FinderWindowRules.isFinder(bundleIdentifier: apps[pid]?.bundleIdentifier) {
+            scheduleEventRead(pid: pid, intent: EventReadIntent(source: .windowCreated, createdElements: [element]))
+        } else if launchObservations[pid]?.admittedFirstWindow == false {
             scheduleEventRead(pid: pid, intent: EventReadIntent(source: .windowCreated, requestsInventory: false,
                                                                 createdElements: [element]))
         } else {
@@ -2887,7 +2889,10 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
             intent.launchProbe = false
         }
         let canReadInventory = canRetryInventory(identity: identity, isPeriodic: isPeriodic)
-        guard canReadInventory || !intent.createdElements.isEmpty else {
+        let isFinder = FinderWindowRules.isFinder(bundleIdentifier: identity.bundleID)
+        let hasCreationHints = !intent.createdElements.isEmpty
+        let readsLaunchCreation = hasCreationHints && !isFinder
+        guard canReadInventory || readsLaunchCreation else {
             if previous != nil || !intent.isBackground {
                 trailingEventReads[pid] = intent
             }
@@ -2910,7 +2915,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
                 (focusRevisions[pid, default: 0], focusForegroundRevision)
             },
             skipsCGWithoutWindows: awaitsFirstWindow,
-            absenceProbes: intent.createdElements.isEmpty ? takeDueAbsenceProbes(pid: pid) : []
+            absenceProbes: readsLaunchCreation ? [] : takeDueAbsenceProbes(pid: pid)
         )
         pendingEventReads[pid] = request
         let reader = self.reader
@@ -2926,14 +2931,17 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
             let cancellation = OperationCancellation()
             guard let completed = await AsyncWorkScope.performBlocking(on: .global(qos: .utility), cancellation: cancellation, operation: {
                 () -> (EventAXRead, CGSnapshotAcquisition, [AbsentSeatProbeEvidence], [CGWindowID: CGMoveCacheCheck.FirstSample])? in
-                let created = request.intent.createdElements.isEmpty ? [] : reader.createdWindows(
-                    forPID: pid, elements: request.intent.createdElements, messagingTimeout: 0.1, cancellation: cancellation)
+                let created = readsLaunchCreation ? reader.createdWindows(
+                    forPID: pid, elements: request.intent.createdElements, messagingTimeout: 0.1, cancellation: cancellation) : []
                 guard !cancellation.isCancelled else { return nil }
                 let result: EventAXRead
                 if !created.isEmpty {
                     result = .created(created)
                 } else if canReadInventory {
-                    result = .inventory(reader.inventoryWindows(forPID: pid, messagingTimeout: 0.1, cancellation: cancellation))
+                    let inventory = reader.inventoryWindows(forPID: pid, messagingTimeout: 0.1, cancellation: cancellation)
+                    result = .inventory(isFinder && hasCreationHints ? Self.supplementFinderInventory(
+                        inventory, pid: pid, elements: request.intent.createdElements, reader: reader,
+                        cancellation: cancellation) : inventory)
                 } else {
                     result = .deferred
                 }
@@ -3019,6 +3027,29 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
                 )
             }
         }
+    }
+
+    nonisolated private static func supplementFinderInventory(
+        _ inventory: AXWindowReadResult,
+        pid: pid_t,
+        elements: [AXElementKey],
+        reader: any AppTrackerWindowReading,
+        cancellation: OperationCancellation
+    ) -> AXWindowReadResult {
+        guard case .success(var windows) = inventory, !cancellation.isCancelled else { return inventory }
+        let missingElements = elements.filter { element in
+            !windows.contains { CFEqual($0.element, element.e) }
+        }
+        guard !missingElements.isEmpty else { return inventory }
+
+        let created = reader.createdWindows(forPID: pid, elements: missingElements, messagingTimeout: 0.1,
+                                            cancellation: cancellation)
+        for window in created {
+            guard window.pid == pid, let id = window.cgWindowID, id != 0,
+                  !windows.contains(where: { $0.cgWindowID == id || CFEqual($0.element, window.element) }) else { continue }
+            windows.append(window)
+        }
+        return .success(windows)
     }
 
     private func canRetryInventory(identity: ScanAdmissionDecision.ProcessIdentity, isPeriodic: Bool) -> Bool {
@@ -3372,7 +3403,9 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         case .reconciled(let seatsChanged):
             if case .inventory(.unread) = result, request.intent.requestsInventory, !request.intent.isBackground {
                 var retry = request.intent
-                retry.createdElements.removeAll()
+                if !FinderWindowRules.isFinder(bundleIdentifier: request.identity.bundleID) {
+                    retry.createdElements.removeAll()
+                }
                 deferEventRead(pid: pid, mergingOlder: retry)
             }
             if result.inventory?.isSuccess == true, !cgSnapshot.captureFailed, let probeIDs {

@@ -1,6 +1,6 @@
 {
-  "version": "v19",
+  "version": "v20",
   "draft": false,
   "prerelease": false,
-  "notes": "- Keep taskbar buttons and window actions on the correct display when a window moves or spans multiple displays.\n- Recover delayed Space membership after a display move and reject stale results after minimizing or restoring.\n- Timing tests showed that title updates can take longer on one display with separate window buttons."
+  "notes": "- Show newly created background Finder windows on the taskbar before activation when Finder’s Accessibility window list omits them.\n- Remove repository-specific agent instructions."
 }
