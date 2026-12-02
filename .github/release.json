@@ -1,6 +1,6 @@
 {
-  "version": "v22",
+  "version": "v23",
   "draft": false,
   "prerelease": false,
-  "notes": "- Confirm Close after its deadline when the current snapshot shows the target window has already closed.\n- Retry a temporarily unreadable Finder window once while publishing ready taskbar buttons immediately.\n- Acknowledge text document creation in Finder even when cleanup reports an error after the file was created.\n- Remove New Compressed (zipped) Folder from the Finder menu."
+  "notes": "- Fix taskbar button flicker when moving windows between displays."
 }
