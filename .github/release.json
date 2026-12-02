@@ -1,6 +1,6 @@
 {
-  "version": "v21",
+  "version": "v22",
   "draft": false,
   "prerelease": false,
-  "notes": "- Keep taskbar buttons visible while windows move between displays, including while a window straddles the boundary. Update both taskbars together when the destination is confirmed. Show newly opened windows on the first update with confirmed Space membership."
+  "notes": "- Confirm Close after its deadline when the current snapshot shows the target window has already closed.\n- Retry a temporarily unreadable Finder window once while publishing ready taskbar buttons immediately.\n- Acknowledge text document creation in Finder even when cleanup reports an error after the file was created.\n- Remove New Compressed (zipped) Folder from the Finder menu."
 }
