@@ -1546,6 +1546,111 @@ extension AppTrackerDisplayAttributionTests {
 }
 
 extension AppTrackerDisplayAttributionTests {
+    func testKeepsAlternateDisplayButtonWhileCrossingGeometryIsUnconfirmed() async throws {
+        let confirmation = DisplayCaptureGate()
+        let overlap = CGRect(x: 650, y: 150, width: 500, height: 400)
+        let fixture = try await makeMovementFixture(secondExactGate: confirmation)
+        defer { confirmation.open(); fixture.tracker.stop() }
+        fixture.cg.bounds.withLock { $0 = overlap }
+        let initial = AppTrackerCGWindowSnapshot.timedCapture { self.rootFrame(overlap) }
+        if fixture.tracker.refreshDisplayAttributionFromCGForTesting(cgSnapshot: initial) {
+            fixture.tracker.rebuildSnapshotForTesting(onScreenCGIDs: [cgWindow])
+        }
+        let projection = OverlapProjection(fixture: fixture, table: tableAB)
+        defer { projection.stop() }
+        await waitForMovement { projection.buttonIDs == [[], [fixture.id.rawValue]] }
+        let button = try XCTUnwrap(projection.views[1].taskbarContent.buttonViews.values.first)
+        let target = try XCTUnwrap(projection.runtime.snapshot.windows[fixture.id]?.actionIdentity)
+        let identity = try XCTUnwrap(WindowSpaceIdentity(target))
+        let priorReads = projection.membershipReads.count.withLock { $0 }
+
+        confirmation.arm()
+        fixture.cg.bounds.withLock { $0 = frameOnB }
+        fixture.receive(fixture.reader.element, kAXWindowMovedNotification)
+        await waitForMovement {
+            confirmation.isBlocked && projection.membershipReads.count.withLock { $0 } > priorReads
+                && projection.runtime.snapshot.windows[fixture.id]?.displayOverlap == nil
+        }
+        while !projection.spaces.pendingWorkForTesting.isEmpty {
+            for task in projection.spaces.pendingWorkForTesting { await task.value }
+        }
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+
+        XCTAssertEqual(projection.buttonIDs, [[], [fixture.id.rawValue]])
+        XCTAssertTrue(projection.views[1].taskbarContent.buttonViews.values.first === button)
+        await projection.close(target, on: 1)
+        XCTAssertTrue(projection.actions.ids.withLock { $0.isEmpty })
+
+        confirmation.open()
+        await drainMovementWork(fixture.tracker)
+        await waitForMovement {
+            projection.runtime.snapshot.windows[fixture.id]?.displayUUID == "B"
+                && projection.spaces.snapshot.matchesExternalDisplay(identity, displayUUID: "B")
+                && projection.spaces.snapshot.memberships[identity] == [10]
+                && projection.buttonIDs == [[], [fixture.id.rawValue]]
+        }
+        XCTAssertTrue(projection.views[1].taskbarContent.buttonViews.values.first === button)
+        await projection.close(target, on: 1)
+        XCTAssertEqual(projection.actions.ids.withLock { $0 }, [fixture.id])
+        XCTAssertFalse(confirmation.timedOut)
+    }
+
+    func testRemovesRetainedButtonWhenGeometryRulesItOutEvenWithoutANewSpaceRow() async throws {
+        let capture = DisplayCaptureGate()
+        let overlap = CGRect(x: 650, y: 150, width: 500, height: 400)
+        let fixture = try await makeMovementFixture(firstExactGate: capture)
+        defer { capture.open(); fixture.tracker.stop() }
+        fixture.cg.bounds.withLock { $0 = overlap }
+        let initial = AppTrackerCGWindowSnapshot.timedCapture { self.rootFrame(overlap) }
+        if fixture.tracker.refreshDisplayAttributionFromCGForTesting(cgSnapshot: initial) {
+            fixture.tracker.rebuildSnapshotForTesting(onScreenCGIDs: [cgWindow])
+        }
+        let projection = OverlapProjection(fixture: fixture, table: tableAB)
+        defer { projection.stop() }
+        await waitForMovement { projection.buttonIDs == [[], [fixture.id.rawValue]] }
+
+        projection.membershipReads.returnsRows.withLock { $0 = false }
+        capture.arm()
+        fixture.cg.bounds.withLock { $0 = frameOnAMoved }
+        fixture.receive(fixture.reader.element, kAXWindowMovedNotification)
+        await waitForMovement {
+            capture.isBlocked && projection.runtime.snapshot.windows[fixture.id]?.displayOverlap == nil
+        }
+        capture.open()
+        await drainMovementWork(fixture.tracker)
+        await waitForMovement { projection.buttonIDs == [[], []] }
+
+        XCTAssertEqual(projection.runtime.snapshot.windows[fixture.id]?.displayUUID, "A")
+        XCTAssertFalse(capture.timedOut)
+    }
+
+    func testBulkInventoryPublishesResolvedGeometryForANativeTabWindow() async throws {
+        let capture = DisplayCaptureGate()
+        let overlap = CGRect(x: 650, y: 150, width: 500, height: 400)
+        let fixture = try await makeMovementFixture(bulkGate: capture, exactFailures: 1, priorTabID: cgWindow + 1)
+        defer { capture.open(); fixture.tracker.stop() }
+        let initial = AppTrackerCGWindowSnapshot.timedCapture { self.rootFrame(overlap) }
+        XCTAssertTrue(fixture.tracker.refreshDisplayAttributionFromCGForTesting(cgSnapshot: initial))
+        fixture.tracker.rebuildSnapshotForTesting(onScreenCGIDs: [cgWindow])
+        XCTAssertNotNil(fixture.tracker.snapshot.windows[fixture.id]?.displayOverlap)
+
+        capture.arm()
+        fixture.receive(fixture.reader.element, kAXWindowMovedNotification)
+        await waitForMovement {
+            capture.isBlocked && fixture.tracker.snapshot.windows[fixture.id]?.isRecheckingDisplayOverlap == true
+        }
+        capture.open()
+        await drainMovementWork(fixture.tracker)
+
+        let current = fixture.tracker.snapshot.windows[fixture.id]
+        XCTAssertEqual(current?.displayUUID, "A")
+        XCTAssertNil(current?.displayOverlap)
+        XCTAssertEqual(current?.isRecheckingDisplayOverlap, false)
+        XCTAssertFalse(capture.timedOut)
+    }
+
     func testNativeTabReturnToSourceRoutesTheExactButtonAndRejectsFormerPanelActions() async throws {
         let overlap = CGRect(x: 650, y: 150, width: 500, height: 400)
         let fixture = try await makeMovementFixture(exactFrames: [frameOnB, overlap], priorTabID: cgWindow + 1)
@@ -1634,6 +1739,7 @@ extension AppTrackerDisplayAttributionTests {
     private final class ProjectionMembershipReads: Sendable {
         let count = Mutex(0)
         let rightSpace = Mutex(10)
+        let returnsRows = Mutex(true)
     }
 
     @MainActor
@@ -1658,6 +1764,9 @@ extension AppTrackerDisplayAttributionTests {
                 ])
             }, readMemberships: { requests, _, _ in
                 membershipReads.count.withLock { $0 += requests.count }
+                guard membershipReads.returnsRows.withLock({ $0 }) else {
+                    return .success(.init(memberships: [:], failures: []))
+                }
                 let right = membershipReads.rightSpace.withLock { $0 }
                 return .success(.init(memberships: Dictionary(uniqueKeysWithValues: requests.map { ($0.identity, [right]) }),
                                       failures: []))

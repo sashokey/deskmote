@@ -89,6 +89,7 @@ struct WindowRecord: Hashable, Sendable {
     var utilityDisplayID: CGDirectDisplayID?
     var borderlessFullscreenFrame: CGRect?
     var displayOverlap: WindowDisplayOverlap?
+    var isRecheckingDisplayOverlap: Bool
 
     var actionIdentity: WindowActionIdentity {
         WindowActionIdentity(windowID: id, pid: pid, processGeneration: processGeneration,
@@ -114,7 +115,8 @@ struct WindowRecord: Hashable, Sendable {
         source: Source = .external,
         utilityDisplayID: CGDirectDisplayID? = nil,
         borderlessFullscreenFrame: CGRect? = nil,
-        displayOverlap: WindowDisplayOverlap? = nil
+        displayOverlap: WindowDisplayOverlap? = nil,
+        isRecheckingDisplayOverlap: Bool = false
     ) {
         self.id = id
         self.appID = appID
@@ -135,6 +137,7 @@ struct WindowRecord: Hashable, Sendable {
         self.utilityDisplayID = utilityDisplayID
         self.borderlessFullscreenFrame = borderlessFullscreenFrame
         self.displayOverlap = displayOverlap
+        self.isRecheckingDisplayOverlap = isRecheckingDisplayOverlap
     }
 }
 

@@ -28,9 +28,11 @@ struct WindowSpaceRequest: Equatable, Sendable {
     let isUtility: Bool
     let isOnActiveSpace: Bool?
     let displayOverlap: WindowDisplayOverlap?
+    let isRecheckingDisplayOverlap: Bool
 
     init(identity: WindowSpaceIdentity, isParked: Bool, isOnDesktop: Bool, displayUUID: String? = nil,
-         isUtility: Bool = false, isOnActiveSpace: Bool? = nil, displayOverlap: WindowDisplayOverlap? = nil) {
+         isUtility: Bool = false, isOnActiveSpace: Bool? = nil,
+         displayOverlap: WindowDisplayOverlap? = nil, isRecheckingDisplayOverlap: Bool = false) {
         self.identity = identity
         self.isParked = isParked
         self.isOnDesktop = isOnDesktop
@@ -38,6 +40,7 @@ struct WindowSpaceRequest: Equatable, Sendable {
         self.isUtility = isUtility
         self.isOnActiveSpace = isOnActiveSpace
         self.displayOverlap = displayOverlap
+        self.isRecheckingDisplayOverlap = isRecheckingDisplayOverlap
     }
 
     func matchesTransferIntent(of other: Self) -> Bool {
@@ -303,14 +306,15 @@ struct WindowSpaceSnapshot: Equatable, Sendable {
             let identity = request.identity
             let spaces = observation?.memberships[identity]
             if let placement = next.retainedOverlapPlacements[identity] {
-                if request.isParked || !request.isOnDesktop || request.displayUUID == nil {
+                let geometryPermitsPlacement = request.isRecheckingDisplayOverlap
+                    || request.displayOverlap?.displays.contains(placement.display) == true
+                if request.isParked || !request.isOnDesktop || request.displayUUID == nil || !geometryPermitsPlacement {
                     next.retainedOverlapPlacements[identity] = nil
                 } else if let spaces {
                     let confirmsOwner = next.layout(on: request.displayUUID).map {
                         !spaces.isDisjoint(with: $0.orderedSpaceIDs)
                     } == true
-                    if confirmsOwner || !spaces.contains(placement.spaceID)
-                        || request.displayOverlap?.displays.contains(placement.display) != true {
+                    if confirmsOwner || !spaces.contains(placement.spaceID) {
                         next.retainedOverlapPlacements[identity] = nil
                     }
                 }

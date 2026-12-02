@@ -77,6 +77,8 @@ struct WindowEntry {
     var displayOverlap: WindowDisplayOverlap? = nil
     var needsOverlapRecovery = false
 
+    var isRecheckingDisplayOverlap: Bool { needsOverlapRecovery && displayOverlap == nil }
+
     func matchesAXElement(_ element: AXUIElement) -> Bool {
         actionTarget?.element == AXElementKey(e: element)
     }
@@ -1503,6 +1505,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         let displayUUID: String?
         let borderlessFullscreenFrame: CGRect?
         let displayOverlap: WindowDisplayOverlap?
+        let isRecheckingDisplayOverlap: Bool
     }
 
     private func seatSignature(_ app: AppEntry) -> [PublishedSeat] {
@@ -1510,7 +1513,8 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
             let seat = app.windowsByID[id]
             return PublishedSeat(windowID: id, token: seat?.token, title: seat?.title,
                 isMinimized: seat?.isMinimized == true, isFocused: seat?.isFocused == true, displayUUID: seat?.displayUUID,
-                borderlessFullscreenFrame: seat?.borderlessFullscreenFrame, displayOverlap: seat?.displayOverlap)
+                borderlessFullscreenFrame: seat?.borderlessFullscreenFrame, displayOverlap: seat?.displayOverlap,
+                isRecheckingDisplayOverlap: seat?.isRecheckingDisplayOverlap == true)
         }
     }
 
@@ -1559,6 +1563,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
             && updateBorderlessFullscreen(in: &updated, frame: sample.bounds, at: sample.capturedAt)
         apps[pid]?.windowsByID[id] = updated
         return sample.display != seat.displayUUID || fullscreenChanged || updated.displayOverlap != seat.displayOverlap
+            || updated.isRecheckingDisplayOverlap != seat.isRecheckingDisplayOverlap
     }
 
     private func isInCurrentOverlapEpoch(_ capturedAt: ContinuousClock.Instant) -> Bool {
@@ -4289,7 +4294,8 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
                     groupID: seat.token, displayUUID: seat.displayUUID,
                     applicationOrigin: app.applicationOrigin, processGeneration: app.processGeneration,
                     owningApplication: owningApplication, actionTarget: seat.actionTarget,
-                    borderlessFullscreenFrame: seat.borderlessFullscreenFrame, displayOverlap: seat.displayOverlap
+                    borderlessFullscreenFrame: seat.borderlessFullscreenFrame, displayOverlap: seat.displayOverlap,
+                    isRecheckingDisplayOverlap: seat.isRecheckingDisplayOverlap
                 )
             }
         }

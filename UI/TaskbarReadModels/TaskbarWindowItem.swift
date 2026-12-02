@@ -43,6 +43,7 @@ struct StripItem: Hashable {
     let bounds: CGRect?
     let displayUUID: String?
     let displayOverlap: WindowDisplayOverlap?
+    let isRecheckingDisplayOverlap: Bool
     let utilityDisplayID: CGDirectDisplayID?
     var pid: Int32 { actionIdentity.pid }
     var processGeneration: ProcessGeneration? { actionIdentity.processGeneration }
@@ -86,6 +87,7 @@ struct StripItem: Hashable {
         self.bounds = representative.bounds
         self.displayUUID = representative.displayUUID
         self.displayOverlap = representative.displayOverlap
+        self.isRecheckingDisplayOverlap = representative.isRecheckingDisplayOverlap
         self.utilityDisplayID = representative.utilityDisplayID
     }
 

@@ -346,7 +346,7 @@ final class TaskbarSpaceStore: ObservableObject {
             return WindowSpaceRequest(identity: identity,
                 isParked: item.status == WindowStatus.minimized.rawValue || item.status == WindowStatus.hidden.rawValue,
                 isOnDesktop: item.isOnDesktop, displayUUID: item.displayUUID, isUtility: isUtility,
-                displayOverlap: item.displayOverlap)
+                displayOverlap: item.displayOverlap, isRecheckingDisplayOverlap: item.isRecheckingDisplayOverlap)
         }
         guard !receivedInventory || next != requests else { return }
         let previous = Dictionary(requests.map { ($0.identity, $0) }, uniquingKeysWith: { first, _ in first })
@@ -366,15 +366,16 @@ final class TaskbarSpaceStore: ObservableObject {
         }
         receivedInventory = true
         requests = next
-        let updated = snapshot.updating(with: nil, requests: liveUtilityRequests(next),
-                                        afterSpaceChange: confirmedSpaceRevision != spaceRevision)
+        let priorSnapshot = snapshot
+        let updated = priorSnapshot.updating(with: nil, requests: liveUtilityRequests(next),
+                                             afterSpaceChange: confirmedSpaceRevision != spaceRevision)
         publish(updated)
         let transfers = updated.transfers(in: next, attachedDisplays: attachedDisplays)
         requestTransfers(transfers)
         let transferring = Set(transfers.map(\.identity))
         let changed = changedRequests.filter { request in
             guard !transferring.contains(request.identity) else { return false }
-            return request.displayOverlap != nil || updated.retainsOverlapPlacement(for: request.identity)
+            return request.displayOverlap != nil || priorSnapshot.retainsOverlapPlacement(for: request.identity)
                 || previous[request.identity].map {
                 $0.displayOverlap == nil || $0.displayUUID != request.displayUUID || $0.isParked != request.isParked
                     || $0.isOnDesktop != request.isOnDesktop || $0.isUtility != request.isUtility
