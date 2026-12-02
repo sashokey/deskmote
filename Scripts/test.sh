@@ -27,11 +27,11 @@ python3 Scripts/check_availability_warnings.py "$test_dir/xcodebuild.log"
 
 if [[ "$variant" == full ]]; then
   swift=(xcrun swiftc -swift-version 6 -target arm64-apple-macos27.0 -module-cache-path "$test_dir/module-cache" -parse-as-library)
-  "${swift[@]}" Extensions/FinderFileCreator/{FileCreator,FinderSync,NewFileType,FinderFileCreationIPC}.swift \
+  "${swift[@]}" Extensions/FinderFileCreator/{FileCreator,FinderSync,FinderFileCreationIPC}.swift \
     Tests/FinderFileCreator/FileCreatorTests.swift \
     -o "$test_dir/FinderFileCreatorTests"
   "$test_dir/FinderFileCreatorTests"
-  "${swift[@]}" Extensions/FinderFileCreator/{FileCreator,NewFileType,FinderFileCreationIPC,FinderFileCreationServer}.swift \
+  "${swift[@]}" Extensions/FinderFileCreator/{FileCreator,FinderFileCreationIPC,FinderFileCreationServer}.swift \
     Tests/FinderFileCreator/FinderFileCreationIPCTests.swift -o "$test_dir/FinderFileCreationIPCTests"
   "$test_dir/FinderFileCreationIPCTests"
 fi

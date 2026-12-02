@@ -1,24 +1,37 @@
 import Foundation
 
 final class FinderFileCreationHandler: NSObject, FinderFileCreationProtocol {
+    private let closeTextDescriptor: @Sendable (Int32) -> Int32
+
+    init(closeTextDescriptor: @escaping @Sendable (Int32) -> Int32 = { close($0) }) {
+        self.closeTextDescriptor = closeTextDescriptor
+    }
+
     func ready(withReply reply: @escaping @Sendable (Bool) -> Void) {
         reply(true)
     }
 
-    func createFile(_ type: Int, in path: String, identity: Data, withReply reply: @escaping @Sendable (Bool) -> Void) {
-        guard let fileType = NewFileType(rawValue: type),
-              let directory = FinderFileCreationIPC.destination(for: path),
-              identity.count <= 256, let captured = try? JSONDecoder().decode(FinderDirectoryIdentity.self, from: identity) else {
-            reply(false)
+    func createTextDocument(in path: String, identity: Data, withReply reply: @escaping @Sendable (Int) -> Void) {
+        guard let destination = Self.validatedDestination(path, identity: identity) else {
+            reply(FinderTextDocument.Status.failed.rawValue)
             return
         }
 
-        do {
-            _ = try FileCreator.create(fileType, in: directory, expectedDirectory: captured)
-            reply(true)
-        } catch {
-            reply(false)
+        let outcome = FileCreator.createTextDocument(in: destination.directory, expectedDirectory: destination.identity,
+                                                     closeDescriptor: closeTextDescriptor)
+        let status: FinderTextDocument.Status = switch outcome {
+        case .created: .created
+        case .createdWithCleanupError: .createdWithCleanupError
+        case .failed: .failed
         }
+        reply(status.rawValue)
+    }
+
+    private static func validatedDestination(_ path: String, identity: Data) -> (directory: URL, identity: FinderDirectoryIdentity)? {
+        guard let directory = FinderFileCreationIPC.destination(for: path),
+              identity.count <= 256,
+              let captured = try? JSONDecoder().decode(FinderDirectoryIdentity.self, from: identity) else { return nil }
+        return (directory, captured)
     }
 }
 

@@ -106,25 +106,32 @@ struct IntentFeedbackState {
     mutating func reconcile(snapshot: DockSnapshot, now: ContinuousClock.Instant) {
         var orderedWindowIDs: Set<WindowID>?
         for (windowID, entry) in entriesByWindowID {
+            let typedWindowID = WindowID(rawValue: windowID)
+            let record = snapshot.windows[typedWindowID]
+            if entry.action == .close {
+                let isClosed: Bool
+                if let record {
+                    isClosed = record.status == .closedPending
+                } else {
+                    let ordered = orderedWindowIDs ?? Set(snapshot.orderedWindowIDs)
+                    orderedWindowIDs = ordered
+                    isClosed = !ordered.contains(typedWindowID)
+                }
+                if isClosed {
+                    update(windowID: windowID, phase: .success, at: now)
+                    continue
+                }
+            }
+
             if entry.phase == .pending,
                entry.updatedAt.duration(to: now) > entry.phase.retention {
                 update(windowID: windowID, phase: .failure, at: now)
                 continue
             }
 
-            let typedWindowID = WindowID(rawValue: windowID)
-            guard let record = snapshot.windows[typedWindowID] else {
-                guard entry.action == .close else { continue }
-                let ordered = orderedWindowIDs ?? Set(snapshot.orderedWindowIDs)
-                orderedWindowIDs = ordered
-                if !ordered.contains(typedWindowID) {
-                    update(windowID: windowID, phase: .success, at: now)
-                }
-                continue
-            }
-
+            guard let record else { continue }
             switch entry.action {
-            case .toggle:
+            case .toggle, .close:
                 break
             case .activate:
                 if record.status == .active {
@@ -132,10 +139,6 @@ struct IntentFeedbackState {
                 }
             case .minimize:
                 if record.status == .minimized || record.status == .disappeared {
-                    update(windowID: windowID, phase: .success, at: now)
-                }
-            case .close:
-                if record.status == .closedPending {
                     update(windowID: windowID, phase: .success, at: now)
                 }
             }

@@ -5,7 +5,18 @@ import Synchronization
 
 @objc protocol FinderFileCreationProtocol {
     func ready(withReply reply: @escaping @Sendable (Bool) -> Void)
-    func createFile(_ type: Int, in path: String, identity: Data, withReply reply: @escaping @Sendable (Bool) -> Void)
+    @objc(createTextDocumentIn:identity:withReply:)
+    func createTextDocument(in path: String, identity: Data, withReply reply: @escaping @Sendable (Int) -> Void)
+}
+
+enum FinderTextDocument {
+    static let title = "New Text Document"
+
+    enum Status: Int {
+        case failed = 0
+        case created = 1
+        case createdWithCleanupError = 2
+    }
 }
 
 struct FinderDirectoryIdentity: Codable, Equatable, Sendable {
@@ -60,13 +71,14 @@ enum FinderFileCreationIPC {
 }
 
 enum FinderFileCreationClient {
-    enum Outcome {
+    enum Outcome: Sendable {
         case created
+        case createdWithCleanupError
         case failed
         case unconfirmed
     }
 
-    static func send(_ type: NewFileType, to directory: URL, identity: FinderDirectoryIdentity,
+    static func send(to directory: URL, identity: FinderDirectoryIdentity,
                      in extensionBundle: Bundle,
                      makeConnection: (String) -> NSXPCConnection = { NSXPCConnection(serviceName: $0) }) -> Outcome {
         let path = directory.path
@@ -85,42 +97,57 @@ enum FinderFileCreationClient {
         connection.activate()
         defer { connection.invalidate() }
 
-        guard request(on: connection, deadline: .now() + .seconds(4), { $0.ready(withReply: $1) }) == .created else {
-            return .failed
+        let readiness = request(on: connection, deadline: .now() + .seconds(4), decode: booleanOutcome) { service, reply in
+            service.ready(withReply: reply)
         }
-        return request(on: connection, deadline: .now() + .seconds(4)) { service, reply in
-            service.createFile(type.rawValue, in: path, identity: identityData, withReply: reply)
+        guard readiness == .created else { return .failed }
+        let deadline = DispatchTime.now() + .seconds(4)
+        return request(on: connection, deadline: deadline, decode: textDocumentOutcome) { service, reply in
+            service.createTextDocument(in: path, identity: identityData, withReply: reply)
         }
     }
 
-    private static func request(
+    private static func booleanOutcome(_ value: Bool) -> Outcome {
+        value ? .created : .failed
+    }
+
+    private static func textDocumentOutcome(_ value: Int) -> Outcome {
+        switch FinderTextDocument.Status(rawValue: value) {
+        case .created: .created
+        case .createdWithCleanupError: .createdWithCleanupError
+        case .failed: .failed
+        case nil: .unconfirmed
+        }
+    }
+
+    private static func request<Reply: Sendable>(
         on connection: NSXPCConnection,
         deadline: DispatchTime,
-        _ invoke: (FinderFileCreationProtocol, @escaping @Sendable (Bool) -> Void) -> Void
+        decode: @escaping @Sendable (Reply) -> Outcome,
+        _ invoke: (FinderFileCreationProtocol, @escaping @Sendable (Reply) -> Void) -> Void
     ) -> Outcome {
         awaitReply(deadline: deadline) { complete in
             let proxy = connection.remoteObjectProxyWithErrorHandler { _ in
-                complete(nil)
+                complete(.unconfirmed)
             }
             guard let service = proxy as? FinderFileCreationProtocol else {
-                complete(false)
+                complete(.failed)
                 return
             }
-            invoke(service) { complete($0) }
+            invoke(service) { complete(decode($0)) }
         }
     }
 
     static func awaitReply(deadline: DispatchTime,
-                           send: (@escaping @Sendable (Bool?) -> Void) -> Void) -> Outcome {
+                           send: (@escaping @Sendable (Outcome) -> Void) -> Void) -> Outcome {
         let signal = DispatchSemaphore(value: 0)
         let result = Mutex<Outcome?>(nil)
-        let complete: @Sendable (Bool?) -> Void = { value in
-            let outcome: Outcome = value.map { $0 ? .created : .failed } ?? .unconfirmed
+        send { outcome in
+            guard DispatchTime.now() <= deadline else { return }
             result.withLock { if $0 == nil { $0 = outcome } }
             signal.signal()
         }
-        send(complete)
-        _ = signal.wait(timeout: deadline)
+        guard signal.wait(timeout: deadline) == .success else { return .unconfirmed }
         return result.withLock { $0 ?? .unconfirmed }
     }
 }

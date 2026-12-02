@@ -3,22 +3,28 @@ import FinderSync
 
 final class FinderSync: FIFinderSync {
     private let targetedURL: @Sendable () -> URL?
-    private let submit: @Sendable (NewFileType, URL, FinderDirectoryIdentity) -> FinderFileCreationClient.Outcome
-    private static let requests = DispatchQueue(label: "io.github.sashokey.deskmote.finder-sync.requests", qos: .userInitiated)
+    private let submit: @Sendable (URL, FinderDirectoryIdentity) -> FinderFileCreationClient.Outcome
+    private let requestQueue: DispatchQueue
+    private let signalFailure: @Sendable () -> Void
+    private static let defaultRequestQueue = DispatchQueue(label: "io.github.sashokey.deskmote.finder-sync.requests", qos: .userInitiated)
 
     override convenience init() {
         let extensionBundle = Bundle(for: FinderSync.self)
         self.init(
             targetedURL: { FIFinderSyncController.default().targetedURL() },
-            submit: { FinderFileCreationClient.send($0, to: $1, identity: $2, in: extensionBundle) }
+            submit: { FinderFileCreationClient.send(to: $0, identity: $1, in: extensionBundle) }
         )
         FIFinderSyncController.default().directoryURLs = [URL(fileURLWithPath: "/", isDirectory: true)]
     }
 
     init(targetedURL: @escaping @Sendable () -> URL?,
-         submit: @escaping @Sendable (NewFileType, URL, FinderDirectoryIdentity) -> FinderFileCreationClient.Outcome) {
+         submit: @escaping @Sendable (URL, FinderDirectoryIdentity) -> FinderFileCreationClient.Outcome,
+         requestQueue: DispatchQueue = FinderSync.defaultRequestQueue,
+         signalFailure: @escaping @Sendable () -> Void = { NSSound.beep() }) {
         self.targetedURL = targetedURL
         self.submit = submit
+        self.requestQueue = requestQueue
+        self.signalFailure = signalFailure
         super.init()
     }
 
@@ -27,35 +33,25 @@ final class FinderSync: FIFinderSync {
             return nil
         }
 
+        let item = NSMenuItem(title: FinderTextDocument.title,
+                              action: #selector(createTextDocument(_:)), keyEquivalent: "")
+        item.target = self
         let menu = NSMenu()
-
-        for type in NewFileType.allCases {
-            let item = NSMenuItem(title: type.menuTitle, action: #selector(createFile(_:)), keyEquivalent: "")
-            item.target = self
-            item.tag = type.rawValue
-            menu.addItem(item)
-        }
-
+        menu.addItem(item)
         return menu
     }
 
-    @objc nonisolated private func createFile(_ sender: NSMenuItem) {
-        guard let type = NewFileType(rawValue: sender.tag),
-              let directory = targetedURL(),
+    @objc nonisolated private func createTextDocument(_: NSMenuItem) {
+        guard let directory = targetedURL(),
               directory.isFileURL,
               let identity = FinderDirectoryIdentity.capture(at: directory) else {
-            NSSound.beep()
+            signalFailure()
             return
         }
 
-        Self.requests.async { [submit] in
-            switch submit(type, directory, identity) {
-            case .created:
-                break
-            case .failed:
-                NSSound.beep()
-            case .unconfirmed:
-                break
+        requestQueue.async { [submit, signalFailure] in
+            if submit(directory, identity) == .failed {
+                signalFailure()
             }
         }
     }

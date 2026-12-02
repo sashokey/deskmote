@@ -28,8 +28,8 @@ final class IntentFeedbackStateRetentionTests: XCTestCase {
 
     private let windowID = "cgw-1"
 
-    private func snapshot(status: WindowStatus) -> DockSnapshot {
-        let id = WindowID(rawValue: windowID)
+    private func snapshot(status: WindowStatus, recordID: String? = nil) -> DockSnapshot {
+        let id = WindowID(rawValue: recordID ?? windowID)
         let record = WindowRecord(
             id: id,
             appID: AppID(rawValue: "com.example.app"),
@@ -39,7 +39,7 @@ final class IntentFeedbackStateRetentionTests: XCTestCase {
             bounds: nil,
             status: status,
             isOnDesktop: true,
-            groupID: windowID
+            groupID: id.rawValue
         )
         return DockSnapshot(windows: [id: record], orderedWindowIDs: [id])
     }
@@ -143,6 +143,72 @@ final class IntentFeedbackStateRetentionTests: XCTestCase {
 
         state.reconcile(snapshot: .empty, now: start)
         XCTAssertEqual(state.entriesByWindowID[windowID]?.phase, .success)
+    }
+
+    @MainActor
+    func testCloseSucceedsJustAfterExpiryWhenItsRecordIsClosedPending() {
+        let phase = feedbackPastDeadline(for: closeIntent, observing: snapshot(status: .closedPending))
+
+        XCTAssertEqual(phase, .success)
+    }
+
+    @MainActor
+    func testCloseSucceedsJustAfterExpiryWhenItsIDIsAbsent() {
+        let phase = feedbackPastDeadline(for: closeIntent, observing: .empty)
+
+        XCTAssertEqual(phase, .success)
+    }
+
+    @MainActor
+    func testCloseFailsJustAfterExpiryWhenItsRecordIsLive() {
+        let phase = feedbackPastDeadline(for: closeIntent, observing: snapshot(status: .active))
+
+        XCTAssertEqual(phase, .failure)
+    }
+
+    @MainActor
+    func testCloseFailsJustAfterExpiryWhenItsIDIsStillOrdered() {
+        let orderedOnly = DockSnapshot(windows: [:], orderedWindowIDs: [closeIntent.windowID])
+        let phase = feedbackPastDeadline(for: closeIntent, observing: orderedOnly)
+
+        XCTAssertEqual(phase, .failure)
+    }
+
+    @MainActor
+    func testCloseFailsJustAfterExpiryWhenOnlyAnotherRecordIsClosedPending() {
+        let otherWindow = snapshot(status: .closedPending, recordID: "cgw-2")
+        var observation = snapshot(status: .active)
+        observation.windows.merge(otherWindow.windows) { current, _ in current }
+        observation.orderedWindowIDs.append(contentsOf: otherWindow.orderedWindowIDs)
+
+        let phase = feedbackPastDeadline(for: closeIntent, observing: observation)
+
+        XCTAssertEqual(phase, .failure)
+    }
+
+    @MainActor
+    func testMinimizeStillExpiresWhenItsRecordConfirmsJustAfterTheDeadline() {
+        let intent = UserIntent.toggle(WindowID(rawValue: windowID))
+        let phase = feedbackPastDeadline(for: intent, observing: snapshot(status: .minimized))
+
+        XCTAssertEqual(phase, .failure)
+    }
+
+    private var closeIntent: UserIntent { .close(WindowID(rawValue: windowID)) }
+
+    @MainActor
+    private func feedbackPastDeadline(
+        for intent: UserIntent, observing observation: DockSnapshot
+    ) -> IntentFeedbackState.FeedbackPhase? {
+        var now = ContinuousClock.now
+        let pipeline = IntentPipeline(actionPlanning: LifecycleActionPlanner(isAppFrontmost: { _ in true }),
+                                      monotonicNow: { now })
+        let request = pipeline.plan(intent: intent, snapshot: snapshot(status: .active))
+        pipeline.registerPending(intent: intent, request: request)
+
+        now += .seconds(4) + .nanoseconds(1)
+        pipeline.reconcile(with: observation)
+        return pipeline.feedbackState.entriesByWindowID[windowID]?.phase
     }
 }
 

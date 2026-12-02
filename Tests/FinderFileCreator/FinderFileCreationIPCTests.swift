@@ -2,45 +2,31 @@ import Darwin
 import Foundation
 import Synchronization
 
+@objc private protocol LegacyFinderFileCreationProtocol {
+    func ready(withReply reply: @escaping @Sendable (Bool) -> Void)
+    @objc(createFile:in:identity:withReply:)
+    func createFile(_ type: Int, in path: String, identity: Data, withReply reply: @escaping @Sendable (Bool) -> Void)
+}
+
 @main
 enum FinderFileCreationIPCTests {
     static func main() {
         do {
             try expect(FinderFileCreationClient.awaitReply(deadline: .now()) { _ in } == .unconfirmed,
                        "A missing XPC reply cannot confirm that creation failed")
-            try expect(FinderFileCreationClient.awaitReply(deadline: .now()) { $0(nil) } == .unconfirmed,
-                       "An interrupted XPC connection cannot confirm that creation failed")
-            try expect(FinderFileCreationClient.awaitReply(deadline: .now()) { $0(false) } == .failed,
-                       "A service rejection must still report failure")
+            try expect(FinderFileCreationClient.awaitReply(deadline: .now()) { $0(.failed) } == .unconfirmed,
+                       "A reply delivered after the deadline must leave the result unconfirmed")
+            try expect(FinderFileCreationClient.awaitReply(deadline: .now() + .seconds(1)) { $0(.failed) } == .failed,
+                       "A timely service rejection must still report failure")
             try testDestinationPathValidation()
             try testExactPeerRequirementsPrecedeActivation()
             let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
             defer { try? FileManager.default.removeItem(at: folder) }
-            let handler = FinderFileCreationHandler()
             try testInvalidPeerNeverPerformsFileCreation(in: folder)
-            try expect(!create(handler, type: 99, path: folder.path), "Reject unsupported file types")
-            try expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty,
-                       "Invalid requests must leave the folder untouched")
-
-            try expect(create(handler, type: 0, path: folder.path), "Create the text document")
-            try expect(try Data(contentsOf: folder.appending(path: "New Text Document.txt")).isEmpty,
-                       "Text creation must finish before replying")
-            try expect(create(handler, type: 1, path: folder.path), "Create the ZIP archive")
-            try expect(FileManager.default.fileExists(atPath: folder.appending(path: "New Compressed (zipped) Folder.zip").path),
-                       "ZIP creation must use its normal filename")
-            let original = folder.appending(path: "selected")
-            let moved = folder.appending(path: "moved")
-            try FileManager.default.createDirectory(at: original, withIntermediateDirectories: false)
-            let captured = FinderDirectoryIdentity.capture(at: original)
-            try expect(captured != nil, "Capture the selected directory")
-            try FileManager.default.moveItem(at: original, to: moved)
-            try FileManager.default.createDirectory(at: original, withIntermediateDirectories: false)
-            try expect(!create(handler, type: 0, path: original.path, identity: captured),
-                       "The broker must reject a different object at the captured path")
-            try expect(FileManager.default.contentsOfDirectory(atPath: original.path).isEmpty,
-                       "The replacement directory must remain empty")
-            print("Finder file creation XPC handler tests passed")
+            try testLegacyZIPRequestLeavesDestinationUntouched(in: folder)
+            try testAnonymousTextRequests(in: folder)
+            print("Finder file creation XPC handler and anonymous client tests passed")
         } catch {
             FileHandle.standardError.write(Data("\(error)\n".utf8))
             exit(EXIT_FAILURE)
@@ -82,7 +68,13 @@ enum FinderFileCreationIPCTests {
         guard let extensionBundle = Bundle(url: extensionURL), let identity = FinderDirectoryIdentity.capture(at: directory) else {
             throw Failure(description: "The signed fixture must be usable as a bundle")
         }
-        let outcome = FinderFileCreationClient.send(.textDocument, to: directory, identity: identity, in: extensionBundle) { name in
+        for address in ["https://example.invalid/folder", "file://example.invalid/folder"] {
+            guard let destination = URL(string: address) else { throw Failure(description: "Build the URL fixture") }
+            let outcome = FinderFileCreationClient.send(to: destination, identity: identity, in: extensionBundle) { _ in client }
+            try expect(outcome == .failed && client.events.isEmpty,
+                       "A non-local URL must be rejected before activation")
+        }
+        let outcome = FinderFileCreationClient.send(to: directory, identity: identity, in: extensionBundle) { name in
             if name == FinderFileCreationIPC.serviceName { client.events.append("service") }
             return client
         }
@@ -97,10 +89,191 @@ enum FinderFileCreationIPCTests {
             throw Failure(description: "Capture the test folder")
         }
         try expect(FinderFileCreationIPC.requirement(for: directory) == nil, "An unsigned peer must fail validation")
-        try expect(FinderFileCreationClient.send(.textDocument, to: directory, identity: identity, in: .main) == .failed,
+        try expect(FinderFileCreationClient.send(to: directory, identity: identity, in: .main) == .failed,
                    "A missing embedded service must fail closed")
         try expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty,
                    "A refused client must leave the directory empty")
+    }
+
+    private static func testLegacyZIPRequestLeavesDestinationUntouched(in root: URL) throws {
+        let directory = try makeDirectory("Legacy", in: root)
+        let identity = try JSONEncoder().encode(capture(directory))
+        let listener = NSXPCListener.anonymous()
+        let delegate = AnonymousListener { _ in FinderFileCreationHandler() }
+        listener.delegate = delegate
+        listener.activate()
+        defer { listener.invalidate() }
+        try withExtendedLifetime(delegate) {
+            let connection = NSXPCConnection(listenerEndpoint: listener.endpoint)
+            connection.remoteObjectInterface = NSXPCInterface(with: LegacyFinderFileCreationProtocol.self)
+            connection.activate()
+            defer { connection.invalidate() }
+
+            let readiness = FinderFileCreationClient.awaitReply(deadline: .now() + .seconds(4)) { complete in
+                let proxy = connection.remoteObjectProxyWithErrorHandler { _ in complete(.unconfirmed) }
+                guard let peer = proxy as? LegacyFinderFileCreationProtocol else {
+                    complete(.failed)
+                    return
+                }
+                peer.ready { complete($0 ? .created : .failed) }
+            }
+            try expect(readiness == .created, "Readiness must establish the old client's connection to the service")
+
+            let signal = DispatchSemaphore(value: 0)
+            let response = Mutex<Result<Bool, NSError>?>(nil)
+            let complete: @Sendable (Result<Bool, NSError>) -> Void = { result in
+                response.withLock { $0 = result }
+                signal.signal()
+            }
+            let proxy = connection.remoteObjectProxyWithErrorHandler { complete(.failure($0 as NSError)) }
+            guard let peer = proxy as? LegacyFinderFileCreationProtocol else {
+                throw Failure(description: "The old client must be able to issue the legacy request")
+            }
+            peer.createFile(1, in: directory.path, identity: identity) { complete(.success($0)) }
+            try expect(signal.wait(timeout: .now() + .seconds(4)) == .success,
+                       "The legacy request must receive a reply or an XPC error")
+            let result = response.withLock { $0 }
+            let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            try expect(files.isEmpty, "The legacy request returned \(String(describing: result)) and created \(files)")
+            guard case .failure(let error) = result else {
+                throw Failure(description: "The removed request must produce an XPC error, got \(String(describing: result))")
+            }
+            try expect(error.domain == NSCocoaErrorDomain, "The removed request must be rejected by XPC")
+        }
+    }
+
+    private static func testAnonymousTextRequests(in root: URL) throws {
+        let extensionURL = root.appending(path: "AnonymousFixture.appex")
+        let serviceURL = extensionURL.appending(path: FinderFileCreationIPC.servicePath)
+        try createSignedFixture(at: serviceURL, identifier: FinderFileCreationIPC.serviceName)
+        try createSignedFixture(at: extensionURL, identifier: "io.github.sashokey.deskmote.finder-sync")
+        guard let bundle = Bundle(url: extensionURL) else { throw Failure(description: "Load the signed service fixture") }
+
+        let clean = try makeDirectory("Clean", in: root)
+        let cleanIdentity = try capture(clean)
+        let cleanOutcome = requestText(in: clean, identity: cleanIdentity, bundle: bundle) { _ in FinderFileCreationHandler() }
+        try expect(cleanOutcome == .created, "An ordinary text request must report successful creation across XPC")
+        try expectOnlyEmptyTextDocument(in: clean)
+
+        let cleanup = try makeDirectory("Cleanup", in: root)
+        let cleanupIdentity = try capture(cleanup)
+        let cleanupCalls = Mutex(0)
+        let cleanupOutcome = requestText(in: cleanup, identity: cleanupIdentity, bundle: bundle) { _ in
+            FinderFileCreationHandler { descriptor in
+                var info = stat()
+                let isTextFile = fstat(descriptor, &info) == 0 && info.st_mode & S_IFMT == S_IFREG
+                let result = close(descriptor)
+                guard isTextFile, result == 0 else { return result }
+                let call = cleanupCalls.withLock { count in
+                    count += 1
+                    return count
+                }
+                guard call == 1 else { return result }
+                errno = EEXIST
+                return -1
+            }
+        }
+        try expect(cleanupOutcome == .createdWithCleanupError, "The distinct cleanup outcome must survive the XPC reply")
+        try expect(cleanupCalls.withLock { $0 } == 1, "A post-creation EEXIST must never retry")
+        try expectOnlyEmptyTextDocument(in: cleanup)
+
+        let selected = try makeDirectory("Selected", in: root)
+        let staleIdentity = try capture(selected)
+        let moved = root.appending(path: "Moved")
+        try FileManager.default.moveItem(at: selected, to: moved)
+        _ = try makeDirectory("Selected", in: root)
+        let rejected = requestText(in: selected, identity: staleIdentity, bundle: bundle) { _ in FinderFileCreationHandler() }
+        try expect(rejected == .failed, "A stale selection must return confirmed failure over XPC")
+        for directory in [selected, moved] {
+            try expect(FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty,
+                       "A stale selection must leave both directories untouched")
+        }
+
+        let unknown = try makeDirectory("Unknown", in: root)
+        let unknownIdentity = try capture(unknown)
+        let unknownOutcome = requestText(in: unknown, identity: unknownIdentity, bundle: bundle) { _ in
+            TextReplyPeer { _, _, reply in reply(.max) }
+        }
+        try expect(unknownOutcome == .unconfirmed, "An unrecognized scalar reply must leave completion unconfirmed")
+
+        let lost = try makeDirectory("Lost", in: root)
+        let lostIdentity = try capture(lost)
+        let lostOutcome = requestText(in: lost, identity: lostIdentity, bundle: bundle) { connection in
+            let handler = FinderFileCreationHandler()
+            return TextReplyPeer { path, identity, _ in
+                handler.createTextDocument(in: path, identity: identity) { _ in }
+                connection.invalidate()
+            }
+        }
+        try expect(lostOutcome == .unconfirmed, "Losing the connection after creation must leave completion unconfirmed")
+        try expectOnlyEmptyTextDocument(in: lost)
+    }
+
+    private static func requestText(in directory: URL, identity: FinderDirectoryIdentity, bundle: Bundle,
+                                    makePeer: @escaping (NSXPCConnection) -> any FinderFileCreationProtocol) -> FinderFileCreationClient.Outcome {
+        let listener = NSXPCListener.anonymous()
+        let delegate = AnonymousListener(makePeer: makePeer)
+        listener.delegate = delegate
+        listener.activate()
+        defer { listener.invalidate() }
+        return withExtendedLifetime(delegate) {
+            FinderFileCreationClient.send(to: directory, identity: identity, in: bundle) { _ in
+                AnonymousConnection(listenerEndpoint: listener.endpoint)
+            }
+        }
+    }
+
+    private static func makeDirectory(_ name: String, in root: URL) throws -> URL {
+        let path = root.appending(path: name, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: path, withIntermediateDirectories: false)
+        return path
+    }
+
+    private static func capture(_ directory: URL) throws -> FinderDirectoryIdentity {
+        guard let identity = FinderDirectoryIdentity.capture(at: directory) else {
+            throw Failure(description: "Capture the selected directory")
+        }
+        return identity
+    }
+
+    private static func expectOnlyEmptyTextDocument(in directory: URL) throws {
+        let name = "New Text Document.txt"
+        try expect(FileManager.default.contentsOfDirectory(atPath: directory.path) == [name],
+                   "Exactly one text document must exist after the request")
+        try expect(Data(contentsOf: directory.appending(path: name)).isEmpty, "The new document must be empty")
+    }
+
+    private final class AnonymousListener: NSObject, NSXPCListenerDelegate {
+        let makePeer: (NSXPCConnection) -> any FinderFileCreationProtocol
+
+        init(makePeer: @escaping (NSXPCConnection) -> any FinderFileCreationProtocol) {
+            self.makePeer = makePeer
+        }
+
+        func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
+            connection.exportedInterface = NSXPCInterface(with: FinderFileCreationProtocol.self)
+            connection.exportedObject = makePeer(connection)
+            connection.activate()
+            return true
+        }
+    }
+
+    private final class AnonymousConnection: NSXPCConnection, @unchecked Sendable {
+        override func setCodeSigningRequirement(_ requirement: String) {}
+    }
+
+    private final class TextReplyPeer: NSObject, FinderFileCreationProtocol {
+        let sendReply: (String, Data, @escaping @Sendable (Int) -> Void) -> Void
+
+        init(sendReply: @escaping (String, Data, @escaping @Sendable (Int) -> Void) -> Void) {
+            self.sendReply = sendReply
+        }
+
+        func ready(withReply reply: @escaping @Sendable (Bool) -> Void) { reply(true) }
+
+        func createTextDocument(in path: String, identity: Data, withReply reply: @escaping @Sendable (Int) -> Void) {
+            sendReply(path, identity, reply)
+        }
     }
 
     private final class RecordingConnection: NSXPCConnection, @unchecked Sendable {
@@ -130,9 +303,9 @@ enum FinderFileCreationIPCTests {
 
         func ready(withReply reply: @escaping @Sendable (Bool) -> Void) { reply(false) }
 
-        func createFile(_ type: Int, in path: String, identity: Data, withReply reply: @escaping @Sendable (Bool) -> Void) {
+        func createTextDocument(in path: String, identity: Data, withReply reply: @escaping @Sendable (Int) -> Void) {
             attemptedCreations.withLock { $0 += 1 }
-            reply(false)
+            reply(0)
         }
     }
 
@@ -166,15 +339,6 @@ enum FinderFileCreationIPCTests {
         process.waitUntilExit()
         try expect(process.terminationStatus == 0, result)
         return result
-    }
-
-    private static func create(_ handler: FinderFileCreationHandler, type: Int, path: String,
-                               identity: FinderDirectoryIdentity? = nil) -> Bool {
-        let result = Mutex(false)
-        let expected = identity ?? FinderDirectoryIdentity.capture(at: URL(fileURLWithPath: path))
-        let encoded = expected.flatMap { try? JSONEncoder().encode($0) } ?? Data()
-        handler.createFile(type, in: path, identity: encoded) { value in result.withLock { $0 = value } }
-        return result.withLock { $0 }
     }
 
     private static func expect(_ condition: @autoclosure () throws -> Bool, _ message: String) throws {

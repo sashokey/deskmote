@@ -60,13 +60,14 @@ struct AXWindowSnapshot {
     let focusReadUptime: TimeInterval?
     let isModal: Bool?
     let isTopLevel: Bool?
+    let isWindowIDTemporarilyUnreadable: Bool
 
     var title: String? { titleRead.title }
 
     init(pid: Int32, cgWindowID: UInt32?, titleRead: AXWindowTitleRead, bounds: CGRect?,
          role: String?, subrole: String?, isMinimized: Bool, isFocusedWindow: Bool, element: AXUIElement,
          isMinimizedRead: Bool? = nil, focusReadUptime: TimeInterval? = nil,
-         isModal: Bool? = nil, isTopLevel: Bool? = nil) {
+         isModal: Bool? = nil, isTopLevel: Bool? = nil, isWindowIDTemporarilyUnreadable: Bool = false) {
         self.pid = pid
         self.cgWindowID = cgWindowID
         self.titleRead = titleRead
@@ -80,6 +81,7 @@ struct AXWindowSnapshot {
         self.focusReadUptime = focusReadUptime
         self.isModal = isModal
         self.isTopLevel = isTopLevel
+        self.isWindowIDTemporarilyUnreadable = isWindowIDTemporarilyUnreadable
     }
 }
 
@@ -113,6 +115,27 @@ enum AXWindowReadResult {
         if case .success = self { return true }
         return false
     }
+}
+
+struct AXFinderCreationHint: Sendable {
+    enum IdentifierEvidence: Sendable {
+        case observed(CGWindowID)
+        case temporarilyUnreadable
+        case notRead
+    }
+
+    let element: AXElementKey
+    let identifier: IdentifierEvidence
+
+    var windowID: CGWindowID? {
+        if case .observed(let id) = identifier { return id }
+        return nil
+    }
+}
+
+struct AXFinderCreationRead {
+    var windows: [AXWindowSnapshot] = []
+    var unresolved: [AXFinderCreationHint] = []
 }
 
 enum AXFocusedWindowRead: Equatable, Sendable {
@@ -157,6 +180,11 @@ protocol AppTrackerWindowReading: Sendable {
     func inventoryWindows(forPID pid: pid_t, messagingTimeout: TimeInterval, cancellation: OperationCancellation) -> AXWindowReadResult
     func createdWindows(forPID pid: pid_t, elements: [AXElementKey], messagingTimeout: TimeInterval,
                         cancellation: OperationCancellation) -> [AXWindowSnapshot]
+    func finderCreatedWindows(forPID pid: pid_t, elements: [AXElementKey], messagingTimeout: TimeInterval,
+                              cancellation: OperationCancellation) -> AXFinderCreationRead
+    func recoverFinderCreatedWindows(forPID pid: pid_t, hints: [AXFinderCreationHint], messagingTimeout: TimeInterval,
+                                     cancellation: OperationCancellation,
+                                     permitsWindowID: (CGWindowID) -> Bool) -> [AXWindowSnapshot]
     func focusedWindowRead(forPID pid: pid_t, messagingTimeout: TimeInterval, cancellation: OperationCancellation) -> AXFocusedWindowObservation
     func systemFocusedWindowRead(messagingTimeout: TimeInterval, cancellation: OperationCancellation) -> AXSystemFocusedWindowObservation
 }
@@ -164,6 +192,20 @@ protocol AppTrackerWindowReading: Sendable {
 extension AppTrackerWindowReading {
     func createdWindows(forPID pid: pid_t, elements: [AXElementKey], messagingTimeout: TimeInterval,
                         cancellation: OperationCancellation) -> [AXWindowSnapshot] { [] }
+
+    func finderCreatedWindows(forPID pid: pid_t, elements: [AXElementKey], messagingTimeout: TimeInterval,
+                              cancellation: OperationCancellation) -> AXFinderCreationRead {
+        AXFinderCreationRead(windows: createdWindows(forPID: pid, elements: elements,
+            messagingTimeout: messagingTimeout, cancellation: cancellation))
+    }
+
+    func recoverFinderCreatedWindows(forPID pid: pid_t, hints: [AXFinderCreationHint], messagingTimeout: TimeInterval,
+                                     cancellation: OperationCancellation,
+                                     permitsWindowID: (CGWindowID) -> Bool) -> [AXWindowSnapshot] {
+        let result = finderCreatedWindows(forPID: pid, elements: hints.map(\.element), messagingTimeout: messagingTimeout,
+                                          cancellation: cancellation)
+        return result.windows.filter { $0.cgWindowID.map(permitsWindowID) == true }
+    }
 
     func systemFocusedWindowRead(messagingTimeout: TimeInterval, cancellation: OperationCancellation) -> AXSystemFocusedWindowObservation {
         .init(result: .unread(.notImplemented))
@@ -325,6 +367,23 @@ final class OperationAccessibility: AccessibilityOperations {
 
 struct AXWindowReader: AppTrackerWindowReading, Sendable {
     private typealias AttributeRead = (error: AXError, value: CFTypeRef?)
+    private typealias WindowIDRead = (id: CGWindowID?, status: AXError)
+
+    private enum InventorySnapshotRead {
+        case snapshot(AXWindowSnapshot)
+        case unread(AXError, roleRead: AttributeRead? = nil)
+    }
+
+    private enum TransientBatchRecovery {
+        case synchronous, deferred
+    }
+
+    private enum CreatedWindowRead {
+        case window(AXWindowSnapshot)
+        case transient(AXFinderCreationHint)
+        case ineligible
+    }
+
     private enum FocusedElementRead {
         case window(AXUIElement, observedAt: TimeInterval)
         case none(observedAt: TimeInterval)
@@ -363,26 +422,99 @@ struct AXWindowReader: AppTrackerWindowReading, Sendable {
 
     func createdWindows(forPID pid: pid_t, elements: [AXElementKey], messagingTimeout: TimeInterval,
                         cancellation: OperationCancellation) -> [AXWindowSnapshot] {
+        readCreatedWindows(forPID: pid, elements: elements, messagingTimeout: messagingTimeout,
+                           cancellation: cancellation) { reader, element in
+            let result = reader.readInventorySnapshots(elements: [element.e], pid: pid, maxAttempts: 1,
+                                                       focusedElement: nil, focusReadUptime: nil)
+            guard let window = result.windowsOrEmpty.first, window.role == kAXWindowRole,
+                  let id = window.cgWindowID, id != 0 else { return .ineligible }
+            return .window(window)
+        }.windows
+    }
+
+    func finderCreatedWindows(forPID pid: pid_t, elements: [AXElementKey], messagingTimeout: TimeInterval,
+                              cancellation: OperationCancellation) -> AXFinderCreationRead {
+        readCreatedWindows(forPID: pid, elements: elements, messagingTimeout: messagingTimeout,
+                           cancellation: cancellation) { reader, element in
+            reader.readFinderCreation(element, pid: pid)
+        }
+    }
+
+    func recoverFinderCreatedWindows(forPID pid: pid_t, hints: [AXFinderCreationHint], messagingTimeout: TimeInterval,
+                                     cancellation: OperationCancellation,
+                                     permitsWindowID: (CGWindowID) -> Bool) -> [AXWindowSnapshot] {
+        readCreatedWindows(forPID: pid, elements: hints.map(\.element), messagingTimeout: messagingTimeout,
+                           cancellation: cancellation) { reader, element in
+            guard let hint = hints.first(where: { $0.element == element }) else { return .ineligible }
+            return reader.recoverFinderCreation(hint, pid: pid, permitsWindowID: permitsWindowID)
+        }.windows
+    }
+
+    private func readCreatedWindows(forPID pid: pid_t, elements: [AXElementKey], messagingTimeout: TimeInterval,
+                                    cancellation: OperationCancellation,
+                                    read: (Self, AXElementKey) -> CreatedWindowRead) -> AXFinderCreationRead {
         guard messagingTimeout.isFinite, messagingTimeout > 0, !cancellation.isCancelled,
-              !elements.isEmpty else { return [] }
+              !elements.isEmpty else { return AXFinderCreationRead() }
         let application = accessibility.application(pid)
         var reader = self
         reader.readMessagingTimeout = messagingTimeout
         reader.budget = budget?.limited(to: messagingTimeout * 2)
             ?? OperationReadBudget(maximumDuration: messagingTimeout * 2, cancellation: cancellation)
-        var windows: [AXWindowSnapshot] = []
+        var creation = AXFinderCreationRead()
         for element in elements {
             guard !cancellation.isCancelled, reader.budget?.canContinue == true else { break }
             guard !CFEqual(application, element.e) else { continue }
             let (scoped, tracking) = reader.trackingDenial()
-            let result = scoped.readInventorySnapshots(elements: [element.e], pid: pid, maxAttempts: 1,
-                                                       focusedElement: nil, focusReadUptime: nil)
+            let result = read(scoped, element)
             if tracking.wasDenied { break }
-            guard let window = result.windowsOrEmpty.first, window.role == kAXWindowRole,
-                  let id = window.cgWindowID, id != 0 else { continue }
-            windows.append(window)
+            switch result {
+            case .window(let window): creation.windows.append(window)
+            case .transient(let hint): creation.unresolved.append(hint)
+            case .ineligible: break
+            }
         }
-        return windows
+        return creation
+    }
+
+    private func readFinderCreation(_ element: AXElementKey, pid: pid_t) -> CreatedWindowRead {
+        guard accessibility.pid(element.e) == pid else { return .ineligible }
+        let result = readInventorySnapshot(element.e, pid: pid, maxAttempts: 1,
+                                           focusedElement: nil, focusReadUptime: nil, batchRecovery: .deferred)
+        switch result {
+        case .snapshot(let window):
+            guard window.role == kAXWindowRole else { return .ineligible }
+            if let id = window.cgWindowID, id != 0 {
+                return budget?.canContinue == false ? .ineligible : .window(window)
+            }
+            return window.isWindowIDTemporarilyUnreadable
+                ? .transient(AXFinderCreationHint(element: element, identifier: .temporarilyUnreadable)) : .ineligible
+        case .unread(.cannotComplete, let roleRead):
+            if let roleRead, roleRead.error != .cannotComplete {
+                guard roleRead.error == .success, normalizedString(roleRead.value) == kAXWindowRole as String else {
+                    return .ineligible
+                }
+            }
+            return .transient(AXFinderCreationHint(element: element, identifier: .notRead))
+        case .unread:
+            return .ineligible
+        }
+    }
+
+    private func recoverFinderCreation(_ hint: AXFinderCreationHint, pid: pid_t,
+                                       permitsWindowID: (CGWindowID) -> Bool) -> CreatedWindowRead {
+        let element = hint.element.e
+        guard accessibility.pid(element) == pid else { return .ineligible }
+        var expectedID = hint.windowID
+        if case .notRead = hint.identifier {
+            guard let id = cgWindowID(for: element, maxAttempts: 1, messagingTimeout: readMessagingTimeout),
+                  id != 0, permitsWindowID(id) else { return .ineligible }
+            expectedID = id
+        }
+        guard case .snapshot(let window) = readInventorySnapshot(element, pid: pid, maxAttempts: 1,
+                focusedElement: nil, focusReadUptime: nil, batchRecovery: .deferred),
+              window.role == kAXWindowRole, let id = window.cgWindowID, id != 0, permitsWindowID(id),
+              expectedID == nil || expectedID == id, budget?.canContinue != false else { return .ineligible }
+        return .window(window)
     }
 
     func focusedWindowRead(forPID pid: pid_t, messagingTimeout: TimeInterval, cancellation: OperationCancellation) -> AXFocusedWindowObservation {
@@ -572,75 +704,94 @@ struct AXWindowReader: AppTrackerWindowReading, Sendable {
             guard budget?.canContinue ?? true else { return .unread(.cannotComplete) }
             guard let ownerPID = accessibility.pid(element) else { return .unread(.cannotComplete) }
             guard ownerPID == pid else { continue }
-            let batch = readInventoryAttributes(from: element)
-            func attribute(_ name: String, recoveringTransientError: Bool = false) -> AttributeRead {
-                if let read = batch[name] {
-                    let malformed = read.error == .success && !isValidInventoryValue(read.value, attribute: name)
-                    let recoverable = recoveringTransientError && Self.isTransientInventoryError(read.error)
-                    if !malformed && !recoverable { return read }
-                }
-                var value: CFTypeRef?
-                let error = copyAttributeValue(name as CFString, from: element, into: &value, maxAttempts: maxAttempts)
-                guard error == .success else { return (error, nil) }
-                guard isValidInventoryValue(value, attribute: name) else { return (.failure, nil) }
-                return (.success, value)
+            switch readInventorySnapshot(element, pid: pid, maxAttempts: maxAttempts, focusedElement: focusedElement,
+                                         focusReadUptime: focusReadUptime) {
+            case .snapshot(let snapshot): snapshots.append(snapshot)
+            case .unread(let error, _): return .unread(error)
             }
-            let minimizedRead = attribute(kAXMinimizedAttribute as String)
-            let minimized: Bool?
-            switch minimizedRead.error {
-            case .success:
-                guard let value = minimizedRead.value as? NSNumber else { return .unread(.failure) }
-                minimized = value.boolValue
-            case .attributeUnsupported, .noValue:
-                minimized = nil
-            default:
-                return .unread(minimizedRead.error)
-            }
-            let titleRead = attribute(kAXTitleAttribute as String)
-            let title = AXWindowTitleRead.classify(result: titleRead.error, value: titleRead.value)
-            var values: [String: CFTypeRef] = [:]
-            for name in Self.inventoryWindowAttributes {
-                let read = attribute(name, recoveringTransientError: true)
-                switch read.error {
-                case .success: values[name] = read.value
-                case .attributeUnsupported, .noValue: break
-                default:
-                    guard minimized == true, Self.inventoryGeometryAttributes.contains(name),
-                          Self.isTransientInventoryError(read.error) else { return .unread(read.error) }
-                }
-            }
-            let windowID = cgWindowID(for: element, maxAttempts: maxAttempts)
-            let bounds = values[kAXPositionAttribute as String].flatMap { position in
-                frame(position: position, size: values[kAXSizeAttribute as String])
-            }
-            let role = normalizedString(values[kAXRoleAttribute as String])
-            let subrole = normalizedString(values[kAXSubroleAttribute as String])
-            var isModal: Bool?
-            var isTopLevel: Bool?
-            if subrole == kAXDialogSubrole as String || subrole == kAXUnknownSubrole as String {
-                isModal = boolAttribute(kAXModalAttribute as CFString, from: element, maxAttempts: maxAttempts)
-                if let parent = elementAttribute(kAXParentAttribute as CFString, from: element, maxAttempts: maxAttempts) {
-                    isTopLevel = accessibility.pid(parent) == pid
-                        && stringAttribute(kAXRoleAttribute as CFString, from: parent, maxAttempts: maxAttempts) == kAXApplicationRole as String
-                }
-            }
-            snapshots.append(AXWindowSnapshot(
-                pid: pid,
-                cgWindowID: windowID,
-                titleRead: title,
-                bounds: bounds,
-                role: role,
-                subrole: subrole,
-                isMinimized: minimized ?? false,
-                isFocusedWindow: focusedElement.map { CFEqual($0, element) } ?? false,
-                element: element,
-                isMinimizedRead: minimized,
-                focusReadUptime: focusReadUptime,
-                isModal: isModal, isTopLevel: isTopLevel
-            ))
         }
         guard budget?.canContinue ?? true else { return .unread(.cannotComplete) }
         return .success(snapshots)
+    }
+
+    private func readInventorySnapshot(_ element: AXUIElement, pid: pid_t, maxAttempts: Int,
+                                       focusedElement: AXUIElement?, focusReadUptime: TimeInterval?,
+                                       batchRecovery: TransientBatchRecovery = .synchronous) -> InventorySnapshotRead {
+        let batch = readInventoryAttributes(from: element)
+        func attribute(_ name: String, recoveringTransientError: Bool = false) -> AttributeRead {
+            if let read = batch[name] {
+                let malformed = read.error == .success && !isValidInventoryValue(read.value, attribute: name)
+                let recoverable = recoveringTransientError && Self.isTransientInventoryError(read.error)
+                    && (batchRecovery == .synchronous || read.error != .cannotComplete)
+                if !malformed && !recoverable { return read }
+            }
+            var value: CFTypeRef?
+            let error = copyAttributeValue(name as CFString, from: element, into: &value, maxAttempts: maxAttempts)
+            guard error == .success else { return (error, nil) }
+            guard isValidInventoryValue(value, attribute: name) else { return (.failure, nil) }
+            return (.success, value)
+        }
+        let minimizedRead = attribute(kAXMinimizedAttribute as String)
+        let minimized: Bool?
+        switch minimizedRead.error {
+        case .success:
+            guard let value = minimizedRead.value as? NSNumber else { return .unread(.failure) }
+            minimized = value.boolValue
+        case .attributeUnsupported, .noValue:
+            minimized = nil
+        default:
+            return .unread(minimizedRead.error, roleRead: batch[kAXRoleAttribute as String])
+        }
+        let titleRead = attribute(kAXTitleAttribute as String)
+        let title = AXWindowTitleRead.classify(result: titleRead.error, value: titleRead.value)
+        var values: [String: CFTypeRef] = [:]
+        for name in Self.inventoryWindowAttributes {
+            let read = attribute(name, recoveringTransientError: true)
+            switch read.error {
+            case .success: values[name] = read.value
+            case .attributeUnsupported, .noValue: break
+            default:
+                let needsRecovery = batchRecovery == .deferred && read.error == .cannotComplete
+                guard !needsRecovery, minimized == true, Self.inventoryGeometryAttributes.contains(name),
+                      Self.isTransientInventoryError(read.error) else {
+                    let roleName = kAXRoleAttribute as String
+                    let role: AttributeRead? = if name == roleName { read }
+                        else if let value = values[roleName] { (.success, value) }
+                        else { batch[roleName] }
+                    return .unread(read.error, roleRead: role)
+                }
+            }
+        }
+        let windowID = readCGWindowID(for: element, maxAttempts: maxAttempts, messagingTimeout: nil)
+        let bounds = values[kAXPositionAttribute as String].flatMap { position in
+            frame(position: position, size: values[kAXSizeAttribute as String])
+        }
+        let role = normalizedString(values[kAXRoleAttribute as String])
+        let subrole = normalizedString(values[kAXSubroleAttribute as String])
+        var isModal: Bool?
+        var isTopLevel: Bool?
+        if subrole == kAXDialogSubrole as String || subrole == kAXUnknownSubrole as String {
+            isModal = boolAttribute(kAXModalAttribute as CFString, from: element, maxAttempts: maxAttempts)
+            if let parent = elementAttribute(kAXParentAttribute as CFString, from: element, maxAttempts: maxAttempts) {
+                isTopLevel = accessibility.pid(parent) == pid
+                    && stringAttribute(kAXRoleAttribute as CFString, from: parent, maxAttempts: maxAttempts) == kAXApplicationRole as String
+            }
+        }
+        return .snapshot(AXWindowSnapshot(
+            pid: pid,
+            cgWindowID: windowID.id,
+            titleRead: title,
+            bounds: bounds,
+            role: role,
+            subrole: subrole,
+            isMinimized: minimized ?? false,
+            isFocusedWindow: focusedElement.map { CFEqual($0, element) } ?? false,
+            element: element,
+            isMinimizedRead: minimized,
+            focusReadUptime: focusReadUptime,
+            isModal: isModal, isTopLevel: isTopLevel,
+            isWindowIDTemporarilyUnreadable: windowID.id == nil && windowID.status == .cannotComplete
+        ))
     }
 
     private static func isTransientInventoryError(_ error: AXError) -> Bool {
@@ -853,19 +1004,30 @@ struct AXWindowReader: AppTrackerWindowReading, Sendable {
     }
 
     func cgWindowID(for element: AXUIElement, maxAttempts: Int = 2, messagingTimeout: TimeInterval? = nil) -> UInt32? {
-        guard budget?.canContinue != false else { return nil }
-        applyMessagingTimeout(messagingTimeout, to: element)
-        if let bridgedID = accessibility.windowID(element) {
-            return bridgedID
-        }
+        readCGWindowID(for: element, maxAttempts: maxAttempts, messagingTimeout: messagingTimeout).id
+    }
 
-        for attribute in AXWindowIDBridge.fallbackAttributeNames {
-            if let id = numericWindowIDAttribute(attribute as CFString, from: element, maxAttempts: maxAttempts) {
-                return id
+    private func readCGWindowID(for element: AXUIElement, maxAttempts: Int,
+                                 messagingTimeout: TimeInterval?) -> WindowIDRead {
+        guard budget?.canContinue != false else { return (nil, .cannotComplete) }
+        applyMessagingTimeout(messagingTimeout, to: element)
+        let (bridgeStatus, bridgedID) = accessibility.windowIDResult(element)
+        if let bridgedID { return (bridgedID, bridgeStatus) }
+
+        var status = bridgeStatus
+        for name in AXWindowIDBridge.fallbackAttributeNames {
+            var value: CFTypeRef?
+            let fallbackStatus = copyAttributeValue(name as CFString, from: element, into: &value,
+                                                     maxAttempts: maxAttempts)
+            if fallbackStatus == .success, let value, let id = AXWindowIDBridge.cgWindowID(from: value) {
+                return (id, .success)
+            }
+            if fallbackStatus == .invalidUIElement || fallbackStatus == .apiDisabled
+                || (fallbackStatus == .cannotComplete && status != .invalidUIElement && status != .apiDisabled) {
+                status = fallbackStatus
             }
         }
-
-        return nil
+        return (nil, status)
     }
 
     func matchesCGWindowID(

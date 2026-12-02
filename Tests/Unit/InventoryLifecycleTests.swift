@@ -2490,6 +2490,596 @@ final class InventoryLifecycleTests: XCTestCase {
         }
     }
 
+    func testFinderCreationPublishesReadyButtonBeforeRecoveringTheOtherButton() async throws {
+        try await assertFinderCreationPublishesReadyButtonBeforeRecovery(afterFailureIn: .position)
+    }
+
+    func testFinderCreationPublishesReadyButtonBeforeRereadingTheRole() async throws {
+        try await assertFinderCreationPublishesReadyButtonBeforeRecovery(afterFailureIn: .role)
+    }
+
+    func testFinderCreationPublishesReadyButtonBeforeRecoveringABatchedPosition() async throws {
+        try await assertFinderCreationPublishesReadyButtonBeforeRecovery(afterFailureIn: .position, usesBatch: true)
+    }
+
+    func testFinderCreationPublishesReadyButtonBeforeRecoveringABatchedRole() async throws {
+        try await assertFinderCreationPublishesReadyButtonBeforeRecovery(afterFailureIn: .role, usesBatch: true)
+    }
+
+    func testFinderCreationPublishesReadyButtonBeforeProbingRoleAfterAWholeBatchFailure() async throws {
+        let roleProbe = LaunchInventoryReadGate()
+        let batch = FinderCreationReads(field: .batch, attempts: [.init(error: .cannotComplete)])
+        let role = FinderCreationReads(field: .role, attempts: [.init(gate: roleProbe)])
+        let fixture = LaunchInventoryFixture(cgSamples: [[1001, 1002]], isFinder: true, creationReads: batch,
+                                             additionalCreationReads: [role])
+        let pid = fixture.app.processIdentifier
+        var publications: [[String]] = []
+        let subscription = fixture.tracker.snapshots.sink { publications.append($0.orderedWindowIDs.map(\.rawValue)) }
+        defer { roleProbe.open(); subscription.cancel() }
+
+        try await withDetachedLaunchTaskbar(fixture) { buttonIDs in
+            try await startEmptyLaunchInventory(fixture)
+            let inventoryReads = fixture.inventoryReads
+            fixture.desktop.state.withLock { $0.enumeratedWindows[pid] = [1001] }
+
+            try await deliverStartupCreations([1002], fixture: fixture)
+            try await waitForLaunch { roleProbe.isWaiting }
+            try await waitForLaunch { buttonIDs() == ["cgw-1001"] }
+            XCTAssertEqual(fixture.tracker.snapshot.orderedWindowIDs.map(\.rawValue), ["cgw-1001"])
+
+            roleProbe.open()
+            await drainInventory(fixture.tracker)
+            try await waitForLaunch { buttonIDs() == ["cgw-1001", "cgw-1002"] }
+            XCTAssertEqual(publications.filter { $0.contains("cgw-1002") }, [["cgw-1001", "cgw-1002"]])
+            XCTAssertEqual(batch.count, 2)
+            XCTAssertEqual(role.count, 1)
+            XCTAssertEqual(fixture.inventoryReads, inventoryReads + 1)
+        }
+    }
+
+    func testFinderCreationDoesNotRereadAPersistentBatchedFailureAfterRecovery() async throws {
+        let reads = FinderCreationReads(usesBatch: true, attempts: [.init(error: .cannotComplete), .init(error: .cannotComplete)])
+        let fixture = LaunchInventoryFixture(initialWindows: [1001], cgSamples: [[1001, 1002]], isFinder: true,
+                                             creationReads: reads)
+        try await withDetachedLaunchTaskbar(fixture) { buttonIDs in
+            try await startFinderInventory(fixture)
+            let inventoryReads = fixture.inventoryReads
+
+            try await deliverStartupCreations([1002], fixture: fixture)
+            await drainInventory(fixture.tracker)
+
+            try await waitForLaunch { buttonIDs() == fixture.tracker.snapshot.orderedWindowIDs.map(\.rawValue) }
+            XCTAssertEqual(buttonIDs(), ["cgw-1001"])
+            XCTAssertEqual(reads.count, 2)
+            XCTAssertEqual(fixture.inventoryReads, inventoryReads + 1)
+        }
+    }
+
+    private func assertFinderCreationPublishesReadyButtonBeforeRecovery(afterFailureIn field: FinderCreationReads.Field,
+                                                                      usesBatch: Bool = false) async throws {
+        let retry = LaunchInventoryReadGate()
+        let reads = FinderCreationReads(field: field, usesBatch: usesBatch,
+                                       attempts: [.init(error: .cannotComplete), .init(gate: retry)])
+        let fixture = LaunchInventoryFixture(cgSamples: [[1001, 1002]], isFinder: true, creationReads: reads)
+        let pid = fixture.app.processIdentifier
+        var publications: [[String]] = []
+        let subscription = fixture.tracker.snapshots.sink { publications.append($0.orderedWindowIDs.map(\.rawValue)) }
+        defer { retry.open(); subscription.cancel() }
+
+        try await withDetachedLaunchTaskbar(fixture) { buttonIDs in
+            fixture.post(NSWorkspace.didLaunchApplicationNotification)
+            try await waitForLaunch { fixture.session.attachments == 1 && fixture.inventoryReads > 0 }
+            await drainInventory(fixture.tracker)
+            XCTAssertTrue(buttonIDs().isEmpty)
+            let inventoryReads = fixture.inventoryReads
+            fixture.desktop.state.withLock { $0.enumeratedWindows[pid] = [1001] }
+
+            try await deliverStartupCreations([1002], fixture: fixture)
+            try await waitForLaunch {
+                retry.isWaiting || !fixture.tracker.hasPendingEventReadForTesting(pid: pid)
+            }
+            try await waitForLaunch { buttonIDs() == ["cgw-1001"] }
+            XCTAssertTrue(retry.isWaiting, "Finder did not start a targeted reread")
+            XCTAssertEqual(fixture.tracker.snapshot.orderedWindowIDs.map(\.rawValue), ["cgw-1001"])
+
+            retry.open()
+            await drainInventory(fixture.tracker)
+            try await waitForLaunch { buttonIDs() == fixture.tracker.snapshot.orderedWindowIDs.map(\.rawValue) }
+            XCTAssertEqual(buttonIDs(), ["cgw-1001", "cgw-1002"])
+            XCTAssertEqual(publications.filter { $0.contains("cgw-1002") }, [["cgw-1001", "cgw-1002"]])
+            XCTAssertEqual(fixture.tracker.snapshot.windows[WindowID(rawValue: "cgw-1002")]?.actionTarget?.element,
+                           fixture.element(for: 1002))
+            XCTAssertEqual(reads.count, 2)
+            XCTAssertEqual(fixture.inventoryReads, inventoryReads + 1)
+        }
+    }
+
+    func testFinderCreationRecoversTheFirstWindowAfterAnEmptyLaunchInventory() async throws {
+        let reads = FinderCreationReads(windowID: 1001, attempts: [.init(error: .cannotComplete)])
+        let fixture = LaunchInventoryFixture(creationReads: reads)
+        let pid = fixture.app.processIdentifier
+
+        try await withDetachedLaunchTaskbar(fixture) { buttonIDs in
+            try await startEmptyLaunchInventory(fixture)
+            let observed = try XCTUnwrap(fixture.tracker.fixtureAppForTesting(pid: pid))
+            fixture.tracker.installFixtureForTesting(AppEntry(pid: pid, bundleIdentifier: FinderWindowRules.bundleIdentifier,
+                appName: "Finder", activationPolicy: observed.activationPolicy, executablePath: observed.executablePath,
+                windowsByID: [:], windowOrder: [], isHidden: false, applicationOrigin: observed.applicationOrigin,
+                processGeneration: observed.processGeneration))
+            fixture.desktop.state.withLock { $0.windows[1001]?.title = "Applications" }
+            XCTAssertTrue(buttonIDs().isEmpty)
+            let inventoryReads = fixture.inventoryReads
+            let captures = fixture.fullCaptures
+
+            try await deliverStartupCreations([1001], fixture: fixture)
+            await drainInventory(fixture.tracker)
+
+            try await waitForLaunch { buttonIDs() == fixture.tracker.snapshot.orderedWindowIDs.map(\.rawValue) }
+            XCTAssertEqual(buttonIDs(), ["cgw-1001"])
+            XCTAssertEqual(reads.count, 2)
+            XCTAssertEqual(fixture.inventoryReads, inventoryReads + 1)
+            XCTAssertEqual(fixture.fullCaptures, captures + 1)
+        }
+    }
+
+    func testFinderCreationPublishesAQueuedReadyWindowBeforeRecovery() async throws {
+        let first = LaunchInventoryReadGate()
+        let retry = LaunchInventoryReadGate()
+        let reads = FinderCreationReads(attempts: [.init(error: .cannotComplete), .init(gate: retry)])
+        let fixture = LaunchInventoryFixture(cgSamples: [[1001, 1002]], isFinder: true, creationReads: reads)
+        defer { first.open(); retry.open() }
+
+        try await withDetachedLaunchTaskbar(fixture) { buttonIDs in
+            try await startEmptyLaunchInventory(fixture)
+            let inventoryReads = fixture.inventoryReads
+            fixture.gateNextInventoryReads([first])
+            try await deliverStartupCreations([1002], fixture: fixture)
+            try await waitForLaunch { first.isWaiting }
+            try await deliverStartupCreations([1001], fixture: fixture)
+            first.open()
+            try await waitForLaunch { retry.isWaiting }
+
+            try await waitForLaunch { buttonIDs() == ["cgw-1001"] }
+            XCTAssertEqual(fixture.inventoryReads, inventoryReads + 2)
+            retry.open()
+            await drainInventory(fixture.tracker)
+
+            try await waitForLaunch { buttonIDs() == ["cgw-1001", "cgw-1002"] }
+            XCTAssertEqual(reads.count, 2)
+            XCTAssertEqual(fixture.inventoryReads, inventoryReads + 2)
+        }
+    }
+
+    func testFinderCreationPublishesALaterReadyWindowWhileRecoveryIsStillBlocked() async throws {
+        let retry = LaunchInventoryReadGate()
+        let reads = FinderCreationReads(attempts: [.init(error: .cannotComplete), .init(gate: retry)])
+        let fixture = LaunchInventoryFixture(cgSamples: [[1001, 1002]], isFinder: true, creationReads: reads)
+        var publications: [[String]] = []
+        let subscription = fixture.tracker.snapshots.sink { publications.append($0.orderedWindowIDs.map(\.rawValue)) }
+        defer { retry.open(); subscription.cancel() }
+
+        try await withDetachedLaunchTaskbar(fixture) { buttonIDs in
+            try await startEmptyLaunchInventory(fixture)
+            let inventoryReads = fixture.inventoryReads
+            try await deliverStartupCreations([1002], fixture: fixture)
+            try await waitForLaunch { retry.isWaiting }
+            try await deliverStartupCreations([1001], fixture: fixture)
+
+            try await waitForLaunch { buttonIDs() == ["cgw-1001"] }
+            XCTAssertEqual(fixture.inventoryReads, inventoryReads + 2)
+            XCTAssertEqual(fixture.tracker.snapshot.orderedWindowIDs.map(\.rawValue), ["cgw-1001"])
+
+            retry.open()
+            await drainInventory(fixture.tracker)
+            try await waitForLaunch { buttonIDs() == ["cgw-1001", "cgw-1002"] }
+            XCTAssertEqual(publications.filter { $0.contains("cgw-1002") }, [["cgw-1001", "cgw-1002"]])
+            XCTAssertEqual(reads.count, 2)
+            XCTAssertEqual(fixture.inventoryReads, inventoryReads + 2)
+        }
+    }
+
+    func testFinderCreationAppliesACompletedRecoveryAfterTheLaterReadyInventory() async throws {
+        try await assertBufferedFinderCreation(expectedButtons: ["cgw-1001", "cgw-1002"])
+    }
+
+    func testFinderCreationDropsACompletedRecoveryWhenTheNewerCaptureOmitsTheWindow() async throws {
+        try await assertBufferedFinderCreation(laterCGSnapshot: finderSnapshotWithoutRecoveryTarget(),
+                                               expectedButtons: ["cgw-1001"])
+    }
+
+    func testFinderCreationKeepsTheFallbackForAFailedOrEarlierCapture() async throws {
+        let earlier = AppTrackerCGWindowSnapshot.timedCapture { finderSnapshotWithoutRecoveryTarget() }
+        for laterCGSnapshot in [AppTrackerCGWindowSnapshot.failed, earlier] {
+            try await assertBufferedFinderCreation(laterCGSnapshot: laterCGSnapshot,
+                                                   expectedButtons: ["cgw-1001", "cgw-1002"])
+        }
+    }
+
+    func testFinderCreationKeepsTheFallbackWhenTheOriginalCaptureOmittedTheWindow() async throws {
+        try await assertBufferedFinderCreation(originalCGIDs: [1001],
+                                               laterCGSnapshot: finderSnapshotWithoutRecoveryTarget(),
+                                               expectedButtons: ["cgw-1001", "cgw-1002"])
+    }
+
+    private func finderSnapshotWithoutRecoveryTarget() -> AppTrackerCGWindowSnapshot {
+        .init(allWindowIDs: [1001], onScreenWindowIDs: [1001], windowIDsByPID: [-41000: [1001]],
+              alphaByWindowID: [1001: 1], parentWindowIDs: [1001: 0])
+    }
+
+    private func assertBufferedFinderCreation(originalCGIDs: Set<CGWindowID> = [1001, 1002],
+                                              laterCGSnapshot: AppTrackerCGWindowSnapshot? = nil,
+                                              expectedButtons: [String], file: StaticString = #filePath,
+                                              line: UInt = #line) async throws {
+        let retry = LaunchInventoryReadGate()
+        let ordinary = LaunchInventoryReadGate()
+        let reads = FinderCreationReads(attempts: [.init(error: .cannotComplete), .init(gate: retry)])
+        let captureOverride = Mutex<AppTrackerCGWindowSnapshot?>(nil)
+        let fixture = LaunchInventoryFixture(cgSamples: [originalCGIDs], isFinder: true, creationReads: reads,
+                                             cgSnapshotOverride: { captureOverride.withLock { $0 } })
+        var publications: [[String]] = []
+        let subscription = fixture.tracker.snapshots.sink { publications.append($0.orderedWindowIDs.map(\.rawValue)) }
+        defer { retry.open(); ordinary.open(); subscription.cancel() }
+
+        try await withDetachedLaunchTaskbar(fixture) { buttonIDs in
+            try await startEmptyLaunchInventory(fixture)
+            let inventoryReads = fixture.inventoryReads
+            try await deliverStartupCreations([1002], fixture: fixture)
+            try await waitForLaunch { retry.isWaiting }
+            let recoveryWork = fixture.tracker.pendingInventoryWorkForTesting
+            fixture.gateNextInventoryReads([ordinary])
+            try await deliverStartupCreations([1001], fixture: fixture)
+            try await waitForLaunch { ordinary.isWaiting }
+
+            let captures = fixture.fullCaptures
+            retry.open()
+            for task in recoveryWork { await task.value }
+            XCTAssertTrue(buttonIDs().isEmpty)
+            XCTAssertTrue(fixture.tracker.snapshot.orderedWindowIDs.isEmpty)
+            XCTAssertEqual(fixture.fullCaptures, captures + 1)
+
+            if let laterCGSnapshot {
+                captureOverride.withLock { $0 = laterCGSnapshot }
+                fixture.desktop.state.withLock { _ = $0.missingWindows.insert(1002) }
+            }
+            ordinary.open()
+            await drainInventory(fixture.tracker)
+            try await waitForLaunch { buttonIDs() == fixture.tracker.snapshot.orderedWindowIDs.map(\.rawValue) }
+            XCTAssertEqual(buttonIDs(), expectedButtons, file: file, line: line)
+            XCTAssertTrue(publications.contains(["cgw-1001"]))
+            XCTAssertEqual(publications.filter { $0.contains("cgw-1002") },
+                           expectedButtons.contains("cgw-1002") ? [expectedButtons] : [], file: file, line: line)
+            XCTAssertEqual(reads.count, 2)
+            XCTAssertEqual(fixture.inventoryReads, inventoryReads + 2)
+            XCTAssertEqual(fixture.fullCaptures, captures + 2)
+        }
+    }
+
+    func testFinderCreationDropsQueuedRecoveryWhenNewerInventoryListsTheWindow() async throws {
+        let first = LaunchInventoryReadGate()
+        let reads = FinderCreationReads(attempts: [.init(error: .cannotComplete)])
+        let fixture = LaunchInventoryFixture(cgSamples: [[1001, 1002]], isFinder: true, creationReads: reads)
+        let pid = fixture.app.processIdentifier
+        defer { first.open() }
+
+        try await withDetachedLaunchTaskbar(fixture) { buttonIDs in
+            try await startEmptyLaunchInventory(fixture)
+            let inventoryReads = fixture.inventoryReads
+            fixture.gateNextInventoryReads([first])
+            try await deliverStartupCreations([1002], fixture: fixture)
+            try await waitForLaunch { first.isWaiting }
+            try await deliverStartupCreations([1001], fixture: fixture)
+            fixture.desktop.state.withLock { $0.enumeratedWindows[pid] = [1001, 1002] }
+            first.open()
+            await drainInventory(fixture.tracker)
+
+            XCTAssertEqual(reads.count, 2)
+            XCTAssertEqual(fixture.inventoryReads, inventoryReads + 2)
+            try await waitForLaunch { Set(buttonIDs()) == ["cgw-1001", "cgw-1002"] }
+        }
+    }
+
+    func testFinderCreationRecoversFromTheNextInventoryAfterAnEarlierRecoveryExhaustsItsBudget() async throws {
+        let firstInventory = LaunchInventoryReadGate()
+        let firstRecovery = LaunchInventoryReadGate()
+        let uptime = Mutex<TimeInterval>(100)
+        let budget = OperationReadBudget(maximumDuration: 10, cancellation: OperationCancellation(),
+                                         uptime: { uptime.withLock { $0 } })
+        let first = FinderCreationReads(windowID: 1001, attempts: [.init(error: .cannotComplete),
+                                                                 .init(error: .cannotComplete, gate: firstRecovery)])
+        let second = FinderCreationReads(windowID: 1002, attempts: [.init(error: .cannotComplete)])
+        let fixture = LaunchInventoryFixture(cgSamples: [[1001, 1002]], isFinder: true, creationReads: first,
+                                             additionalCreationReads: [second], axReadBudget: budget)
+        defer { firstInventory.open(); firstRecovery.open() }
+
+        try await withDetachedLaunchTaskbar(fixture) { buttonIDs in
+            try await startEmptyLaunchInventory(fixture)
+            let inventoryReads = fixture.inventoryReads
+            fixture.gateNextInventoryReads([firstInventory])
+            try await deliverStartupCreations([1001], fixture: fixture)
+            try await waitForLaunch { firstInventory.isWaiting }
+            try await deliverStartupCreations([1002], fixture: fixture)
+            firstInventory.open()
+            try await waitForLaunch { firstRecovery.isWaiting }
+            XCTAssertEqual(fixture.inventoryReads, inventoryReads + 2)
+            XCTAssertEqual(second.count, 1)
+
+            uptime.withLock { $0 += 0.25 }
+            firstRecovery.open()
+            await drainInventory(fixture.tracker)
+
+            XCTAssertEqual(first.count, 2)
+            XCTAssertEqual(second.count, 2)
+            XCTAssertEqual(fixture.inventoryReads, inventoryReads + 2)
+            try await waitForLaunch { buttonIDs() == fixture.tracker.snapshot.orderedWindowIDs.map(\.rawValue) }
+            XCTAssertEqual(buttonIDs(), ["cgw-1002"])
+        }
+    }
+
+    func testFinderCreationDropsQueuedRecoveryWhenItsProcessRetires() async throws {
+        try await assertFinderCreationDropsQueuedRecovery(retire: true)
+    }
+
+    func testFinderCreationDropsQueuedRecoveryWhenItsGenerationChanges() async throws {
+        try await assertFinderCreationDropsQueuedRecovery(retire: false)
+    }
+
+    private func assertFinderCreationDropsQueuedRecovery(retire: Bool) async throws {
+        let first = LaunchInventoryReadGate()
+        let trailing = LaunchInventoryReadGate()
+        let reads = FinderCreationReads(attempts: [.init(error: .cannotComplete)])
+        let fixture = LaunchInventoryFixture(cgSamples: [[1001, 1002]], isFinder: true, creationReads: reads)
+        let pid = fixture.app.processIdentifier
+        let unresolved = WindowID(rawValue: "cgw-1002")
+        var published: Set<WindowID> = []
+        let subscription = fixture.tracker.snapshots.sink { published.formUnion($0.orderedWindowIDs) }
+        defer { first.open(); trailing.open(); subscription.cancel() }
+
+        try await withDetachedLaunchTaskbar(fixture) { buttonIDs in
+            try await startEmptyLaunchInventory(fixture)
+            fixture.gateNextInventoryReads([first, trailing])
+            try await deliverStartupCreations([1002], fixture: fixture)
+            try await waitForLaunch { first.isWaiting }
+            try await deliverStartupCreations([1001], fixture: fixture)
+            first.open()
+            try await waitForLaunch { trailing.isWaiting }
+            XCTAssertEqual(reads.count, 1)
+
+            fixture.process.generation.withLock { $0 += 1 }
+            if retire {
+                fixture.tracker.terminateForTesting(pid: pid)
+                fixture.desktop.state.withLock { $0.enumeratedWindows[pid] = [1001] }
+                fixture.post(NSWorkspace.didLaunchApplicationNotification)
+                try await waitForLaunch { buttonIDs() == ["cgw-1001"] }
+            }
+            trailing.open()
+            await drainInventory(fixture.tracker)
+
+            XCTAssertEqual(reads.count, 1)
+            XCTAssertFalse(published.contains(unresolved))
+            XCTAssertFalse(fixture.tracker.hasPendingEventReadForTesting(pid: pid))
+            if !retire { XCTAssertTrue(buttonIDs().isEmpty) }
+        }
+    }
+
+    func testFinderCreationDoesNotRetryAReadableHint() async throws {
+        for listed in [true, false] {
+            let reads = FinderCreationReads()
+            let fixture = LaunchInventoryFixture(initialWindows: [1001], cgSamples: [[1001, 1002]], isFinder: true,
+                                                 creationReads: reads)
+            try await withDetachedLaunchTaskbar(fixture) { buttonIDs in
+                try await startFinderInventory(fixture)
+                try await waitForLaunch { buttonIDs() == ["cgw-1001"] }
+                let inventoryReads = fixture.inventoryReads
+                if listed {
+                    fixture.desktop.state.withLock { $0.enumeratedWindows[fixture.app.processIdentifier] = [1001, 1002] }
+                }
+
+                try await deliverStartupCreations([1002], fixture: fixture)
+                await drainInventory(fixture.tracker)
+
+                try await waitForLaunch { buttonIDs() == ["cgw-1001", "cgw-1002"] }
+                XCTAssertEqual(reads.count, 1, "listed: \(listed)")
+                XCTAssertEqual(fixture.inventoryReads, inventoryReads + 1, "listed: \(listed)")
+            }
+        }
+    }
+
+    func testFinderCreationRecoversWhenItsWindowIDCannotBeRead() async throws {
+        try await assertFinderCreationAfterFirstRead(.windowID, error: .cannotComplete,
+            expectedButtons: ["cgw-1001", "cgw-1002"], expectedReads: 2)
+    }
+
+    func testFinderCreationDoesNotRetryAnUnavailableWindowID() async throws {
+        try await assertFinderCreationAfterFirstRead(.windowID, error: .noValue,
+            expectedButtons: ["cgw-1001"], expectedReads: 1)
+    }
+
+    func testFinderCreationRecoversWhenItsTitleCannotBeRead() async throws {
+        try await assertFinderCreationAfterFirstRead(.title, error: .cannotComplete,
+            expectedButtons: ["cgw-1001", "cgw-1002"], expectedReads: 2)
+    }
+
+    private func assertFinderCreationAfterFirstRead(_ field: FinderCreationReads.Field, error: AXError,
+        expectedButtons: [String], expectedReads: Int, file: StaticString = #filePath, line: UInt = #line) async throws {
+        for listed in [true, false] {
+            let reads = FinderCreationReads(field: field, attempts: [.init(error: error)])
+            let fixture = LaunchInventoryFixture(initialWindows: [1001], cgSamples: [[1001, 1002]], isFinder: true,
+                                                 creationReads: reads)
+            try await withDetachedLaunchTaskbar(fixture) { buttonIDs in
+                try await startFinderInventory(fixture)
+                let inventoryReads = fixture.inventoryReads
+                if listed {
+                    fixture.desktop.state.withLock { $0.enumeratedWindows[fixture.app.processIdentifier] = [1001, 1002] }
+                }
+
+                try await deliverStartupCreations([1002], fixture: fixture)
+                await drainInventory(fixture.tracker)
+
+                try await waitForLaunch { buttonIDs() == fixture.tracker.snapshot.orderedWindowIDs.map(\.rawValue) }
+                XCTAssertEqual(buttonIDs(), expectedButtons, "listed: \(listed)", file: file, line: line)
+                XCTAssertEqual(reads.count, expectedReads, "listed: \(listed)", file: file, line: line)
+                XCTAssertEqual(fixture.inventoryReads, inventoryReads + 1, "listed: \(listed)", file: file, line: line)
+            }
+        }
+    }
+
+    func testFinderCreationDoesNotRetryPermanentAccessibilityErrors() async throws {
+        for error in [AXError.invalidUIElement, .illegalArgument, .failure] {
+            let reads = FinderCreationReads(attempts: [.init(error: error)])
+            let fixture = LaunchInventoryFixture(initialWindows: [1001], cgSamples: [[1001, 1002]], isFinder: true,
+                                                 creationReads: reads)
+            try await withDetachedLaunchTaskbar(fixture) { buttonIDs in
+                try await startFinderInventory(fixture)
+                let inventoryReads = fixture.inventoryReads
+
+                try await deliverStartupCreations([1002], fixture: fixture)
+                await drainInventory(fixture.tracker)
+
+                try await waitForLaunch { buttonIDs() == fixture.tracker.snapshot.orderedWindowIDs.map(\.rawValue) }
+                XCTAssertEqual(buttonIDs(), ["cgw-1001"], "\(error)")
+                XCTAssertEqual(reads.count, 1, "\(error)")
+                XCTAssertEqual(fixture.inventoryReads, inventoryReads + 1, "\(error)")
+            }
+        }
+    }
+
+    func testFinderCreationDoesNotRereadATemporarilyUnreadableChild() async throws {
+        let reads = FinderCreationReads(attempts: [.init(error: .cannotComplete)])
+        let fixture = LaunchInventoryFixture(initialWindows: [1001], cgSamples: [[1001, 1002]], isFinder: true,
+                                             cgParents: [1002: 1001], creationReads: reads)
+        try await withDetachedLaunchTaskbar(fixture) { buttonIDs in
+            try await startFinderInventory(fixture)
+            let inventoryReads = fixture.inventoryReads
+
+            try await deliverStartupCreations([1002], fixture: fixture)
+            await drainInventory(fixture.tracker)
+
+            try await waitForLaunch { buttonIDs() == fixture.tracker.snapshot.orderedWindowIDs.map(\.rawValue) }
+            XCTAssertEqual(buttonIDs(), ["cgw-1001"])
+            XCTAssertEqual(reads.count, 1)
+            XCTAssertEqual(fixture.inventoryReads, inventoryReads + 1)
+        }
+    }
+
+    func testFinderCreationRereadsOnlyOnceDuringDuplicateNotifications() async throws {
+        let first = LaunchInventoryReadGate()
+        let retry = LaunchInventoryReadGate()
+        let reads = FinderCreationReads(attempts: [.init(error: .cannotComplete, gate: first),
+                                                  .init(error: .cannotComplete, gate: retry)])
+        let fixture = LaunchInventoryFixture(initialWindows: [1001], cgSamples: [[1001, 1002]], isFinder: true,
+                                             creationReads: reads)
+        let pid = fixture.app.processIdentifier
+        defer { first.open(); retry.open() }
+
+        try await withDetachedLaunchTaskbar(fixture) { buttonIDs in
+            try await startFinderInventory(fixture)
+            let inventoryReads = fixture.inventoryReads
+            try await deliverStartupCreations([1002], fixture: fixture)
+            try await waitForLaunch { first.isWaiting }
+            try await deliverStartupCreations([1002, 1002], fixture: fixture)
+            first.open()
+            try await waitForLaunch { retry.isWaiting || !fixture.tracker.hasPendingEventReadForTesting(pid: pid) }
+            XCTAssertTrue(retry.isWaiting, "Finder did not start a targeted reread")
+            try await deliverStartupCreations([1002], fixture: fixture)
+            retry.open()
+            await drainInventory(fixture.tracker)
+
+            try await waitForLaunch { buttonIDs() == fixture.tracker.snapshot.orderedWindowIDs.map(\.rawValue) }
+            XCTAssertEqual(buttonIDs(), ["cgw-1001"])
+            XCTAssertEqual(reads.count, 2)
+            XCTAssertEqual(fixture.inventoryReads, inventoryReads + 1)
+        }
+    }
+
+    func testFinderCreationRereadRejectsDuplicateCGWindowID() async throws {
+        let retry = LaunchInventoryReadGate()
+        let reads = FinderCreationReads(attempts: [.init(error: .cannotComplete), .init(gate: retry)])
+        let fixture = LaunchInventoryFixture(initialWindows: [1001], cgSamples: [[1001, 1002]], isFinder: true,
+                                             creationReads: reads)
+        let pid = fixture.app.processIdentifier
+        defer { retry.open() }
+
+        try await withDetachedLaunchTaskbar(fixture) { buttonIDs in
+            try await startFinderInventory(fixture)
+            let original = try XCTUnwrap(fixture.tracker.snapshot.windows[WindowID(rawValue: "cgw-1001")])
+            try await deliverStartupCreations([1002], fixture: fixture)
+            try await waitForLaunch { retry.isWaiting || !fixture.tracker.hasPendingEventReadForTesting(pid: pid) }
+            XCTAssertTrue(retry.isWaiting, "Finder did not start a targeted reread")
+            fixture.desktop.state.withLock { $0.nativeWindowIDOverrides[1002] = 1001 }
+            retry.open()
+            await drainInventory(fixture.tracker)
+
+            try await waitForLaunch { buttonIDs() == fixture.tracker.snapshot.orderedWindowIDs.map(\.rawValue) }
+            XCTAssertEqual(buttonIDs(), ["cgw-1001"])
+            XCTAssertEqual(fixture.tracker.snapshot.windows[original.id]?.actionIdentity, original.actionIdentity)
+            XCTAssertEqual(reads.count, 2)
+        }
+    }
+
+    func testFinderCreationRereadCannotPublishAfterProcessRetiresAndReusesItsPID() async throws {
+        let retry = LaunchInventoryReadGate()
+        let reads = FinderCreationReads(attempts: [.init(error: .cannotComplete), .init(gate: retry)])
+        let fixture = LaunchInventoryFixture(initialWindows: [1001], cgSamples: [[1001, 1002]], isFinder: true,
+                                             creationReads: reads)
+        let pid = fixture.app.processIdentifier
+        var published: Set<WindowID> = []
+        let subscription = fixture.tracker.snapshots.sink { published.formUnion($0.orderedWindowIDs) }
+        defer { retry.open(); subscription.cancel() }
+
+        try await withDetachedLaunchTaskbar(fixture) { buttonIDs in
+            try await startFinderInventory(fixture)
+            let original = try XCTUnwrap(fixture.tracker.snapshot.windows[WindowID(rawValue: "cgw-1001")])
+            try await deliverStartupCreations([1002], fixture: fixture)
+            try await waitForLaunch { retry.isWaiting || !fixture.tracker.hasPendingEventReadForTesting(pid: pid) }
+            XCTAssertTrue(retry.isWaiting, "Finder did not start a targeted reread")
+
+            fixture.tracker.terminateForTesting(pid: pid)
+            fixture.process.generation.withLock { $0 += 1 }
+            fixture.post(NSWorkspace.didLaunchApplicationNotification)
+            try await waitForLaunch {
+                fixture.tracker.snapshot.windows[original.id]?.processGeneration != nil &&
+                    fixture.tracker.snapshot.windows[original.id]?.processGeneration != original.processGeneration
+            }
+            retry.open()
+            await drainInventory(fixture.tracker)
+
+            try await waitForLaunch { buttonIDs() == ["cgw-1001"] }
+            XCTAssertFalse(published.contains(WindowID(rawValue: "cgw-1002")))
+            XCTAssertEqual(reads.count, 2)
+        }
+    }
+
+    func testFinderCreationProcessesAFreshNotificationAfterRecoveryIsSuperseded() async throws {
+        let retry = LaunchInventoryReadGate()
+        let fresh = LaunchInventoryReadGate()
+        let reads = FinderCreationReads(attempts: [.init(error: .cannotComplete), .init(gate: retry), .init(gate: fresh)])
+        let fixture = LaunchInventoryFixture(initialWindows: [1001], cgSamples: [[1001, 1002]], isFinder: true,
+                                             creationReads: reads)
+        let pid = fixture.app.processIdentifier
+        defer { retry.open(); fresh.open() }
+
+        try await withDetachedLaunchTaskbar(fixture) { buttonIDs in
+            try await startFinderInventory(fixture)
+            let inventoryReads = fixture.inventoryReads
+            try await deliverStartupCreations([1002], fixture: fixture)
+            try await waitForLaunch { retry.isWaiting }
+
+            fixture.tracker.minimizeForTesting(pid: pid, cgWindowID: 1001)
+            try await deliverStartupCreations([1002], fixture: fixture)
+            retry.open()
+            try await waitForLaunch { fresh.isWaiting || !fixture.tracker.hasPendingEventReadForTesting(pid: pid) }
+            XCTAssertTrue(fresh.isWaiting, "The fresh notification did not start a read")
+            XCTAssertEqual(fixture.tracker.snapshot.orderedWindowIDs.map(\.rawValue), ["cgw-1001"])
+
+            fresh.open()
+            await drainInventory(fixture.tracker)
+            try await waitForLaunch { buttonIDs() == fixture.tracker.snapshot.orderedWindowIDs.map(\.rawValue) }
+            XCTAssertEqual(buttonIDs(), ["cgw-1001", "cgw-1002"])
+            XCTAssertEqual(reads.count, 3)
+            XCTAssertEqual(fixture.inventoryReads, inventoryReads + 2)
+        }
+    }
+
     func testFinderCreationRetainsHintAcrossUnreadInventoryBackoff() async throws {
         let fixture = LaunchInventoryFixture(initialWindows: [1001], cgSamples: [[1001, 1002]], isFinder: true)
         let pid = fixture.app.processIdentifier
@@ -2529,15 +3119,17 @@ final class InventoryLifecycleTests: XCTestCase {
     }
 
     func testFinderCreationRejectsInvalidForeignAndChildWindowElements() async throws {
+        let reads = FinderCreationReads(windowID: 2001, attempts: [.init(error: .cannotComplete)])
         let fixture = LaunchInventoryFixture(initialWindows: [1001], cgSamples: [[1001, 1002, 2001]], isFinder: true,
-            cgParents: [1002: 1001])
+            cgParents: [1002: 1001], creationReads: reads)
         let first = WindowID(rawValue: "cgw-1001")
         try await withDetachedLaunchTaskbar(fixture) { buttonIDs in
             try await startFinderInventory(fixture)
             try await waitForLaunch { buttonIDs() == [first.rawValue] }
             let original = try XCTUnwrap(fixture.tracker.snapshot.windows[first])
             let application = AXElementKey(e: fixture.desktop.application(fixture.app.processIdentifier))
-            let elements = [application, fixture.element(for: 2001), fixture.element(for: 1002)]
+            let invalid = AXElementKey(e: AXUIElementCreateApplication(-49000))
+            let elements = [application, invalid, fixture.element(for: 2001), fixture.element(for: 1002)]
 
             for element in elements {
                 let reads = fixture.inventoryReads
@@ -2549,6 +3141,7 @@ final class InventoryLifecycleTests: XCTestCase {
                 XCTAssertEqual(landed.windows[first]?.actionIdentity, original.actionIdentity)
                 XCTAssertEqual(fixture.inventoryReads, reads + 1)
             }
+            XCTAssertEqual(reads.count, 0)
         }
     }
 
@@ -2608,6 +3201,12 @@ final class InventoryLifecycleTests: XCTestCase {
         try await waitForLaunch {
             fixture.session.attachments == 1 && fixture.tracker.snapshot.orderedWindowIDs.map(\.rawValue) == ["cgw-1001"]
         }
+        await drainInventory(fixture.tracker)
+    }
+
+    private func startEmptyLaunchInventory(_ fixture: LaunchInventoryFixture) async throws {
+        fixture.post(NSWorkspace.didLaunchApplicationNotification)
+        try await waitForLaunch { fixture.session.attachments == 1 && fixture.inventoryReads > 0 }
         await drainInventory(fixture.tracker)
     }
 
@@ -3083,7 +3682,10 @@ private final class LaunchInventoryFixture {
     init(unread: Bool = false, retry: LaunchRetryGate? = nil, firstRead: LaunchInventoryReadGate? = nil,
          initialWindows: [CGWindowID] = [], cgSamples: [Set<CGWindowID>] = [[1001]], browserPID: pid_t? = nil,
          firstEmptyReturn: LaunchInventoryReadGate? = nil, frontmost: Bool = false, isFinder: Bool = false,
-         cgParents: [CGWindowID: CGWindowID] = [:], absentSeatProber: any AbsentSeatProbing = LiveAbsentSeatProber()) {
+         cgParents: [CGWindowID: CGWindowID] = [:], absentSeatProber: any AbsentSeatProbing = LiveAbsentSeatProber(),
+         creationReads: FinderCreationReads? = nil, additionalCreationReads: [FinderCreationReads] = [],
+         axReadBudget: OperationReadBudget? = nil,
+         cgSnapshotOverride: (@Sendable () -> AppTrackerCGWindowSnapshot?)? = nil) {
         let bundleID = isFinder ? FinderWindowRules.bundleIdentifier : "test.Editor"
         app = FamilyRunningApplication(pid: browserPID ?? -41000, identifier: bundleID, policy: .regular,
             path: isFinder ? "/System/Library/CoreServices/Finder.app" : "/Applications/Editor.app")
@@ -3110,8 +3712,13 @@ private final class LaunchInventoryFixture {
         }
         let session = session
         let table = table
+        let desktop = desktop
         let observationState = observationState
-        let reader = AXWindowReader(accessibility: desktop)
+        let targetReads = (creationReads.map { [$0] } ?? []) + additionalCreationReads
+        let accessibility: any AccessibilityOperations = targetReads.isEmpty ? desktop
+            : FinderCreationAccessibility(desktop: desktop, reads: targetReads)
+        let nativeReader = AXWindowReader(accessibility: accessibility)
+        let reader = axReadBudget.map { nativeReader.withOperationBudget($0) } ?? nativeReader
         let inventoryReader: any AppTrackerWindowReading
         if let firstEmptyReturn {
             inventoryReader = LaunchInventoryReturnGate(reader: reader, firstEmptyReturn: firstEmptyReturn)
@@ -3124,6 +3731,7 @@ private final class LaunchInventoryFixture {
                     defer { count += 1 }
                     return count
                 }
+                if let snapshot = cgSnapshotOverride?() { return snapshot }
                 let ids = cgSamples[min(capture, cgSamples.count - 1)]
                 let idsByPID = isFinder && ids.contains(2001) ? [pid: ids.subtracting([2001]), -42000: [2001]] : [pid: ids]
                 return .init(allWindowIDs: ids, onScreenWindowIDs: ids, windowIDsByPID: idsByPID,
@@ -3150,6 +3758,103 @@ private final class LaunchInventoryFixture {
 
     func post(_ notification: Notification.Name) {
         notifications.post(name: notification, object: nil, userInfo: [NSWorkspace.applicationUserInfoKey: app])
+    }
+
+    func gateNextInventoryReads(_ gates: [LaunchInventoryReadGate]) {
+        let index = Mutex(0)
+        desktop.state.withLock { state in
+            let read = state.beforeInventoryRead
+            state.beforeInventoryRead = { pid in
+                read?(pid)
+                let next = index.withLock { value in
+                    defer { value += 1 }
+                    return value
+                }
+                if gates.indices.contains(next) { gates[next].wait() }
+            }
+        }
+    }
+}
+
+private final class FinderCreationReads: Sendable {
+    enum Field { case batch, position, role, title, windowID }
+
+    struct Attempt: Sendable {
+        var error: AXError? = nil
+        var gate: LaunchInventoryReadGate? = nil
+    }
+
+    private let windowID: CGWindowID
+    private let field: Field
+    private let attempts: [Attempt]
+    private let calls = Mutex(0)
+    let usesBatch: Bool
+    var count: Int { calls.withLock { $0 } }
+
+    init(windowID: CGWindowID = 1002, field: Field = .position, usesBatch: Bool = false, attempts: [Attempt] = []) {
+        self.windowID = windowID
+        self.field = field
+        self.usesBatch = usesBatch
+        self.attempts = attempts
+    }
+
+    func error(for windowID: CGWindowID?, field: Field) -> AXError? {
+        guard windowID == self.windowID, field == self.field else { return nil }
+        let index = calls.withLock { count in
+            defer { count += 1 }
+            return count
+        }
+        guard attempts.indices.contains(index) else { return nil }
+        let attempt = attempts[index]
+        attempt.gate?.wait()
+        return attempt.error
+    }
+}
+
+private struct FinderCreationAccessibility: AccessibilityOperations {
+    let desktop: BehaviorDesktop
+    let reads: [FinderCreationReads]
+
+    func application(_ pid: pid_t) -> AXUIElement { desktop.application(pid) }
+    func pid(_ element: AXUIElement) -> pid_t? { desktop.pid(element) }
+    func windowID(_ element: AXUIElement) -> CGWindowID? { windowIDResult(element).1 }
+    func windowIDResult(_ element: AXUIElement) -> (AXError, CGWindowID?) {
+        if let error = error(for: desktop.number(element), field: .windowID) { return (error, nil) }
+        return desktop.windowIDResult(element)
+    }
+    func setTimeout(_ element: AXUIElement, _ timeout: Float) -> AXError { desktop.setTimeout(element, timeout) }
+    func isSettable(_ element: AXUIElement, _ attribute: CFString) -> (AXError, Bool) { desktop.isSettable(element, attribute) }
+    func set(_ element: AXUIElement, _ attribute: CFString, _ value: CFTypeRef) -> AXError { desktop.set(element, attribute, value) }
+    func perform(_ element: AXUIElement, _ action: CFString) -> AXError { desktop.perform(element, action) }
+
+    func copyAttributes(_ element: AXUIElement, _ attributes: [String]) -> (AXError, [CFTypeRef]?) {
+        if let status = error(for: desktop.number(element), field: .batch) { return (status, nil) }
+        guard reads.contains(where: \.usesBatch) else { return desktop.copyAttributes(element, attributes) }
+        return (.success, attributes.map { name in
+            let (status, value) = copy(element, name as CFString)
+            if status == .success { return value ?? kCFNull }
+            var error = status
+            return AXValueCreate(.axError, &error)!
+        })
+    }
+
+    func copy(_ element: AXUIElement, _ attribute: CFString) -> (AXError, CFTypeRef?) {
+        let field: FinderCreationReads.Field?
+        switch attribute as String {
+        case kAXPositionAttribute as String: field = .position
+        case kAXRoleAttribute as String: field = .role
+        case kAXTitleAttribute as String: field = .title
+        default: field = nil
+        }
+        if let field, let error = error(for: desktop.number(element), field: field) { return (error, nil) }
+        return desktop.copy(element, attribute)
+    }
+
+    private func error(for windowID: CGWindowID?, field: FinderCreationReads.Field) -> AXError? {
+        for read in reads {
+            if let error = read.error(for: windowID, field: field) { return error }
+        }
+        return nil
     }
 }
 
