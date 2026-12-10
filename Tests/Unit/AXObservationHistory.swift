@@ -1,0 +1,95 @@
+import ApplicationServices
+import Foundation
+
+struct AXObservationHistory {
+    private enum WindowKey: Hashable {
+        case native(UInt32)
+        case element(AXUIElement)
+
+        var cgWindowID: UInt32? {
+            if case let .native(id) = self { return id }
+            return nil
+        }
+    }
+
+    private struct ApplicationHistory {
+        var observations: [WindowKey: SystemObservation] = [:]
+        var keysByElement: [AXUIElement: WindowKey] = [:]
+
+        func matchingKey(for element: AXUIElement, nativeKey: WindowKey?) -> WindowKey? {
+            let elementKey = keysByElement[element]
+            guard let nativeKey else { return elementKey }
+            if observations[nativeKey] != nil { return nativeKey }
+            if case .element? = elementKey { return elementKey }
+            return nil
+        }
+    }
+
+    private var previousByPID: [pid_t: ApplicationHistory] = [:]
+
+    mutating func update(
+        pid: pid_t,
+        at timestamp: Date,
+        isAppHidden: Bool,
+        windows: [AXWindowSnapshot]?,
+        bundleIdentifier: String? = nil,
+        appName: String? = nil,
+        admitting: (AXWindowSnapshot) -> Bool
+    ) -> [SystemObservation] {
+        guard let windows else { return [] }
+        let previous = previousByPID[pid] ?? ApplicationHistory()
+        var next = ApplicationHistory()
+        var retained: [WindowKey: SystemObservation] = [:]
+        var matchedPrevious: Set<WindowKey> = []
+        var observations: [SystemObservation] = []
+
+        for window in windows {
+            let nativeKey = window.cgWindowID.flatMap { $0 == 0 ? nil : WindowKey.native($0) }
+            let previousKey = previous.matchingKey(for: window.element, nativeKey: nativeKey)
+            let previousObservation = previousKey.flatMap { previous.observations[$0] }
+            let key = nativeKey ?? previousKey ?? .element(window.element)
+
+            if case .unread = window.titleRead {
+                guard let previousObservation else { continue }
+                retained[key] = previousObservation
+            } else {
+                guard admitting(window) else { continue }
+                let kind: SystemObservation.ObservationKind
+                if window.isMinimized {
+                    kind = .minimized
+                } else if isAppHidden {
+                    kind = .hidden
+                } else if previousObservation?.kind == .hidden {
+                    kind = .unhidden
+                } else {
+                    kind = .unchanged
+                }
+
+                let event = SystemObservation(
+                    timestamp: timestamp, kind: kind, source: .accessibility, pid: pid,
+                    bundleIdentifier: bundleIdentifier, cgWindowID: key.cgWindowID, title: window.title,
+                    appName: appName, bounds: window.bounds, isMinimized: window.isMinimized,
+                    isFocusedWindow: window.isFocusedWindow
+                )
+                if ObservationKindMergeRule.preferred(next.observations[key]?.kind, kind) == kind {
+                    next.observations[key] = event
+                }
+                observations.append(event)
+            }
+
+            if let previousKey { matchedPrevious.insert(previousKey) }
+            next.keysByElement[window.element] = key
+        }
+
+        next.observations.merge(retained) { current, _ in current }
+        for (key, window) in previous.observations where !matchedPrevious.contains(key) {
+            observations.append(SystemObservation(
+                timestamp: timestamp, kind: .disappeared, source: window.source, pid: window.pid,
+                bundleIdentifier: window.bundleIdentifier, cgWindowID: key.cgWindowID, title: window.title,
+                appName: window.appName, bounds: window.bounds, isMinimized: window.isMinimized, isFocusedWindow: false
+            ))
+        }
+        previousByPID[pid] = next.observations.isEmpty ? nil : next
+        return observations
+    }
+}
