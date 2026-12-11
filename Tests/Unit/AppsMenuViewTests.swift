@@ -1819,11 +1819,10 @@ final class AppsMenuViewTests: XCTestCase {
         let first = NSUserInterfaceItemIdentifier("catalog-app-fixture.app.0")
         let firstClip = CGRect(x: 0, y: 0, width: 642, height: 520)
         for width in [642.0, 600.0] as [CGFloat] {
-            let store = makeAppsFixtureStore(applicationDirectories: [], runningApplicationSnapshot: { [] })
-            let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem, frame: CGRect(x: 0, y: 0, width: width, height: 676), store: store) {}
+            let geometry = AppsCatalogGeometry(width: width)
             let scale = width / 642
             for grid in [false, true] {
-                let layout = view.makeAlphabeticalLayout(apps, grid: grid, top: 44.5)
+                let layout = geometry.alphabeticalLayout(apps, grid: grid, top: 44.5)
                 let sections = layout.items.map(\.identifier.rawValue).filter { $0.hasPrefix("section-") }
                 XCTAssertEqual(sections, ["section-A", "section-Z"])
                 XCTAssertEqual(layout.height, grid ? 1500.5 : 3924.5)
