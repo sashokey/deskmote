@@ -66,18 +66,15 @@ final class OnScreenWindowPoller {
     private let queue = DispatchQueue(label: "io.github.sashokey.deskmote.window-snapshot", qos: .utility)
     private let capture: @Sendable () -> OnScreenWindowSnapshot?
     private let parents: @Sendable (Set<CGWindowID>) -> [CGWindowID: CGWindowID]
-    private let shouldCapture: @Sendable () -> Bool
     private let schedule: Schedule
     private var run: Run?
     private var cancel: (@Sendable () -> Void)?
 
     init(capture: @escaping @Sendable () -> OnScreenWindowSnapshot? = OnScreenWindowSnapshot.capture,
          parents: @escaping @Sendable (Set<CGWindowID>) -> [CGWindowID: CGWindowID] = NativeWindowParentReader.parents,
-         shouldCapture: @escaping @Sendable () -> Bool = { true },
          schedule: @escaping Schedule = OnScreenWindowPoller.scheduleTicks) {
         self.capture = capture
         self.parents = parents
-        self.shouldCapture = shouldCapture
         self.schedule = schedule
     }
 
@@ -85,8 +82,8 @@ final class OnScreenWindowPoller {
         guard cancel == nil else { return }
         let run = Run()
         self.run = run
-        cancel = schedule(queue) { [capture, parents, shouldCapture] in
-            guard run.isActive.withLock({ $0 }), shouldCapture() else { return }
+        cancel = schedule(queue) { [capture, parents] in
+            guard run.isActive.withLock({ $0 }) else { return }
             let capturedAt = ContinuousClock.now
             let windows = capture()
             let inventory = windows?.inventory(capturedAt: capturedAt, parents: parents) ?? .failed

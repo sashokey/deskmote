@@ -48,7 +48,7 @@ final class TaskbarScreenOrchestrator: NSObject {
     private var isSuspended = false
     private var topologyRefreshController: DisplayTopologyRefreshController?
     var windowAdjustmentAllowed: () -> Bool = { true }
-    private var windowPoller: OnScreenWindowPoller?
+    private let windowPoller: OnScreenWindowPoller?
     private var windowHeightFallback: WindowHeightFallback?
     private var windowPollingStartedAt: ContinuousClock.Instant?
     private var windowHeightPollingStopped = false
@@ -91,7 +91,7 @@ final class TaskbarScreenOrchestrator: NSObject {
         self.topologyRetryScheduler = topologyRetryScheduler
         self.startCoordinator = startCoordinator
         self.windowAdjustmentDisplays = windowAdjustmentDisplays
-        self.windowPoller = windowPoller
+        self.windowPoller = windowPoller ?? (windowAdjustmentEnabled ? OnScreenWindowPoller() : nil)
         super.init()
         if windowAdjustmentEnabled {
             let context: @Sendable () -> WindowHeightFallbackContext? = { [weak self] in
@@ -126,9 +126,6 @@ final class TaskbarScreenOrchestrator: NSObject {
                     resolve: resolver.resolve, isCurrent: resolver.isCurrent,
                     isCurrentPosition: resolver.isCurrentPosition, membership: resolver.membership,
                     readNativeDesktop: resolver.readNativeDesktop)
-            }
-            if self.windowPoller == nil, let windowHeightFallback {
-                self.windowPoller = OnScreenWindowPoller(shouldCapture: windowHeightFallback.permitsWindowSampling)
             }
         }
     }

@@ -122,7 +122,7 @@ final class WindowHeightFallbackTests: XCTestCase {
                 }
                 hook?()
                 return rows.map(OnScreenWindowSnapshot.init(windows:))
-            }, parents: { _ in [:] }, shouldCapture: { !mouseDown() }, schedule: clock.install)
+            }, parents: { _ in [:] }, schedule: clock.install)
             controller = WindowHeightFallback(readFrame: read, write: write, context: {
                 inputs.withLock { $0.context }
             }, finalContext: finalContext, resolve: { row, context in
@@ -162,9 +162,12 @@ final class WindowHeightFallbackTests: XCTestCase {
             if startImmediately { start() }
         }
 
-        func start() {
+        func start(receiveInventory: @escaping @Sendable (AppTrackerCGWindowSnapshot) -> Void = { _ in }) {
             controller.start()
-            poller.start(receive: controller.accept)
+            poller.start { [controller] sample in
+                receiveInventory(sample.inventory)
+                controller.accept(sample)
+            }
         }
 
         func stop() {
@@ -217,22 +220,33 @@ final class WindowHeightFallbackTests: XCTestCase {
         XCTAssertEqual(fixture.sizes.count, 1)
     }
 
-    func testPollSkipsWhileLeftMouseButtonIsDownAndResumesOnRelease() async {
-        let fixture = Fixture()
+    func testInventoryReceivesSamplesWhileHeightAdjustmentPausesDuringDrag() async {
+        let fixture = Fixture(startImmediately: false)
         defer { fixture.stop() }
+        let inventoryFrames = Mutex<[CGRect]>([])
+        fixture.start { inventory in
+            guard let frame = inventory.boundsByWindowID[1001] else { return }
+            inventoryFrames.withLock { $0.append(frame) }
+        }
         fixture.frames([(1001, Self.full, Self.full)])
         fixture.inputs.withLock { $0.leftMouseButtonDown = true }
 
-        await fixture.tick(2)
+        await fixture.tick()
+        let movedFrame = Self.full.offsetBy(dx: 1800, dy: 0)
+        fixture.frames([(1001, movedFrame, movedFrame)])
+        await fixture.tick()
 
+        XCTAssertEqual(inventoryFrames.withLock { $0 }, [Self.full, movedFrame])
         XCTAssertEqual(fixture.inputs.withLock { $0.leftMouseButtonReads }, 2)
-        XCTAssertEqual(fixture.inputs.withLock { $0.snapshots }, 0)
+        XCTAssertTrue(fixture.inputs.withLock { $0.resolutions.isEmpty })
+        XCTAssertEqual(fixture.inputs.withLock { $0.frameReads }, 0)
         XCTAssertTrue(fixture.sizes.isEmpty)
+        XCTAssertTrue(fixture.positions.isEmpty)
 
+        fixture.frames([(1001, Self.full, Self.full)])
         fixture.inputs.withLock { $0.leftMouseButtonDown = false }
         await fixture.tick()
 
-        XCTAssertEqual(fixture.inputs.withLock { $0.snapshots }, 1)
         XCTAssertEqual(fixture.sizes, [Self.clear.size])
     }
 

@@ -228,8 +228,6 @@ final class WindowHeightFallback: Sendable {
         self.isLeftMouseButtonDown = isLeftMouseButtonDown
     }
 
-    func permitsWindowSampling() -> Bool { !isLeftMouseButtonDown() }
-
     func start() {
         state.withLock { state in
             guard !state.running else { return }
@@ -263,7 +261,8 @@ final class WindowHeightFallback: Sendable {
             return (state.run, state.tick, state.eligibilityRevision)
         }
         guard let reservation else { return }
-        guard let current = context(), current.displays.contains(where: current.permits), let windows = sample.windows else {
+        guard !isLeftMouseButtonDown(), let current = context(), current.displays.contains(where: current.permits),
+              let windows = sample.windows else {
             state.withLock {
                 if $0.acceptsScan(run: reservation.run, eligibilityRevision: reservation.revision) { $0.discard() }
             }
