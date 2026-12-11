@@ -45,6 +45,53 @@ struct WindowObservationBatch {
     }
 }
 
+struct WindowOwnership {
+    let processIDs: Set<CGWindowID>
+    let liveIDs: Set<CGWindowID>
+    let retired: Set<CGWindowID>
+    let subscriptionIDs: Set<CGWindowID>
+    let destroyed: Set<CGWindowID>
+    let excluded: Set<CGWindowID>
+    let contested: Set<CGWindowID>
+    let roots: Set<CGWindowID>
+    let claims: Set<CGWindowID>
+
+    init(app: AppEntry, batch: WindowObservationBatch, capture: AppTrackerCGWindowSnapshot,
+         destroyed previous: [CGWindowID: AXUIElement?], heldByAnotherProcess: (CGWindowID) -> Bool) {
+        let pid = app.pid
+        processIDs = capture.windowIDsByPID[pid] ?? []
+        func isCurrent(_ id: CGWindowID) -> Bool {
+            app.windowsByID[id]?.acceptsDisplayEvidence(capture.capturedAt) ?? true
+        }
+        let foreign = capture.captureFailed ? [] : Set(capture.ownerPIDByWindowID.compactMap { id, owner in
+            owner != pid && isCurrent(id) ? id : nil
+        })
+        liveIDs = capture.allWindowIDs.subtracting(foreign)
+        let children = capture.captureFailed ? [] : Set(processIDs.filter {
+            isCurrent($0) && capture.parentWindowIDs[$0].map { $0 != 0 } == true
+        })
+        let inaccessible = children.union(foreign)
+        let eligible = Set(batch.eligible.compactMap(\.cgWindowID))
+        contested = eligible.union(batch.observedByID.keys).filter {
+            (capture.captureFailed || capture.ownerPIDByWindowID[$0] == nil) && heldByAnotherProcess($0)
+        }
+        let tracked = app.windowsByID.values.reduce(into: app.shadowTabCgIDs.union(app.windowOrder)) {
+            $0.formUnion($1.priorTabWindowNumbers)
+        }
+        let replacements = Set(previous.compactMap { id, element -> CGWindowID? in
+            guard eligible.contains(id), let element, let observed = batch.observedByID[id],
+                  !CFEqual(element, observed.element) else { return nil }
+            return id
+        })
+        retired = inaccessible.intersection(tracked).union(replacements)
+        subscriptionIDs = liveIDs.union(eligible)
+        destroyed = Set(previous.keys).subtracting(replacements).subtracting(foreign)
+        excluded = inaccessible.union(destroyed)
+        roots = processIDs.filter { capture.isNormalRoot(windowID: $0, pid: pid) && capture.alphaByWindowID[$0] != 0 }
+        claims = capture.captureFailed ? [] : processIDs.filter { capture.ownerPIDByWindowID[$0] == pid }
+    }
+}
+
 struct WindowBindings {
     let ordered: [AXWindowSnapshot]
     let byID: [CGWindowID: AXWindowSnapshot]

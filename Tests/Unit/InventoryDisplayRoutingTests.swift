@@ -56,6 +56,25 @@ final class AppTrackerDisplayAttributionTests: XCTestCase {
         XCTAssertEqual(result.protectedIDs, [91])
     }
 
+    func testReconciliationPlansOnlyOneSubscriptionWithoutChangingTheInput() throws {
+        let app = makeApp(displayUUID: "A", token: "stable")
+        let row = makeSnapshot(bounds: frameOnB, isMinimized: false)
+        let batch = WindowObservationBatch(app: app, eligible: [row, row], rawWindows: [row, row])
+        let capture = cgSnapshot(bounds: [cgWindow: frameOnB])
+        let bindings = WindowBindingResolver.resolve(app: app, batch: batch, capture: capture)
+        let context = WindowSeatContext(capture: capture, liveIDs: [cgWindow], destroyedIDs: [],
+            displayTable: tableAB, observedAt: Date(timeIntervalSince1970: 1), uptime: 1)
+        let plan = WindowSeatPlan(app: app, batch: batch, bindings: bindings, context: context, nextSerial: 10)
+        XCTAssertEqual(app.windowsByID[cgWindow]?.displayUUID, "A")
+        XCTAssertNil(app.windowsByID[cgWindow]?.actionTarget)
+        let result = try XCTUnwrap(plan.windows[cgWindow])
+        XCTAssertTrue(result.matchesAXElement(row.element))
+        XCTAssertEqual(result.displayUUID, "B")
+        XCTAssertEqual(result.token, "stable")
+        XCTAssertEqual(plan.subscriptions.map(\.id), [cgWindow])
+        XCTAssertEqual(plan.nextSerial, 10)
+    }
+
     func testPollingMovesTheButtonWhileATitleReadIsBlocked() async throws {
         let gate = DisplayCaptureGate()
         let fixture = try await makePollingFixture(bulkGate: gate)

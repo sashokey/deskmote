@@ -20,7 +20,6 @@ struct AppEntry {
 }
 
 enum InventoryReconcileSource: String, Codable {
-    case seed
     case initialEnumeration
     case windowCreated
     case windowDestroyed
@@ -167,7 +166,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         let element: AXUIElement?
     }
     private var destroyedWindows: [pid_t: [CGWindowID: DestroyedWindow]] = [:]
-    private static let phantomReapGrace: TimeInterval = 10.0
     private var retryCandidates: [WindowSubscriptionRetryCandidate<AXElementKey>] = []
     private var retryFlushScheduled = false
 
@@ -613,17 +611,11 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         return changed
     }
 
-    private func frameKey(_ pid: pid_t, _ bounds: CGRect?) -> String? {
-        guard let bounds, WindowFrameMatchPolicy.isValid(bounds) else { return nil }
-        return "\(pid)|\(WindowFrameMatchPolicy.signature(for: bounds))"
-    }
-
     @discardableResult
     private func reconcileSeats(
         pid: pid_t,
         cgSnapshot: AppTrackerCGWindowSnapshot,
         now: Date,
-        source: InventoryReconcileSource,
         preloadedEligible: [AXWindowSnapshot],
         preloadedReadOutcome: InventoryAXReadOutcome? = nil,
         rawAXCgIDs: Set<CGWindowID>? = nil,
@@ -632,83 +624,64 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         displayReadStartedAt: ContinuousClock.Instant? = nil
     ) -> Bool {
         guard var app = apps[pid] else { return false }
-        let onScreenCGIDs = cgSnapshot.onScreenWindowIDs
-        let cgPidIDs = cgSnapshot.windowIDsByPID[pid] ?? []
         let before = seatSignature(app)
         let batch = WindowObservationBatch(app: app, eligible: preloadedEligible, rawWindows: rawAXWindows,
                                            rawIDs: rawAXCgIDs, startedAt: displayReadStartedAt)
-        let observedByID = batch.observedByID
-        func hasFreshNativeEvidence(for id: CGWindowID) -> Bool {
-            app.windowsByID[id]?.acceptsDisplayEvidence(cgSnapshot.capturedAt) ?? true
+        let ownership = WindowOwnership(app: app, batch: batch, capture: cgSnapshot,
+            destroyed: (destroyedWindows[pid] ?? [:]).mapValues(\.element)) { id in
+            appOrder.contains { $0 != pid && apps[$0]?.windowsByID[id] != nil }
         }
-        let foreignIDs = cgSnapshot.captureFailed ? [] : Set(cgSnapshot.ownerPIDByWindowID.compactMap { id, owner in
-            owner != pid && hasFreshNativeEvidence(for: id) ? id : nil
-        })
-        let cgIDs = cgSnapshot.allWindowIDs.subtracting(foreignIDs)
-        let nativeChildren = cgSnapshot.captureFailed ? [] : Set(cgPidIDs.filter {
-            hasFreshNativeEvidence(for: $0) && cgSnapshot.parentWindowIDs[$0].map { $0 != 0 } == true
-        })
-        let ineligibleIDs = nativeChildren.union(foreignIDs)
-        let axWindowIDs = Set(preloadedEligible.compactMap(\.cgWindowID))
-        let contestedAXIDs = axWindowIDs.union(observedByID.keys).filter { id in
-            guard cgSnapshot.captureFailed || cgSnapshot.ownerPIDByWindowID[id] == nil else { return false }
-            return appOrder.contains { $0 != pid && apps[$0]?.windowsByID[id] != nil }
-        }
-        let trackedIDs = app.windowsByID.values.reduce(into: app.shadowTabCgIDs.union(app.windowOrder)) {
-            $0.formUnion($1.priorTabWindowNumbers)
-        }
-        let retiredIDs = ineligibleIDs.intersection(trackedIDs)
-        let destroyed = destroyedWindows[pid] ?? [:]
-        let replacements = Set(destroyed.compactMap { id, record -> CGWindowID? in
-            guard axWindowIDs.contains(id), let old = record.element, let observed = observedByID[id],
-                  !CFEqual(old, observed.element) else { return nil }
-            return id
-        })
-        let retainedDestroyedIDs = Set(destroyed.keys).subtracting(replacements).subtracting(foreignIDs)
-        retireCGIDs(retiredIDs.union(replacements), from: &app, keepingSubscriptionsIn: cgIDs.union(axWindowIDs))
-        apps[pid] = app
-        if destroyed.count != retainedDestroyedIDs.count {
-            let retained = destroyed.filter { retainedDestroyedIDs.contains($0.key) }
-            destroyedWindows[pid] = retained.isEmpty ? nil : retained
-        }
-        let nativeRoots = Set(cgPidIDs.filter {
-            cgSnapshot.isNormalRoot(windowID: $0, pid: pid) && cgSnapshot.alphaByWindowID[$0] != 0
-        })
-        let shadowPool = app.shadowTabCgIDs
-        let excludedIDs = ineligibleIDs.union(retainedDestroyedIDs)
-        let confirmedClaims: Set<CGWindowID> = cgSnapshot.captureFailed ? [] : cgPidIDs.filter { id in
-            cgSnapshot.ownerPIDByWindowID[id] == pid
-        }
-        let movedOwnership = retireConflictingOwners(claimedIDs: confirmedClaims, ownerPID: pid,
-                                                     cgIDs: cgSnapshot.allWindowIDs, capturedAt: cgSnapshot.capturedAt)
-        let axReadOutcome = preloadedReadOutcome ?? .success
-
-        if axReadOutcome == .unread {
+        let movedOwnership = applyOwnership(ownership, to: &app, capture: cgSnapshot)
+        if preloadedReadOutcome == .unread {
             gateStates[pid]?.lastReadWasUnread = true
-            let visibleDestroyedSeat = retainedDestroyedIDs.contains {
+            let visibleDestroyedSeat = ownership.destroyed.contains {
                 snapshot.windows[WindowID(rawValue: "cgw-\($0)")]?.pid == pid
             }
             return visibleDestroyedSeat || movedOwnership || seatSignature(app) != before
         }
-        func fk(_ b: CGRect?) -> String? { frameKey(pid, b) }
-        func lacksCurrentGeometryEvidence(_ seat: WindowEntry) -> Bool {
-            !seat.acceptsDisplayEvidence(displayReadStartedAt)
-                && !seat.acceptsDisplayEvidence(cgSnapshot.capturedAt)
-        }
-
+        let shadowPool = app.shadowTabCgIDs
         let bindings = WindowBindingResolver.resolve(app: app, batch: batch, capture: cgSnapshot,
-            excluded: excludedIDs, contested: contestedAXIDs, destroyed: retainedDestroyedIDs)
-        let eligibleByCgID = bindings.byID
-        let eligible = bindings.ordered
-        let heldObservations = bindings.held
-        let reboundWindowIDs = bindings.rebindings
-        let pendingRebindSourceIDs = bindings.pendingSources
-        let protectedBindings = bindings.protectedIDs
-        let rawAXCgIDs = bindings.rawIDs
-        func hasVisibleRoot(_ id: CGWindowID) -> Bool { cgSnapshot.hasVisibleRoot(id, pid: pid) }
-        func hasCurrentAXBindingObservation(_ seat: WindowEntry) -> Bool {
-            batch.isCurrent(for: seat, capture: cgSnapshot)
+            excluded: ownership.excluded, contested: ownership.contested, destroyed: ownership.destroyed)
+        applyBindings(bindings, to: &app, ownership: ownership, capture: cgSnapshot)
+        var context = WindowSeatContext(capture: cgSnapshot, liveIDs: ownership.liveIDs, destroyedIDs: ownership.destroyed,
+            displayTable: displayTable, observedAt: now, uptime: uptimeProvider(),
+            probesEnabled: absentSeatReleaseEnabled, evidence: absenceEvidence)
+        for id in app.windowOrder where bindings.byID[id] == nil {
+            context.handles[id] = subscribedElement(pid: pid, cgWindowID: id)
         }
+        let plan = WindowSeatPlan(app: app, batch: batch, bindings: bindings,
+                                  context: context, nextSerial: nextSeatSerial)
+        nextSeatSerial = plan.nextSerial
+        applyPlan(plan, to: &app, batch: batch, bindings: bindings, ownership: ownership, capture: cgSnapshot)
+        let changed = plan.actionTargetChanged || movedOwnership || seatSignature(app) != before
+        gateStates[pid] = ReconcileGateState(
+            lastCGIDs: ownership.processIDs,
+            lastFullReadUptime: uptimeProvider(),
+            dirty: false,
+            lastReadWasUnread: false,
+            lastRoundChanged: changed || app.shadowTabCgIDs != shadowPool,
+            lastSeatOnScreenIDs: Set(plan.order).intersection(cgSnapshot.onScreenWindowIDs)
+        )
+        return changed
+    }
+
+    private func applyOwnership(_ ownership: WindowOwnership, to app: inout AppEntry,
+                                capture: AppTrackerCGWindowSnapshot) -> Bool {
+        let pid = app.pid
+        retireCGIDs(ownership.retired, from: &app, keepingSubscriptionsIn: ownership.subscriptionIDs)
+        apps[pid] = app
+        if let destroyed = destroyedWindows[pid], destroyed.count != ownership.destroyed.count {
+            let retained = destroyed.filter { ownership.destroyed.contains($0.key) }
+            destroyedWindows[pid] = retained.isEmpty ? nil : retained
+        }
+        return retireConflictingOwners(claimedIDs: ownership.claims, ownerPID: pid,
+                                      cgIDs: capture.allWindowIDs, capturedAt: capture.capturedAt)
+    }
+
+    private func applyBindings(_ bindings: WindowBindings, to app: inout AppEntry,
+                               ownership: WindowOwnership, capture: AppTrackerCGWindowSnapshot) {
+        let pid = app.pid
+        let reboundWindowIDs = bindings.rebindings
         if !reboundWindowIDs.isEmpty {
             for (oldID, newID) in reboundWindowIDs {
                 guard var seat = app.windowsByID.removeValue(forKey: oldID) else { continue }
@@ -721,426 +694,51 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
             for id in app.windowOrder { app.windowsByID[id]?.priorTabWindowNumbers.subtract(reboundWindowIDs.keys) }
         }
 
-        var eligibleByFrame: [String: [AXWindowSnapshot]] = [:]
-        for snapshot in eligible {
-            if let key = fk(snapshot.bounds) { eligibleByFrame[key, default: []].append(snapshot) }
+        for (id, window) in bindings.byID { elementCache.store(pid: pid, cgWindowID: id, element: window.element) }
+        for (id, window) in bindings.held { elementCache.store(pid: pid, cgWindowID: id, element: window.element) }
+        if !capture.captureFailed {
+            let retained = ownership.liveIDs.union(bindings.byID.keys).union(bindings.held.keys).union(bindings.protectedIDs)
+            elementCache.retain(pid: pid, liveCGWindowIDs: retained)
         }
+    }
 
-        for (c, s) in eligibleByCgID { elementCache.store(pid: pid, cgWindowID: c, element: s.element) }
-        for (c, s) in heldObservations { elementCache.store(pid: pid, cgWindowID: c, element: s.element) }
-        if !cgSnapshot.captureFailed {
-            elementCache.retain(pid: pid, liveCGWindowIDs: cgIDs.union(eligibleByCgID.keys).union(heldObservations.keys)
-                .union(protectedBindings))
-        }
-
-        var usedEligible: Set<CGWindowID> = []
-        var newOrder: [CGWindowID] = []
-        var newByID: [CGWindowID: WindowEntry] = [:]
-        var actionTargetChanged = false
-        let createdAtByToken = Dictionary(app.windowsByID.values.map { ($0.token, $0.createdAt) },
-                                         uniquingKeysWith: { first, _ in first })
-        func place(_ entry: WindowEntry) {
-            var seat = entry
+    private func applyPlan(_ plan: WindowSeatPlan, to app: inout AppEntry, batch: WindowObservationBatch,
+                           bindings: WindowBindings, ownership: WindowOwnership, capture cgSnapshot: AppTrackerCGWindowSnapshot) {
+        let pid = app.pid
+        let newOrder = plan.order
+        var newByID = plan.windows
+        for id in newOrder {
+            guard var seat = newByID[id] else { continue }
             if seat.isMinimized || app.isHidden {
                 seat.displayOverlap = nil
             } else if let capturedAt = cgSnapshot.capturedAt, isInCurrentOverlapEpoch(capturedAt),
-                      seat.acceptsDisplayEvidence(capturedAt), hasVisibleRoot(seat.cgWindowID),
-                      !cgSnapshot.belowNormalLayerWindowIDs.contains(seat.cgWindowID),
-                      let bounds = cgSnapshot.boundsByWindowID[seat.cgWindowID],
+                      seat.acceptsDisplayEvidence(capturedAt), cgSnapshot.hasVisibleRoot(id, pid: pid),
+                      !cgSnapshot.belowNormalLayerWindowIDs.contains(id), let bounds = cgSnapshot.boundsByWindowID[id],
                       matchesExactSource(bounds, seat: seat) {
                 recordExactFrame(bounds, at: capturedAt, on: &seat)
             }
-            newOrder.append(seat.cgWindowID)
-            newByID[seat.cgWindowID] = seat
+            newByID[id] = seat
         }
-        func clearAbsenceEpisode(_ seat: inout WindowEntry) {
-            seat.minAbsentSince = nil
+        for subscription in plan.subscriptions {
+            subscribeWindow(pid: pid, element: subscription.element, cgWindowID: subscription.id)
         }
-        func make(token: String, _ s: AXWindowSnapshot, previousTitle: String? = nil,
-                  history: Set<CGWindowID> = [], wasEverVisible: Bool = false,
-                  previousDisplayUUID: String? = nil, retainedMinimized: Bool? = nil,
-                  confirmedCGDisplayBounds: CGRect? = nil,
-                  previousActionTarget: WindowActionTarget? = nil,
-                  keepPreviousDisplay: Bool = false) -> WindowEntry {
-            let isMinimized = retainedMinimized ?? s.isMinimized
-            let visible = !isMinimized && !app.isHidden
-            let fresh = visible && confirmedCGDisplayBounds == nil && !keepPreviousDisplay
-                ? WindowDisplayAttribution.displayUUID(for: s.bounds, table: displayTable) : nil
-            let displayUUID = fresh ?? previousDisplayUUID
-            let former = history.subtracting([s.cgWindowID!])
-            return WindowEntry(cgWindowID: s.cgWindowID!, token: token,
-                               title: s.titleRead.resolvedTitle(previousTitle: previousTitle),
-                               bounds: s.bounds, isMinimized: isMinimized, isFocused: s.isFocusedWindow,
-                               everSeenVisible: wasEverVisible || !isMinimized,
-                               priorTabWindowNumbers: cgSnapshot.captureFailed ? former : former.intersection(cgIDs),
-                               displayUUID: displayUUID,
-                               createdAt: createdAtByToken[token] ?? now,
-                               confirmedCGDisplayBounds: confirmedCGDisplayBounds,
-                               actionTarget: previousActionTarget ?? WindowActionTarget(element: AXElementKey(e: s.element)),
-                               displayEvidenceAt: displayReadStartedAt)
-        }
-        func seatFrameKey(_ seat: WindowEntry) -> String? {
-            let id = seat.cgWindowID
-            guard rawAXCgIDs?.contains(id) == false, !onScreenCGIDs.contains(id),
-                  seat.acceptsDisplayEvidence(cgSnapshot.capturedAt),
-                  cgSnapshot.isNormalRoot(windowID: id, pid: pid),
-                  let recent = fk(seat.confirmedCGDisplayBounds), fk(cgSnapshot.boundsByWindowID[id]) == recent else {
-                return fk(seat.bounds)
+
+        if !cgSnapshot.captureFailed {
+            let observedIDs = bindings.rawIDs ?? Set(bindings.byID.keys)
+            if !observedIDs.isEmpty || ownership.processIDs.isEmpty {
+                app.shadowTabCgIDs.formIntersection(ownership.processIDs)
+                for (id, window) in batch.observedByID where !window.isMinimized { app.shadowTabCgIDs.remove(id) }
+                app.shadowTabCgIDs.formUnion(ownership.processIDs.subtracting(observedIDs).subtracting(newOrder))
+                app.shadowTabCgIDs.subtract(ownership.roots)
+                app.shadowTabCgIDs.subtract(ownership.excluded)
+                app.shadowTabCgIDs.subtract(bindings.rebindings.keys)
             }
-            return recent
-        }
-        let seatCountByFrame = app.windowOrder.reduce(into: [String: Int]()) { counts, id in
-            if let seat = app.windowsByID[id], let key = seatFrameKey(seat) { counts[key, default: 0] += 1 }
-        }
-        func seatsAtFrame(_ key: String) -> Int { seatCountByFrame[key] ?? 0 }
-
-        func uniqueWindow(_ candidates: [AXWindowSnapshot]) -> AXWindowSnapshot? {
-            guard let first = candidates.first, let id = first.cgWindowID,
-                  candidates.allSatisfy({ $0.cgWindowID == id }) else { return nil }
-            return first
-        }
-
-        let axPresentSeatCount = app.windowOrder.filter { eligibleByCgID[$0] != nil }.count
-        var healedSeats: [CGWindowID] = []
-        var tearOutCgIDs: Set<CGWindowID> = []
-        var mergedIntoOwner: [(cgID: CGWindowID, ownerActiveCgID: CGWindowID)] = []
-        func axPresentSeatsForMerge(excluding candidate: CGWindowID) -> [TabMergeDecision.AXPresentSeat] {
-            app.windowOrder.compactMap { id in
-                guard id != candidate, let snap = eligibleByCgID[id] else { return nil }
-                return TabMergeDecision.AXPresentSeat(seatActiveWindowNumber: id, bounds: snap.bounds, isMinimized: snap.isMinimized)
+            observers[pid]?.retainSubscriptions(keep: ownership.liveIDs.union(newOrder).union(bindings.byID.keys)
+                .subtracting(ownership.excluded).subtracting(bindings.rebindings.keys))
+            if let destroyed = destroyedWindows[pid] {
+                let retained = destroyed.filter { ownership.liveIDs.contains($0.key) || batch.observedByID[$0.key] != nil }
+                destroyedWindows[pid] = retained.isEmpty ? nil : retained
             }
-        }
-
-        func allowsTentativeReplacement(_ seat: WindowEntry) -> Bool {
-            guard let handle = subscribedElement(pid: pid, cgWindowID: seat.cgWindowID) else { return false }
-            guard let evidence = absenceEvidence[seat.cgWindowID] else { return true }
-            guard evidence.request.seatToken == seat.token,
-                  evidence.request.cgWindowID == seat.cgWindowID,
-                  evidence.request.instanceID == handle.instanceID,
-                  CFEqual(evidence.request.element.e, handle.element),
-                  evidence.spaces != .includesNonCurrent else { return false }
-            if case .alive(let minimized) = evidence.element {
-                if minimized == true { return false }
-                if minimized == false, evidence.spaces == .onlyCurrent { return false }
-            }
-            return true
-        }
-
-        var delayedReplacements: [CGWindowID: AXWindowSnapshot] = [:]
-        var tentativeCandidates: [CGWindowID: AXWindowSnapshot] = [:]
-        let tentativeUptime = uptimeProvider()
-        for id in app.windowOrder {
-            guard let seat = app.windowsByID[id],
-                  let tentative = seat.absentProbe?.tentativeTabReplacement,
-                  !lacksCurrentGeometryEvidence(seat), hasCurrentAXBindingObservation(seat) else { continue }
-            let handle = subscribedElement(pid: pid, cgWindowID: id)
-            let target = eligibleByCgID[tentative.cgWindowID]
-            let targetSeat = app.windowsByID[tentative.cgWindowID]
-            let cgContradicts = !cgSnapshot.captureFailed && (
-                !cgPidIDs.contains(id) || !cgPidIDs.contains(tentative.cgWindowID)
-                || cgSnapshot.boundsByWindowID[id].map { fk($0) != tentative.frameKey } == true
-                || cgSnapshot.boundsByWindowID[tentative.cgWindowID].map { fk($0) != tentative.frameKey } == true
-            )
-            guard tentativeUptime < tentative.expiresAt, !retainedDestroyedIDs.contains(id), !seat.isMinimized, !app.isHidden,
-                  rawAXCgIDs?.contains(id) == false, !onScreenCGIDs.contains(id),
-                  seatFrameKey(seat) == tentative.frameKey,
-                  let target, !target.isMinimized, fk(target.bounds) == tentative.frameKey,
-                  targetSeat?.token == tentative.seatToken,
-                  CFEqual(target.element, tentative.element.e),
-                  handle?.instanceID == tentative.sourceInstanceID,
-                  handle.map({ CFEqual($0.element, tentative.sourceElement.e) }) == true,
-                  !cgContradicts, allowsTentativeReplacement(seat) else {
-                app.windowsByID[id]?.absentProbe?.tentativeTabReplacement = nil
-                continue
-            }
-            if cgSnapshot.isNormalRoot(windowID: tentative.cgWindowID, pid: pid),
-               fk(cgSnapshot.boundsByWindowID[id]) == tentative.frameKey,
-               hasConfirmedDormantEvidence(seat: seat, pid: pid, cgSnapshot: cgSnapshot,
-                   rawAXCgIDs: rawAXCgIDs, evidence: absenceEvidence[id]) {
-                delayedReplacements[id] = target
-            }
-        }
-        let supersededSeats = Set(delayedReplacements.values.compactMap(\.cgWindowID))
-
-        for cgID in app.windowOrder {
-            guard !supersededSeats.contains(cgID) else { continue }
-            guard var seat = app.windowsByID[cgID] else { continue }
-            if pendingRebindSourceIDs.contains(cgID) {
-                seat.isFocused = false
-                place(seat)
-                continue
-            }
-            let X = seat.cgWindowID
-            if protectedBindings.contains(X) {
-                place(seat)
-                continue
-            }
-            let seatKey = seatFrameKey(seat)
-            if let snapX = eligibleByCgID[X], !usedEligible.contains(X) {
-                let sameElement = seat.matchesAXElement(snapX.element)
-                let isMinimized = snapX.isMinimizedRead ?? (snapX.isMinimized || (sameElement && seat.isMinimized))
-                clearAbsenceEpisode(&seat)
-                if !isMinimized, !reboundWindowIDs.values.contains(X), hasCurrentAXBindingObservation(seat),
-                   let seatKey, seatsAtFrame(seatKey) == 1, fk(snapX.bounds) != seatKey,
-                   let Y = eligibleByFrame[seatKey].flatMap({ candidates in
-                       uniqueWindow(candidates.filter { s in
-                           guard let c = s.cgWindowID else { return false }
-                           return c != X && !s.isMinimized && seat.priorTabWindowNumbers.contains(c)
-                               && !usedEligible.contains(c) && app.windowsByID[c] == nil
-                       })
-                   }), let yc = Y.cgWindowID {
-                    place(make(token: seat.token, Y, history: seat.priorTabWindowNumbers,
-                               wasEverVisible: seat.everSeenVisible,
-                               previousDisplayUUID: seat.displayUUID))
-                    usedEligible.insert(yc)
-                    subscribeWindow(pid: pid, element: Y.element, cgWindowID: yc)
-                    tearOutCgIDs.insert(X)
-                } else {
-                    if seat.actionTarget != nil, !sameElement { actionTargetChanged = true }
-                    let previousTitle = sameElement ? seat.title : nil
-                    let keepDisplay = sameElement && !seat.acceptsDisplayEvidence(displayReadStartedAt)
-                    let displayBounds = keepDisplay ? seat.confirmedCGDisplayBounds : retainedCGDisplayBounds(
-                        for: seat, after: snapX, cgSnapshot: cgSnapshot, isVisible: !isMinimized && !app.isHidden
-                    )
-                    var continuation = make(token: seat.token, snapX, previousTitle: previousTitle,
-                                            history: seat.priorTabWindowNumbers,
-                                            wasEverVisible: seat.everSeenVisible,
-                                            previousDisplayUUID: seat.displayUUID,
-                                            retainedMinimized: isMinimized,
-                                            confirmedCGDisplayBounds: displayBounds,
-                                            previousActionTarget: sameElement ? seat.actionTarget : nil,
-                                            keepPreviousDisplay: keepDisplay)
-                    if sameElement && !reboundWindowIDs.values.contains(X) {
-                        continuation.displayEvidenceInvalidatedAt = seat.displayEvidenceInvalidatedAt
-                        continuation.lastExactCGFrame = seat.lastExactCGFrame
-                        continuation.displayOverlap = seat.displayOverlap
-                        continuation.needsOverlapRecovery = seat.needsOverlapRecovery
-                        if keepDisplay || displayBounds != nil ||
-                            (continuation.displayUUID == seat.displayUUID && continuation.bounds == seat.bounds) {
-                            continuation.displayEvidenceAt = seat.displayEvidenceAt
-                        }
-                    }
-                    if sameElement, snapX.isMinimizedRead == true, snapX.bounds == nil {
-                        continuation.bounds = seat.bounds
-                    }
-                    place(continuation)
-                    usedEligible.insert(X)
-                    subscribeWindow(pid: pid, element: snapX.element, cgWindowID: X)
-                }
-            } else if let observation = heldObservations[X] {
-                clearAbsenceEpisode(&seat)
-                seat.absentProbe = nil
-                if observation.isMinimizedRead == true {
-                    seat.isMinimized = true
-                } else if observation.isMinimizedRead == false, hasVisibleRoot(X) {
-                    seat.isMinimized = false
-                    seat.everSeenVisible = true
-                    let previousBounds = seat.bounds
-                    let keepDisplay = !seat.acceptsDisplayEvidence(displayReadStartedAt)
-                    let displayBounds = keepDisplay ? seat.confirmedCGDisplayBounds : retainedCGDisplayBounds(
-                        for: seat, after: observation, cgSnapshot: cgSnapshot, isVisible: !app.isHidden
-                    )
-                    seat.confirmedCGDisplayBounds = displayBounds
-                    seat.bounds = observation.bounds ?? seat.bounds
-                    if !keepDisplay, !app.isHidden, displayBounds == nil,
-                       let display = WindowDisplayAttribution.displayUUID(for: observation.bounds, table: displayTable) {
-                        if display != seat.displayUUID || seat.bounds != previousBounds {
-                            seat.displayEvidenceAt = displayReadStartedAt
-                        }
-                        seat.displayUUID = display
-                    }
-                }
-                seat.isFocused = !seat.isMinimized && observation.isFocusedWindow
-                seat.title = observation.titleRead.resolvedTitle(previousTitle: seat.title)
-                if !cgSnapshot.captureFailed { seat.priorTabWindowNumbers.formIntersection(cgIDs) }
-                place(seat)
-                subscribeWindow(pid: pid, element: observation.element, cgWindowID: X)
-            } else {
-                if !retainedDestroyedIDs.contains(X), lacksCurrentGeometryEvidence(seat) {
-                    place(seat)
-                    continue
-                }
-                if observedByID[X]?.titleRead == .empty { seat.title = "" }
-                if seat.absentProbe?.tentativeTabReplacement == nil,
-                   !cgSnapshot.captureFailed, !seat.isMinimized, !app.isHidden,
-                   rawAXCgIDs?.contains(X) == false, !onScreenCGIDs.contains(X),
-                   !retainedDestroyedIDs.contains(X), allowsTentativeReplacement(seat),
-                   let seatKey, seatsAtFrame(seatKey) == 1 {
-                    let candidates = eligibleByFrame[seatKey]?.filter {
-                        guard let id = $0.cgWindowID else { return false }
-                        return app.windowsByID[id] == nil && !$0.isMinimized && onScreenCGIDs.contains(id)
-                    } ?? []
-                    if candidates.count == 1 { tentativeCandidates[X] = candidates[0] }
-                }
-                let replacements = delayedReplacements[X].map { [$0] } ?? seatKey.flatMap { eligibleByFrame[$0] }?.filter { s in
-                       guard let c = s.cgWindowID, !usedEligible.contains(c), app.windowsByID[c] == nil else { return false }
-                       guard seat.priorTabWindowNumbers.contains(c) || (!retainedDestroyedIDs.contains(X) && hasConfirmedDormantEvidence(
-                           seat: seat, pid: pid, cgSnapshot: cgSnapshot,
-                           rawAXCgIDs: rawAXCgIDs, evidence: absenceEvidence[X]
-                       )) else { return false }
-                       guard seat.priorTabWindowNumbers.contains(c) || (!seat.isMinimized && !app.isHidden && !s.isMinimized) else { return false }
-                       return !cgSnapshot.captureFailed || (!s.isMinimized && seat.priorTabWindowNumbers.contains(c))
-                } ?? []
-                let knownReplacements = replacements.filter {
-                    $0.cgWindowID.map(seat.priorTabWindowNumbers.contains) == true
-                }
-                if let seatKey, seatsAtFrame(seatKey) == 1 || delayedReplacements[X] != nil,
-                   hasCurrentAXBindingObservation(seat),
-                   let Y = uniqueWindow(knownReplacements.isEmpty ? replacements : knownReplacements),
-                   let yc = Y.cgWindowID {
-                    clearAbsenceEpisode(&seat)
-                    var history = seat.priorTabWindowNumbers
-                    if let target = delayedReplacements[X]?.cgWindowID {
-                        history.formUnion(app.windowsByID[target]?.priorTabWindowNumbers ?? [])
-                    }
-                    if !retainedDestroyedIDs.contains(X) { history.insert(X) }
-                    place(make(token: seat.token, Y, history: history,
-                               wasEverVisible: seat.everSeenVisible,
-                               previousDisplayUUID: seat.displayUUID))
-                    usedEligible.insert(yc)
-                    subscribeWindow(pid: pid, element: Y.element, cgWindowID: yc)
-                } else if cgSnapshot.captureFailed && !retainedDestroyedIDs.contains(X) {
-                    seat.isFocused = false
-                    place(seat)
-                } else if cgIDs.contains(X) && !retainedDestroyedIDs.contains(X) {
-                    seat.priorTabWindowNumbers.formIntersection(cgIDs)
-                    if seat.isMinimized || app.isHidden {
-                        if seat.minAbsentSince == nil { seat.minAbsentSince = now }
-                        let absentFor = now.timeIntervalSince(seat.minAbsentSince ?? now)
-                        let evaluation = PhantomSeatDecision.evaluate(
-                            everSeenVisible: seat.everSeenVisible,
-                            axAbsentFor: absentFor,
-                            threshold: Self.phantomReapGrace,
-                            cgStillPresent: true,
-                            axReadSawWindows: !eligible.isEmpty,
-                            axPresentSiblingCount: axPresentSeatCount,
-                            confirmedDormantWindow: !app.isHidden && hasConfirmedDormantEvidence(
-                                seat: seat, pid: pid, cgSnapshot: cgSnapshot,
-                                rawAXCgIDs: rawAXCgIDs, evidence: absenceEvidence[X]
-                            ),
-                            hasCoframedAXSibling: fk(cgSnapshot.boundsByWindowID[X]).map { key in
-                                axPresentSeatsForMerge(excluding: X).contains { fk($0.bounds) == key }
-                            } ?? false
-                        )
-                        if evaluation.permitsSeatRelease {
-                            healedSeats.append(X)
-                        } else {
-                            seat.isFocused = false
-                            if !seat.everSeenVisible, !app.isHidden {
-                                prepareAbsenceProbe(seat: &seat, pid: pid,
-                                    isOnScreen: onScreenCGIDs.contains(X), rawAXCgIDs: rawAXCgIDs)
-                            } else {
-                                seat.absentProbe = nil
-                            }
-                            place(seat)
-                        }
-                    } else {
-                        let mergeVerdict = TabMergeDecision.decisionFromEvidence(
-                            candidateIsConfirmedDormant: hasConfirmedDormantEvidence(
-                                seat: seat, pid: pid, cgSnapshot: cgSnapshot,
-                                rawAXCgIDs: rawAXCgIDs, evidence: absenceEvidence[X]
-                            ),
-                            candidateIsOnScreen: onScreenCGIDs.contains(X),
-                            candidateCGBounds: cgSnapshot.boundsByWindowID[X],
-                            candidateSeatBounds: seat.bounds,
-                            axPresentSeats: axPresentSeatsForMerge(excluding: X),
-                            frameKey: fk
-                        )
-                        if case .release(let owner) = mergeVerdict {
-                            if let owner { mergedIntoOwner.append((cgID: X, ownerActiveCgID: owner)) }
-                        } else {
-                            seat.isFocused = false
-                            if !applyAbsentSeatProbe(
-                                seat: &seat, pid: pid,
-                                isOnScreen: onScreenCGIDs.contains(X), rawAXCgIDs: rawAXCgIDs,
-                                evidence: absenceEvidence[X]
-                            ) {
-                                place(seat)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        for merged in mergedIntoOwner {
-            newByID[merged.ownerActiveCgID]?.priorTabWindowNumbers.insert(merged.cgID)
-        }
-        var placedForFold: [TabFoldDecision.PlacedSeat] = newOrder.compactMap { id in
-            guard let e = newByID[id] else { return nil }
-            return TabFoldDecision.PlacedSeat(seatActiveWindowNumber: e.cgWindowID, priorTabWindowNumbers: e.priorTabWindowNumbers)
-        }
-        for s in eligible {
-            guard let c = s.cgWindowID, !usedEligible.contains(c), newByID[c] == nil else { continue }
-            let verdict = TabFoldDecision.decisionFromEvidence(
-                candidateCgID: c,
-                candidateIsMinimized: s.isMinimized,
-                placedSeats: placedForFold
-            )
-            switch verdict {
-            case .fold(let owner, _):
-                usedEligible.insert(c)
-                if let owner { newByID[owner]?.priorTabWindowNumbers.insert(c) }
-            case .newSeat:
-                nextSeatSerial += 1
-                let entry = make(token: "tabgrp-\(pid)-s\(nextSeatSerial)", s)
-                place(entry)
-                subscribeWindow(pid: pid, element: s.element, cgWindowID: c)
-                placedForFold.append(TabFoldDecision.PlacedSeat(seatActiveWindowNumber: entry.cgWindowID, priorTabWindowNumbers: entry.priorTabWindowNumbers))
-            }
-        }
-
-        for (id, candidate) in tentativeCandidates {
-            guard let targetID = candidate.cgWindowID, let targetSeat = newByID[targetID],
-                  let sourceSeat = newByID[id], sourceSeat.token != targetSeat.token,
-                  sourceSeat.absentProbe != nil, let key = fk(sourceSeat.bounds),
-                  let handle = subscribedElement(pid: pid, cgWindowID: id) else { continue }
-            newByID[id]?.absentProbe?.tentativeTabReplacement = AbsentSeatProbeState.TentativeTabReplacement(
-                cgWindowID: targetID, seatToken: targetSeat.token, element: AXElementKey(e: candidate.element),
-                sourceElement: AXElementKey(e: handle.element), sourceInstanceID: handle.instanceID,
-                frameKey: key, expiresAt: tentativeUptime + AbsentSeatReleaseDecision.confirmMaxInterval
-            )
-        }
-
-        if !healedSeats.isEmpty {
-            let axPresentPlaced = newOrder.filter { eligibleByCgID[$0] != nil }
-            let ownerCandidates = axPresentPlaced.compactMap { cgID -> InventoryPhantomOwner? in
-                guard newByID[cgID] != nil else { return nil }
-                return InventoryPhantomOwner(seatActiveWindowNumber: cgID)
-            }
-            let owner = InventoryPhantomOwnerResolution.uniqueOwner(from: ownerCandidates)
-            for cgID in healedSeats {
-                if let owner {
-                    newByID[owner.seatActiveWindowNumber]?.priorTabWindowNumbers.insert(cgID)
-                }
-            }
-        }
-
-
-        let observedAXIDs = rawAXCgIDs ?? Set(eligibleByCgID.keys)
-        let shouldUpdateShadowPool = !cgSnapshot.captureFailed && (!observedAXIDs.isEmpty || cgPidIDs.isEmpty)
-        if shouldUpdateShadowPool {
-            var pool = app.shadowTabCgIDs
-            pool.formIntersection(cgPidIDs)
-            for (id, window) in observedByID where !window.isMinimized { pool.remove(id) }
-            pool.formUnion(cgPidIDs.subtracting(observedAXIDs).subtracting(newOrder))
-            pool.subtract(nativeRoots)
-            pool.subtract(excludedIDs)
-            pool.subtract(reboundWindowIDs.keys)
-            app.shadowTabCgIDs = pool
-
-        }
-
-        if !cgSnapshot.captureFailed, let observer = observers[pid] {
-            observer.retainSubscriptions(
-                keep: cgIDs.union(newOrder).union(eligibleByCgID.keys).subtracting(excludedIDs)
-                    .subtracting(reboundWindowIDs.keys)
-            )
-        }
-
-        if !cgSnapshot.captureFailed, let destroyed = destroyedWindows[pid] {
-            let retained = destroyed.filter { cgIDs.contains($0.key) || observedByID[$0.key] != nil }
-            destroyedWindows[pid] = retained.isEmpty ? nil : retained
         }
         let previousWindows = app.windowsByID
         for id in app.windowOrder where pendingCGDisplayKeys[id]?.pid == pid {
@@ -1161,112 +759,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         }
         apps[pid] = app
         refreshSystemFocusAfterReplacingWindows(pid: pid, previous: previousWindows, current: newByID)
-        let changed = actionTargetChanged || movedOwnership || seatSignature(app) != before
-        gateStates[pid] = ReconcileGateState(
-            lastCGIDs: cgPidIDs,
-            lastFullReadUptime: uptimeProvider(),
-            dirty: false,
-            lastReadWasUnread: false,
-            lastRoundChanged: changed || app.shadowTabCgIDs != shadowPool,
-            lastSeatOnScreenIDs: Set(newOrder).intersection(onScreenCGIDs)
-        )
-        return changed
     }
-
-    private func hasConfirmedDormantEvidence(
-        seat: WindowEntry,
-        pid: pid_t,
-        cgSnapshot: AppTrackerCGWindowSnapshot,
-        rawAXCgIDs: Set<CGWindowID>?,
-        evidence: AbsentSeatProbeEvidence?
-    ) -> Bool {
-        guard cgSnapshot.isNormalRoot(windowID: seat.cgWindowID, pid: pid),
-              !cgSnapshot.onScreenWindowIDs.contains(seat.cgWindowID),
-              rawAXCgIDs?.contains(seat.cgWindowID) == false,
-              let evidence, let handle = subscribedElement(pid: pid, cgWindowID: seat.cgWindowID),
-              evidence.request.seatToken == seat.token,
-              evidence.request.cgWindowID == seat.cgWindowID,
-              evidence.request.instanceID == handle.instanceID,
-              CFEqual(evidence.request.element.e, handle.element) else { return false }
-        switch (evidence.element, evidence.spaces) {
-        case (.dead, .none), (.dead, .onlyCurrent):
-            return true
-        case (.alive(let minimized), .none):
-            return minimized == false
-        default:
-            return false
-        }
-    }
-
-    private func prepareAbsenceProbe(
-        seat: inout WindowEntry,
-        pid: pid_t,
-        isOnScreen: Bool,
-        rawAXCgIDs: Set<CGWindowID>?
-    ) {
-        guard absentSeatReleaseEnabled, let rawAXCgIDs,
-              !isOnScreen, !rawAXCgIDs.contains(seat.cgWindowID),
-              subscribedElement(pid: pid, cgWindowID: seat.cgWindowID) != nil else {
-            seat.absentProbe = nil
-            return
-        }
-        if seat.absentProbe == nil {
-            seat.absentProbe = AbsentSeatProbeState(nextProbeUptime: uptimeProvider())
-        }
-    }
-
-    private func applyAbsentSeatProbe(
-        seat: inout WindowEntry,
-        pid: pid_t,
-        isOnScreen: Bool,
-        rawAXCgIDs: Set<CGWindowID>?,
-        evidence: AbsentSeatProbeEvidence?
-    ) -> Bool {
-        guard absentSeatReleaseEnabled, let rawAXCgIDs else { return false }
-        let cgID = seat.cgWindowID
-        guard !isOnScreen, !rawAXCgIDs.contains(cgID),
-              let handle = subscribedElement(pid: pid, cgWindowID: cgID) else {
-            seat.absentProbe = nil
-            return false
-        }
-        let now = uptimeProvider()
-        var probe = seat.absentProbe ?? AbsentSeatProbeState(nextProbeUptime: now)
-        defer { seat.absentProbe = seat.isMinimized ? nil : probe }
-        guard let evidence else { return false }
-
-        let verdict = AbsentSeatReleaseDecision.decisionFromEvidence(AbsentSeatReleaseDecision.Input(
-            evidenceMatchesSeat: evidence.request.seatToken == seat.token
-                && evidence.request.cgWindowID == cgID
-                && evidence.request.instanceID == handle.instanceID
-                && CFEqual(evidence.request.element.e, handle.element),
-            element: evidence.element,
-            spaces: evidence.spaces,
-            firstHidden: probe.firstHidden,
-            cgWindowID: cgID,
-            instanceID: evidence.request.instanceID,
-            now: now
-        ))
-        switch verdict {
-        case .release:
-            break
-        case .markFirst:
-            probe.firstHidden = AbsentSeatProbeState.FirstHiddenMark(
-                uptime: now, cgWindowID: cgID, instanceID: evidence.request.instanceID
-            )
-            probe.nextProbeUptime = now + AbsentSeatReleaseDecision.confirmMinInterval
-        case .holdMark:
-            if let first = probe.firstHidden {
-                probe.nextProbeUptime = first.uptime + AbsentSeatReleaseDecision.confirmMinInterval
-            }
-        case .notHidden(.elementAlive):
-            probe.firstHidden = nil
-            if evidence.element == .alive(minimized: true) { seat.isMinimized = true }
-        case .notHidden:
-            probe.firstHidden = nil
-        }
-        return verdict == .release
-    }
-
 
     private func subscribedElement(pid: pid_t, cgWindowID: CGWindowID) -> (element: AXUIElement, instanceID: UInt64)? {
         #if DESKMOTE_TEST
@@ -1576,33 +1069,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         }
     }
 
-    private func retainedCGDisplayBounds(
-        for seat: WindowEntry,
-        after window: AXWindowSnapshot,
-        cgSnapshot: AppTrackerCGWindowSnapshot,
-        isVisible: Bool
-    ) -> CGRect? {
-        guard let confirmedBounds = seat.confirmedCGDisplayBounds else { return nil }
-        if seat.actionTarget != nil, !seat.matchesAXElement(window.element) { return nil }
-        guard isVisible, let axBounds = window.bounds,
-              let axDisplay = WindowDisplayAttribution.displayUUID(for: axBounds, table: displayTable) else {
-            return confirmedBounds
-        }
-        if WindowFrameMatchPolicy.areClose(axBounds, confirmedBounds),
-           WindowDisplayAttribution.displayUUID(for: confirmedBounds, table: displayTable) == axDisplay {
-            return nil
-        }
-        if !cgSnapshot.captureFailed, seat.acceptsDisplayEvidence(cgSnapshot.capturedAt),
-           cgSnapshot.ownerPIDByWindowID[seat.cgWindowID] == window.pid,
-           let cgBounds = cgSnapshot.boundsByWindowID[seat.cgWindowID], WindowFrameMatchPolicy.isValid(cgBounds) {
-            let agrees = WindowFrameMatchPolicy.areClose(axBounds, cgBounds)
-                && WindowDisplayAttribution.displayUUID(for: cgBounds, table: displayTable) == axDisplay
-            return agrees ? nil : confirmedBounds
-        }
-        let axBoundsChanged = seat.bounds.map { !WindowFrameMatchPolicy.areClose(axBounds, $0) } ?? true
-        return axBoundsChanged && axDisplay != seat.displayUUID ? nil : confirmedBounds
-    }
-
     private func refreshDisplayAttributionFromCG(_ cgSnapshot: AppTrackerCGWindowSnapshot, onScreenPoll: Bool = false) -> Bool {
         guard !displayTable.displays.isEmpty,
               cgSnapshot.capturedAt.map(isInCurrentOverlapEpoch) ?? (overlapInvalidatedAt == nil) else { return false }
@@ -1778,7 +1244,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
                     pid: pid,
                     cgSnapshot: cgSnapshot,
                     now: Date(),
-                    source: .seed,
                     preloadedEligible: probedEligible,
                     preloadedReadOutcome: inventoryReadOutcome,
                     rawAXWindows: result.isSuccess ? result.windowsOrEmpty : nil
@@ -1792,7 +1257,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
                     pid: pid,
                     cgSnapshot: cgSnapshot,
                     now: Date(),
-                    source: .seed,
                     preloadedEligible: probedEligible,
                     preloadedReadOutcome: inventoryReadOutcome,
                     rawAXWindows: result.isSuccess ? result.windowsOrEmpty : nil
@@ -2086,7 +1550,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     private func addApp(
         _ app: NSRunningApplication,
         enumerateImmediately: Bool,
-        source: InventoryReconcileSource = .initialEnumeration,
         expectedIdentity: ScanAdmissionDecision.ProcessIdentity? = nil,
         observeFirstWindow: Bool = false
     ) {
@@ -2120,7 +1583,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         observeWindows(makeWindowObserver(pid))
 
         if enumerateImmediately {
-            scheduleEventRead(pid: pid, source: source)
+            scheduleEventRead(pid: pid, source: .initialEnumeration)
         }
     }
 
@@ -3175,7 +2638,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
               mutationGenerations[pid, default: 0] == request.mutationGeneration else { return .skipped }
         if case .created(let windows, _) = result {
             let reconciled = !request.intent.prioritizesCreationRead && reconcileSeats(
-                pid: pid, cgSnapshot: cgSnapshot, now: Date(), source: request.intent.source,
+                pid: pid, cgSnapshot: cgSnapshot, now: Date(),
                 preloadedEligible: [], preloadedReadOutcome: .unread, displayReadStartedAt: request.displayReadStartedAt)
             let admitted = admitCreatedWindows(windows, for: apps[pid] ?? app, cgSnapshot: cgSnapshot)
             if admitted {
@@ -3234,7 +2697,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
             pid: pid,
             cgSnapshot: cgSnapshot,
             now: Date(),
-            source: request.intent.source,
             preloadedEligible: eligible,
             preloadedReadOutcome: readOutcome,
             rawAXWindows: rawAXWindows,
@@ -3820,7 +3282,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
             pid: pid,
             cgSnapshot: cgSnapshot,
             now: Date(),
-            source: .initialEnumeration,
             preloadedEligible: prepared.eligible,
             preloadedReadOutcome: readOutcome,
             rawAXWindows: rawAXWindows
@@ -4035,7 +3496,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
             pid: pid,
             cgSnapshot: cgSnapshot,
             now: now,
-            source: .periodicReconcile,
             preloadedEligible: eligible,
             preloadedReadOutcome: readOutcome,
             rawAXCgIDs: rawAXCgIDs,
