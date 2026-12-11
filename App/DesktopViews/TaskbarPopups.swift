@@ -122,25 +122,21 @@ enum TaskbarNativeMenuFactory {
     }
 
     static func statusMenu(launchAtLogin: NSMenuItem, hideStatusBarIcon: NSMenuItem,
-                           transparentTaskbar: NSMenuItem? = nil, input: [NSMenuItem] = [], utilities: [NSMenuItem] = [],
+                           transparentTaskbar: NSMenuItem? = nil, input: [NSMenuItem] = [],
                            quit: @escaping @MainActor () -> Void) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.addItem(launchAtLogin)
         menu.addItem(hideStatusBarIcon)
         if let transparentTaskbar { menu.addItem(transparentTaskbar) }
-        addSection(String(localized: "Input"), items: input, to: menu)
-        addSection(String(localized: "Utilities"), items: utilities, to: menu)
+        if !input.isEmpty {
+            menu.addItem(.separator())
+            menu.addItem(.sectionHeader(title: String(localized: "Input")))
+            input.forEach(menu.addItem)
+        }
         menu.addItem(.separator())
         menu.addItem(actionItem(title: String(localized: "Quit"), action: quit))
         return menu
-    }
-
-    private static func addSection(_ title: String, items: [NSMenuItem], to menu: NSMenu) {
-        guard !items.isEmpty else { return }
-        menu.addItem(.separator())
-        menu.addItem(.sectionHeader(title: title))
-        items.forEach(menu.addItem)
     }
 
     static func actionItem(title: String, action: @escaping @MainActor () -> Void) -> NSMenuItem {

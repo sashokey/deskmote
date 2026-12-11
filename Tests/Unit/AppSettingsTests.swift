@@ -214,7 +214,7 @@ final class StatusMenuControllerTests: XCTestCase {
     }
 
     private func makeController(item: StatusItem, launch: any LaunchAtLoginServicing,
-                                modules: [DeskMoteModule] = [],
+                                modules: [DeskMoteModuleToggle] = [],
                                 quit: @escaping @MainActor () -> Void = {}) -> StatusMenuController {
         let coordinator = SettingsCoordinator(launchAtLoginService: launch)
         return StatusMenuController(settingsCoordinator: coordinator,
@@ -234,7 +234,6 @@ final class StatusMenuControllerTests: XCTestCase {
         var fnAttempts: [Bool] = []
         var fnStops = 0
         var fnAllowed = false
-        var shownUtilities = 0
         let layout = DeskMoteModuleToggle(id: "command-shift", title: "Use Shift–Command to Switch Input Sources",
             defaults: defaults, start: { _ in layoutStarts += 1; return .running }, stop: {})
         let scroll = DeskMoteModuleToggle(id: "natural-switch", title: "Auto-Switch Scroll Direction",
@@ -245,8 +244,7 @@ final class StatusMenuControllerTests: XCTestCase {
                 return fnAllowed ? .running : .unavailable
             }, stop: { fnStops += 1 })
         let controller = StatusMenuController(settingsCoordinator: settings, statusItem: item,
-            modules: [.toggle(layout), .toggle(scroll), .toggle(fn),
-                      .utility(title: "Test Utility", show: { shownUtilities += 1 })])
+            modules: [layout, scroll, fn])
         let status = try XCTUnwrap(item.menu)
         let background = controller.taskbarBackgroundMenu
         let transparency = try XCTUnwrap(background.item(withTitle: "Transparent Taskbar"))
@@ -312,10 +310,6 @@ final class StatusMenuControllerTests: XCTestCase {
         XCTAssertEqual(fnStops, 1)
         XCTAssertEqual(layoutStarts, 0)
         XCTAssertEqual(scrollStarts, 0)
-        try send(XCTUnwrap(status.item(withTitle: "Test Utility")))
-        try send(XCTUnwrap(background.item(withTitle: "Test Utility")))
-        XCTAssertEqual(shownUtilities, 2)
-
         for (menu, value) in [(background, true), (status, false)] {
             let loginItem = menu.items[0]
             let deadline = ContinuousClock.now + .seconds(1)
@@ -329,36 +323,32 @@ final class StatusMenuControllerTests: XCTestCase {
         XCTAssertEqual(launch.requests, [true, false])
     }
 
-    func testModuleMenuUsesNativeSectionsAndDispatchesOnlySelectedActions() throws {
+    func testModuleMenuContainsOnlyThePopulatedInputSection() throws {
         let item = StatusItem()
         let suite = "DeskMote.ModuleMenuTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
         var starts = 0
         var stops = 0
-        var shows = 0
         let input = DeskMoteModuleToggle(
             id: "test-input", title: "Use Shift–Command to Switch Input Sources", defaults: defaults,
             start: { _ in starts += 1; return .running }, stop: { stops += 1 }
         )
         let controller = makeController(
             item: item, launch: LaunchServiceStub(state: .off),
-            modules: [.toggle(input), .utility(title: "Test Utility", show: { shows += 1 })]
+            modules: [input]
         )
         let menu = try XCTUnwrap(item.menu)
         XCTAssertEqual(menu.items.map(\.title), [
             "Open at Login", "Hide Status Bar Icon", "", "Input", "Use Shift–Command to Switch Input Sources",
-            "", "Utilities", "Test Utility", "", "Quit"
+            "", "Quit"
         ])
         XCTAssertTrue(menu.items[3].isSectionHeader)
-        XCTAssertTrue(menu.items[6].isSectionHeader)
         XCTAssertEqual(menu.items[4].state, .off)
         XCTAssertEqual(starts, 0)
         menu.performActionForItem(at: 4)
         XCTAssertEqual(menu.items[4].state, .on)
         XCTAssertEqual(starts, 1)
-        menu.performActionForItem(at: 7)
-        XCTAssertEqual(shows, 1)
         menu.performActionForItem(at: 4)
         XCTAssertEqual(menu.items[4].state, .off)
         XCTAssertEqual(stops, 1)
@@ -522,7 +512,7 @@ final class StatusMenuControllerTests: XCTestCase {
             starts += 1
             return .running
         }, stop: {})
-        let controller = makeController(item: item, launch: LaunchServiceStub(state: .off), modules: [.toggle(input)])
+        let controller = makeController(item: item, launch: LaunchServiceStub(state: .off), modules: [input])
         let menu = try XCTUnwrap(item.menu)
         menu.performActionForItem(at: 4)
         XCTAssertEqual(menu.items[4].state, .on)

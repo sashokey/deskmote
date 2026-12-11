@@ -1298,42 +1298,33 @@ final class TaskbarBehaviorTests: XCTestCase {
         XCTAssertTrue(fixture.runtime.feedbackTestProbe.feedbackEntriesByWindowID.isEmpty)
     }
 
-    func testCloseAllUtilityWindowsRechecksLiveSpaceAtMenuInvocation() async throws {
-        let fixture = Fixture(width: 130)
-        defer { fixture.stop() }
-        final class UtilityWindow: NSWindow {
-            var activeSpace = true
-            var closeRequests = 0
-            override var isVisible: Bool { true }
-            override var isOnActiveSpace: Bool { activeSpace }
-            override var screen: NSScreen? { NSScreen.screens.first }
-            override func performClose(_ sender: Any?) {
-                closeRequests += 1
-                NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: self)
-            }
-        }
-
-        fixture.desktop.state.withLock { $0.windows.removeAll() }
-        fixture.desktop.publish()
-        let first = UtilityWindow(contentRect: CGRect(x: 0, y: 0, width: 200, height: 120),
-                                  styleMask: [.titled, .closable], backing: .buffered, defer: true)
-        let second = UtilityWindow(contentRect: first.frame, styleMask: [.titled, .closable],
-                                   backing: .buffered, defer: true)
-        first.title = "First utility window"
-        second.title = "Second utility window"
-        fixture.runtime.registerUtilityWindow(first)
-        fixture.runtime.registerUtilityWindow(second)
-        await wait { fixture.view.taskbarContent.groups.flatMap(\.windows).count == 2 }
-
+    func testCloseAllRechecksTheSpaceOfEachRepresentedWindowAtMenuInvocation() async throws {
+        let secondMembership = Mutex(1)
+        let store = TaskbarSpaceStore(read: { requests in
+            let space = secondMembership.withLock { $0 }
+            return WindowSpaceSnapshot(
+                layouts: ["left": .init(orderedSpaceIDs: [1, 2], fullscreenSpaceIDs: [], currentSpaceID: 1)],
+                memberships: Dictionary(uniqueKeysWithValues: requests.map {
+                    ($0.identity, Set([$0.identity.windowID == 1002 ? space : 1]))
+                }))
+        }, notifications: NotificationCenter())
+        let fixture = Fixture(width: 150, displayUUID: "left", spaces: store)
+        defer { store.stop(); fixture.stop() }
+        await ready(fixture)
+        store.start(snapshots: fixture.runtime.$snapshot.eraseToAnyPublisher())
+        await wait { store.snapshot.memberships.count == 3 }
+        await drainTaskbarUpdates()
         let button = try XCTUnwrap(fixture.view.taskbarContent.buttonViews.values.first { $0.isCombined })
-        button.rightMouseDown(with: event(.rightMouseDown, .zero))
+        button.onContextMenu?(event(.rightMouseDown, .zero))
         let menu = try XCTUnwrap(fixture.menu.menu)
         XCTAssertEqual(menu.items.first?.title, "Close all windows")
-        second.activeSpace = false
+
+        secondMembership.withLock { $0 = 2 }
+        store.refresh()
+        await wait { store.snapshot.memberships.contains { $0.key.windowID == 1002 && $0.value == [2] } }
         menu.performActionForItem(at: 0)
         for task in fixture.runtime.pendingActionsForTesting { await task.value }
-        XCTAssertEqual(first.closeRequests, 1)
-        XCTAssertEqual(second.closeRequests, 0)
+        XCTAssertEqual(fixture.desktop.state.withLock { $0.windows.keys.sorted() }, [1002, 2001])
     }
 
     private func helperFixture(generation: Int64 = 10, origin: String = "/Applications/Browser.app") async -> Fixture {
@@ -2351,7 +2342,7 @@ final class ApplicationBehaviorTests: XCTestCase {
                 starts.append($0)
                 return .running
             }, stop: {})
-            environment.makeModules = { [.toggle(toggle)] }
+            environment.makeModules = { [toggle] }
         })
         defer { fixture.stop() }
         fixture.launch()
@@ -2378,7 +2369,7 @@ final class ApplicationBehaviorTests: XCTestCase {
                 let manual = DeskMoteModuleToggle(id: "manual-input", title: "Manual Input", defaults: defaults,
                     requiresAccessibility: true, start: { _ in manualStarts += 1; return .running }, stop: {})
                 manualToggle = manual
-                environment.makeModules = { [.toggle(saved), .toggle(manual)] }
+                environment.makeModules = { [saved, manual] }
             })
             defer { fixture.stop() }
             fixture.launch()

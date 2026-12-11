@@ -65,11 +65,6 @@ struct WindowActionTarget: Hashable, Sendable {
 }
 
 struct WindowRecord: Hashable, Sendable {
-    enum Source: Hashable, Sendable {
-        case external
-        case utility(spaceWindowNumber: UInt32?)
-    }
-
     let id: WindowID
     let appID: AppID
     let pid: Int32
@@ -78,7 +73,6 @@ struct WindowRecord: Hashable, Sendable {
     var processGeneration: ProcessGeneration?
     var owningApplication: ApplicationIdentity?
     let actionTarget: WindowActionTarget?
-    let source: Source
     var title: String
     var bounds: CGRect?
     var status: WindowStatus
@@ -86,7 +80,6 @@ struct WindowRecord: Hashable, Sendable {
     var isOnDesktop: Bool
     var groupID: String
     var displayUUID: String?
-    var utilityDisplayID: CGDirectDisplayID?
     var borderlessFullscreenFrame: CGRect?
     var displayOverlap: WindowDisplayOverlap?
     var isRecheckingDisplayOverlap: Bool
@@ -112,8 +105,6 @@ struct WindowRecord: Hashable, Sendable {
         processGeneration: ProcessGeneration? = nil,
         owningApplication: ApplicationIdentity? = nil,
         actionTarget: WindowActionTarget? = nil,
-        source: Source = .external,
-        utilityDisplayID: CGDirectDisplayID? = nil,
         borderlessFullscreenFrame: CGRect? = nil,
         displayOverlap: WindowDisplayOverlap? = nil,
         isRecheckingDisplayOverlap: Bool = false
@@ -126,7 +117,6 @@ struct WindowRecord: Hashable, Sendable {
         self.processGeneration = processGeneration
         self.owningApplication = owningApplication
         self.actionTarget = actionTarget
-        self.source = source
         self.title = title
         self.bounds = bounds
         self.status = status
@@ -134,7 +124,6 @@ struct WindowRecord: Hashable, Sendable {
         self.isOnDesktop = isOnDesktop
         self.groupID = groupID.isEmpty ? id.rawValue : groupID
         self.displayUUID = displayUUID
-        self.utilityDisplayID = utilityDisplayID
         self.borderlessFullscreenFrame = borderlessFullscreenFrame
         self.displayOverlap = displayOverlap
         self.isRecheckingDisplayOverlap = isRecheckingDisplayOverlap

@@ -172,9 +172,8 @@ final class TaskbarScreenOrchestrator: NSObject {
                                        spaceSnapshots: spaceUpdates.eraseToAnyPublisher())
             .store(in: &spaceSubscriptions)
         startSpaceObservation()
-        spaceStore.start(snapshots: runtime.$snapshot.eraseToAnyPublisher(), utilityOnActiveSpace: { [weak runtime] id in
-            runtime?.utilityWindowOnActiveSpace(id)
-        }, windowInvalidations: runtime.windowSpaceInvalidations)
+        spaceStore.start(snapshots: runtime.$snapshot.eraseToAnyPublisher(),
+                         windowInvalidations: runtime.windowSpaceInvalidations)
         rebuildUnits(reason: "start", snapshot: snapshot)
         NotificationCenter.default.addObserver(
             self,

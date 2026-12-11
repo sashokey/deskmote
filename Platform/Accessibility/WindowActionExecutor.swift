@@ -981,7 +981,7 @@ struct PlatformActionExecutor: WindowActionExecuting {
                 windowExecutor.requestWindowFocusViaSkyLight(handle)
             }
             let restoreFocusObserver: ((WindowFocusConfirmation) -> Void)?
-            if case .external = record.source, let expected = record.actionTarget?.element, let onRestoredFocus,
+            if let expected = record.actionTarget?.element, let onRestoredFocus,
                record.status == .minimized || !forcedMinimizedPrior {
                 restoreFocusObserver = { confirmation in
                     if confirmation.element == expected { onRestoredFocus(confirmation) }

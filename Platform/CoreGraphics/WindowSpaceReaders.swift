@@ -254,7 +254,7 @@ enum WindowSpaceObservation {
         var failures: [SpaceReadFailure] = []
         func readBySpace() -> [Int: Set<Int>]? {
             let uniqueNumbers = Set(requests.map { Int($0.identity.windowID) })
-            let scalarOnly = Set(requests.filter { $0.isParked || !$0.isOnDesktop || $0.isUtility }
+            let scalarOnly = Set(requests.filter { $0.isParked || !$0.isOnDesktop }
                 .map { Int($0.identity.windowID) })
             let eligible = uniqueNumbers.subtracting(scalarOnly)
             guard eligible.count > 1 else { return nil }

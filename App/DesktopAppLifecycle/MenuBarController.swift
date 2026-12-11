@@ -18,7 +18,7 @@ extension NSStatusItem: StatusItemPresenting {
 final class StatusMenuController: NSObject, NSMenuDelegate {
     private let statusItem: any StatusItemPresenting
     private let quit: @MainActor () -> Void
-    private let modules: [DeskMoteModule]
+    private let modules: [DeskMoteModuleToggle]
     private let settingsCoordinator: SettingsCoordinator
     private lazy var menu = makeMenu()
     private(set) lazy var taskbarBackgroundMenu = makeMenu(transparentTaskbar: transparencyItem)
@@ -33,7 +33,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     init(
         settingsCoordinator: SettingsCoordinator,
         statusItem: any StatusItemPresenting = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength),
-        modules: [DeskMoteModule] = [],
+        modules: [DeskMoteModuleToggle] = [],
         quit: @escaping @MainActor () -> Void = { NSApp.terminate(nil) }
     ) {
         self.settingsCoordinator = settingsCoordinator
@@ -70,20 +70,15 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         launchAtLoginItems.append(launch)
         hideStatusBarIconItems.append(hide)
 
-        let input: [NSMenuItem] = modules.compactMap { module in
-            guard case let .toggle(toggle) = module else { return nil }
+        let input = modules.map { toggle in
             let item = TaskbarNativeMenuFactory.actionItem(title: toggle.title, action: toggle.choose)
             toggle.$isRunning
                 .sink { [weak item] running in item?.state = running ? .on : .off }
                 .store(in: &subscriptions)
             return item
         }
-        let utilities: [NSMenuItem] = modules.compactMap { module in
-            guard case let .utility(title, show) = module else { return nil }
-            return TaskbarNativeMenuFactory.actionItem(title: title, action: show)
-        }
         let menu = TaskbarNativeMenuFactory.statusMenu(launchAtLogin: launch, hideStatusBarIcon: hide,
-            transparentTaskbar: transparentTaskbar, input: input, utilities: utilities, quit: quit)
+            transparentTaskbar: transparentTaskbar, input: input, quit: quit)
         menu.delegate = self
         return menu
     }

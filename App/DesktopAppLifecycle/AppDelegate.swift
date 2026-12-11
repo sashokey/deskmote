@@ -9,7 +9,7 @@ import SwiftUI
 struct ApplicationEnvironment {
     var bundleURL = Bundle.main.bundleURL
     var permissionService = PermissionService()
-    var makeModules: (@MainActor () -> [DeskMoteModule])?
+    var makeModules: (@MainActor () -> [DeskMoteModuleToggle])?
     var moduleSessionIsActive: @MainActor () -> Bool = {
         let session = CGSessionCopyCurrentDictionary() as? [String: Any]
         return session?["kCGSSessionOnConsoleKey"] as? Bool ?? true
@@ -59,9 +59,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var installLocation: AppInstallLocation = .other
     private var permissionCoordinator: PermissionRecoveryCoordinator?
     private var hasStartedApp = false
-    private lazy var modules: [DeskMoteModule] = {
+    private lazy var modules: [DeskMoteModuleToggle] = {
         let result = environment.makeModules?() ?? DeskMoteModuleRegistry.production()
-        for case let .toggle(toggle) in result {
+        for toggle in result {
             toggle.mayStartWithAccessibility = { [weak self] in
                 guard let self else { return false }
                 return self.hasStartedApp && self.environment.moduleSessionIsActive()
@@ -71,12 +71,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }()
     private var moduleSessionObserver: NSObjectProtocol?
     private var needsModuleRestore = false
-    private var moduleToggles: [DeskMoteModuleToggle] {
-        modules.compactMap { module in
-            guard case let .toggle(toggle) = module else { return nil }
-            return toggle
-        }
-    }
     private lazy var statusMenuController = StatusMenuController(
         settingsCoordinator: settingsCoordinator,
         statusItem: environment.makeStatusItem(), modules: modules, quit: { [weak self] in
@@ -142,7 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func restoreModulesWhenSessionIsActive() {
-        guard !moduleToggles.isEmpty else { return }
+        guard !modules.isEmpty else { return }
         needsModuleRestore = true
         moduleSessionObserver = environment.moduleSessionNotifications.addObserver(
             forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main
@@ -158,9 +152,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func restoreOrRetryModules() {
         if needsModuleRestore {
             needsModuleRestore = false
-            moduleToggles.forEach { $0.restore() }
+            modules.forEach { $0.restore() }
         } else {
-            moduleToggles.forEach { $0.retryWaiting() }
+            modules.forEach { $0.retryWaiting() }
         }
     }
 
@@ -170,7 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             environment.moduleSessionNotifications.removeObserver(moduleSessionObserver)
             self.moduleSessionObserver = nil
         }
-        if !installLocation.isTransient { moduleToggles.forEach { $0.stop() } }
+        if !installLocation.isTransient { modules.forEach { $0.stop() } }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

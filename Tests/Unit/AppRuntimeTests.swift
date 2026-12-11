@@ -50,45 +50,6 @@ private final class RuntimeExecutor: WindowActionExecuting {
 }
 
 @MainActor
-private final class RuntimeUtilityWindow: NSWindow {
-    private var minimized = false
-    private var key = false
-    var allowsClose = true
-    var closeAttempts = 0
-    override var windowNumber: Int { 749 }
-    override var isMiniaturized: Bool { minimized }
-    override var isKeyWindow: Bool { key }
-
-    init(title: String) {
-        super.init(contentRect: CGRect(x: 0, y: 0, width: 400, height: 300),
-                   styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: true)
-        self.title = title
-    }
-
-    override func miniaturize(_ sender: Any?) {
-        minimized = true
-        key = false
-        NotificationCenter.default.post(name: NSWindow.didMiniaturizeNotification, object: self)
-    }
-
-    override func deminiaturize(_ sender: Any?) {
-        minimized = false
-        NotificationCenter.default.post(name: NSWindow.didDeminiaturizeNotification, object: self)
-    }
-
-    override func makeKeyAndOrderFront(_ sender: Any?) {
-        key = true
-        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: self)
-    }
-
-    override func performClose(_ sender: Any?) {
-        closeAttempts += 1
-        guard allowsClose else { return }
-        NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: self)
-    }
-}
-
-@MainActor
 final class AppRuntimeTests: XCTestCase {
     private func snapshot(activeWindowID: String? = nil) -> DockSnapshot {
         let records = (1...2).map { index in
@@ -378,70 +339,22 @@ final class AppRuntimeTests: XCTestCase {
         }
     }
 
-    func testRegisteredUtilityWindowUsesItsExactNativeTargetAndKeepsExternalInventory() async throws {
+    func testRuntimePreservesInventoryAndIgnoresRetiredActionTargets() async {
         let executor = RuntimeExecutor(results: [])
         let inventory = RuntimeInventory(snapshot())
-        let runtime = AppRuntime(tracker: inventory, actionExecutor: executor, isAppFrontmost: { _ in true },
-                                 activateUtilityApplication: {})
-        let utility = RuntimeUtilityWindow(title: "Example Utility")
-        let unregistered = RuntimeUtilityWindow(title: "Unregistered")
-        runtime.registerUtilityWindow(utility)
-        runtime.registerUtilityWindow(utility)
+        let runtime = AppRuntime(tracker: inventory, actionExecutor: executor)
         runtime.start()
         defer { runtime.stop() }
-        await waitUntil { runtime.snapshot.windows[WindowID(rawValue: "window-1")] != nil }
-        let record = try XCTUnwrap(runtime.snapshot.windows.values.first { $0.title == "Example Utility" })
-        let id = record.id.rawValue
-        XCTAssertEqual(runtime.snapshot.windows.count, 3)
-        XCTAssertNil(record.cgWindowID)
-        let item = StripItem(record: record)
-        XCTAssertEqual(item.spaceIdentity?.windowID, 749)
-        let group = TaskbarGroupPresentation(id: "utility", name: "App", windows: [
-            TaskbarWindowPresentation(item: item, title: item.title, isActive: false)
-        ])
-        let button = TaskbarButtonLayout(id: item.id, groupID: group.id, windowIDs: [item.id], isCombined: false, frame: .zero)
-        XCTAssertEqual(TaskbarContextMenuModel.actions(button: button, group: group), [.closeWindow(id)])
-
-        utility.title = "Utility Title Changed"
-        await waitUntil { runtime.snapshot.windows[record.id]?.title == "Utility Title Changed" }
-
-        runtime.activate(windowID: id)
-        for task in runtime.pendingActionsForTesting { await task.value }
-        XCTAssertTrue(utility.isKeyWindow)
-        XCTAssertEqual(runtime.snapshot.windows[record.id]?.status, .active)
-
-        runtime.toggle(windowID: id)
-        for task in runtime.pendingActionsForTesting { await task.value }
-        XCTAssertTrue(utility.isMiniaturized)
-        XCTAssertEqual(runtime.snapshot.windows[record.id]?.status, .minimized)
-
-        runtime.toggle(windowID: id)
-        for task in runtime.pendingActionsForTesting { await task.value }
-        XCTAssertFalse(utility.isMiniaturized)
-        XCTAssertEqual(runtime.snapshot.windows[record.id]?.status, .active)
-
-        utility.allowsClose = false
-        runtime.close(windowID: id)
-        for task in runtime.pendingActionsForTesting { await task.value }
-        XCTAssertEqual(utility.closeAttempts, 1)
-        XCTAssertNotNil(runtime.snapshot.windows[record.id])
-
-        utility.allowsClose = true
-        runtime.close(windowID: id)
-        for task in runtime.pendingActionsForTesting { await task.value }
-        XCTAssertEqual(utility.closeAttempts, 2)
-        XCTAssertEqual(unregistered.closeAttempts, 0)
-        XCTAssertNil(runtime.snapshot.windows[record.id])
-        XCTAssertEqual(runtime.snapshot.windows.count, 2)
-
-        runtime.registerUtilityWindow(utility)
-        let reopened = try XCTUnwrap(runtime.snapshot.windows.values.first { $0.title == "Utility Title Changed" })
-        XCTAssertNotEqual(reopened.id, record.id)
-        runtime.close(windowID: id)
-        for task in runtime.pendingActionsForTesting { await task.value }
-        XCTAssertNotNil(runtime.snapshot.windows[reopened.id])
-        XCTAssertEqual(utility.closeAttempts, 2)
+        await waitUntil { runtime.snapshot == inventory.values.value }
+        var remaining = inventory.values.value
+        let retired = remaining.orderedWindowIDs.removeFirst()
+        remaining.windows.removeValue(forKey: retired)
+        inventory.values.send(remaining)
+        await waitUntil { runtime.snapshot == remaining }
+        runtime.close(windowID: retired.rawValue)
+        XCTAssertTrue(runtime.pendingActionsForTesting.isEmpty)
         XCTAssertEqual(executor.calls.withLock { $0 }, 0)
+        XCTAssertEqual(runtime.snapshot, remaining)
     }
 
     func testFailedActivationPublishesFailureWithoutChangingFocus() async {

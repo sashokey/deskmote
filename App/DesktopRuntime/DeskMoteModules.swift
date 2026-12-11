@@ -9,12 +9,6 @@ import NaturalSwitch
 #endif
 
 @MainActor
-enum DeskMoteModule {
-    case toggle(DeskMoteModuleToggle)
-    case utility(title: String, show: @MainActor () -> Void)
-}
-
-@MainActor
 final class DeskMoteModuleToggle {
     enum StartResult {
         case running
@@ -164,7 +158,7 @@ enum DeskMoteModuleRegistry {
         #endif
     }
 
-    static func production() -> [DeskMoteModule] {
+    static func production() -> [DeskMoteModuleToggle] {
         #if DESKMOTE_BASE || DESKMOTE_TEST
         []
         #else
@@ -173,7 +167,7 @@ enum DeskMoteModuleRegistry {
     }
 
     #if !DESKMOTE_BASE && !DESKMOTE_TEST
-    private static func commandShift() -> DeskMoteModule {
+    private static func commandShift() -> DeskMoteModuleToggle {
         let service = CommandShiftModule()
         let toggle = DeskMoteModuleToggle(
             id: "command-shift", title: String(localized: "Use Shift–Command to Switch Input Sources"),
@@ -189,10 +183,10 @@ enum DeskMoteModuleRegistry {
         service.onInterruption = { [weak toggle] permissionRequired in
             toggle?.moduleStopped(permissionRequired ? .permissionRequired : .unavailable)
         }
-        return .toggle(toggle)
+        return toggle
     }
 
-    private static func naturalSwitch() -> DeskMoteModule {
+    private static func naturalSwitch() -> DeskMoteModuleToggle {
         let service = NaturalSwitchModule()
         let toggle = DeskMoteModuleToggle(
             id: "natural-switch", title: String(localized: "Auto-Switch Scroll Direction"), defaults: .standard,
@@ -200,10 +194,10 @@ enum DeskMoteModuleRegistry {
             stop: service.stop
         )
         service.onInterruption = { [weak toggle] in toggle?.moduleStopped(.unavailable) }
-        return .toggle(toggle)
+        return toggle
     }
 
-    private static func fnCommand() -> DeskMoteModule {
+    private static func fnCommand() -> DeskMoteModuleToggle {
         let service = FnCommandModule()
         let toggle = DeskMoteModuleToggle(
             id: "fn-command", title: String(localized: "Use Fn as Command"), defaults: .standard,
@@ -216,7 +210,7 @@ enum DeskMoteModuleRegistry {
             }, stop: service.stop
         )
         service.onInterruption = { [weak toggle] _ in toggle?.moduleStopped(.unavailable) }
-        return .toggle(toggle)
+        return toggle
     }
     #endif
 }

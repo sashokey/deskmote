@@ -93,7 +93,6 @@ final class TaskbarSpaceStore: ObservableObject {
     private var subscriptions = Set<AnyCancellable>()
     private var spaceObserver: NSObjectProtocol?
     private var requests: [WindowSpaceRequest] = []
-    private var utilityOnActiveSpace: (WindowID) -> Bool? = { _ in nil }
     private var spaceRevision: UInt64 = 0
     private var minimumProjectionRevision: UInt64 = 0
     private var layoutRevision: UInt64 = 0
@@ -138,11 +137,9 @@ final class TaskbarSpaceStore: ObservableObject {
     }
 
     func start(snapshots: AnyPublisher<DockSnapshot, Never>,
-               utilityOnActiveSpace: @escaping (WindowID) -> Bool? = { _ in nil },
                windowInvalidations: AnyPublisher<CGWindowID, Never> = Empty().eraseToAnyPublisher()) {
         guard !isRunning else { return }
         isRunning = true
-        self.utilityOnActiveSpace = utilityOnActiveSpace
         work.restart()
         var initial = snapshot.clearingConfirmedTransfers()
         initial.revokeOverlapMemberships()
@@ -196,7 +193,6 @@ final class TaskbarSpaceStore: ObservableObject {
         pendingMemberships.removeAll()
         needsMembershipRead = false
         receivedInventory = false
-        utilityOnActiveSpace = { _ in nil }
         if !activeLayouts.isEmpty { activeLayouts = [:] }
     }
 
@@ -239,7 +235,7 @@ final class TaskbarSpaceStore: ObservableObject {
     ) {
         for request in requested where windowRevisions[request.identity] == windowRevision {
             next.heightMembershipStamps[request.identity] = nil
-            guard !request.isParked, !request.isUtility, request.isOnDesktop, let display = request.displayUUID,
+            guard !request.isParked, request.isOnDesktop, let display = request.displayUUID,
                   let layout = Self.effectiveLayout(for: request, in: relevant.layouts),
                   let row = relevant.memberships[request.identity], !row.isEmpty else { continue }
             next.heightMembershipStamps[request.identity] = HeightMembershipStamp(displayUUID: display,
@@ -303,7 +299,7 @@ final class TaskbarSpaceStore: ObservableObject {
         invalidateTransfersForSpaceChange()
         activeSpaceChange.send()
         revokeHeightMemberships()
-        publish(snapshot.recordingSpaceChange(requests: liveUtilityRequests(requests)))
+        publish(snapshot.updating(with: nil, requests: requests, afterSpaceChange: true))
         requestLayout(source: .activeSpace)
     }
 
@@ -339,13 +335,9 @@ final class TaskbarSpaceStore: ObservableObject {
     private func updateWindows(from source: DockSnapshot) {
         let next = StripItem.openWindows(from: source).compactMap { item -> WindowSpaceRequest? in
             guard let identity = item.spaceIdentity else { return nil }
-            let isUtility = switch item.source {
-            case .utility: true
-            case .external: false
-            }
             return WindowSpaceRequest(identity: identity,
                 isParked: item.status == WindowStatus.minimized.rawValue || item.status == WindowStatus.hidden.rawValue,
-                isOnDesktop: item.isOnDesktop, displayUUID: item.displayUUID, isUtility: isUtility,
+                isOnDesktop: item.isOnDesktop, displayUUID: item.displayUUID,
                 displayOverlap: item.displayOverlap, isRecheckingDisplayOverlap: item.isRecheckingDisplayOverlap)
         }
         guard !receivedInventory || next != requests else { return }
@@ -367,7 +359,7 @@ final class TaskbarSpaceStore: ObservableObject {
         receivedInventory = true
         requests = next
         let priorSnapshot = snapshot
-        let updated = priorSnapshot.updating(with: nil, requests: liveUtilityRequests(next),
+        let updated = priorSnapshot.updating(with: nil, requests: next,
                                              afterSpaceChange: confirmedSpaceRevision != spaceRevision)
         publish(updated)
         let transfers = updated.transfers(in: next, attachedDisplays: attachedDisplays)
@@ -378,7 +370,7 @@ final class TaskbarSpaceStore: ObservableObject {
             return request.displayOverlap != nil || priorSnapshot.retainsOverlapPlacement(for: request.identity)
                 || previous[request.identity].map {
                 $0.displayOverlap == nil || $0.displayUUID != request.displayUUID || $0.isParked != request.isParked
-                    || $0.isOnDesktop != request.isOnDesktop || $0.isUtility != request.isUtility
+                    || $0.isOnDesktop != request.isOnDesktop
             } != false
         }
         if readLayouts == nil {
@@ -647,7 +639,7 @@ final class TaskbarSpaceStore: ObservableObject {
         var updated = snapshot
         if hasNewEvidence {
             let observed = WindowSpaceSnapshot(layouts: liveLayouts, memberships: accepted)
-            updated = snapshot.updating(with: observed, requests: liveUtilityRequests(requests),
+            updated = snapshot.updating(with: observed, requests: requests,
                 afterSpaceChange: readLayouts != nil && snapshot.layouts.isEmpty,
                 attachedDisplays: attachedDisplays, targetedTransferRead: true)
             let landed = completed.compactMap { current[$0.identity] }
@@ -858,7 +850,7 @@ final class TaskbarSpaceStore: ObservableObject {
             }
             acceptLayouts(observation.layouts)
         }
-        var updated = snapshot.updating(with: relevant, requests: liveUtilityRequests(requests),
+        var updated = snapshot.updating(with: relevant, requests: requests,
             afterSpaceChange: changed || (readLayouts != nil && priorLayouts.isEmpty), attachedDisplays: attachedDisplays)
         if requestedLayout == layoutRevision && eventRevision == spaceRevision {
             let current = requested.filter { stillCurrent.contains($0.identity) }
@@ -885,15 +877,6 @@ final class TaskbarSpaceStore: ObservableObject {
         let code = failure.diagnosticCode
         if reportToUser, reportedFailures.insert(code).inserted {
             onCompatibilityFailure?(code, "\(detail) [\(source), revision=\(spaceRevision)]")
-        }
-    }
-
-    private func liveUtilityRequests(_ requests: [WindowSpaceRequest]) -> [WindowSpaceRequest] {
-        requests.map { request in
-            guard request.isUtility, !request.isParked else { return request }
-            return WindowSpaceRequest(identity: request.identity, isParked: false, isOnDesktop: request.isOnDesktop,
-                displayUUID: request.displayUUID, isUtility: true,
-                isOnActiveSpace: utilityOnActiveSpace(request.identity.actionIdentity.windowID))
         }
     }
 

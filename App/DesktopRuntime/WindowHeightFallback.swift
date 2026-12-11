@@ -338,7 +338,7 @@ enum HeightFallbackInventory: Sendable {
     }
 
     private static func classify(_ record: WindowRecord) -> Self {
-        guard record.source == .external, !ApplicationIdentity.isDeskMote(record.bundleIdentifier) else { return .excluded }
+        guard !ApplicationIdentity.isDeskMote(record.bundleIdentifier) else { return .excluded }
         guard record.isOnDesktop, record.status == .active || record.status == .inactive,
               let target = record.actionTarget, let identity = WindowSpaceIdentity(record.actionIdentity)
         else { return .unavailable }

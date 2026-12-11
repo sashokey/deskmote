@@ -35,18 +35,6 @@ private final class SpaceBlockedAction: WindowActionExecuting {
     }
 }
 
-@MainActor
-private final class VisibleUtilitySpaceWindow: NSWindow {
-    var activeSpace = true
-    var minimized = false
-
-    override var isVisible: Bool { !minimized }
-    override var isMiniaturized: Bool { minimized }
-    override var isOnActiveSpace: Bool { activeSpace }
-    override var screen: NSScreen? { nil }
-    override var windowNumber: Int { 749 }
-}
-
 private final class HeldStampMembership: Sendable {
     let window: CGWindowID
     let membership: Set<Int>
@@ -168,7 +156,6 @@ private final class StampRefreshFixture {
         }
         runtime.start()
         store.start(snapshots: runtime.$snapshot.eraseToAnyPublisher(),
-                    utilityOnActiveSpace: { [weak runtime] id in runtime?.utilityWindowOnActiveSpace(id) },
                     windowInvalidations: invalidations.eraseToAnyPublisher())
     }
 
@@ -215,24 +202,6 @@ final class TaskbarSpaceStoreTests: XCTestCase {
             XCTAssertGreaterThan(panel.clock.reads, initial)
             XCTAssertFalse(panel.windows.contains { $0.id == id })
         }
-    }
-
-    func testLateUtilityVisibilityRefreshesOnAnExternalHeightStampChange() async throws {
-        let (snapshot, identity) = try stampInventory()
-        let fixture = try StampRefreshFixture(snapshot: snapshot)
-        defer { fixture.stop() }
-        let window = VisibleUtilitySpaceWindow(contentRect: CGRect(x: 10, y: 10, width: 200, height: 120),
-            styleMask: [.titled], backing: .buffered, defer: false)
-        window.title = "Utility"
-        fixture.runtime.registerUtilityWindow(window)
-        await waitUntil { fixture.panels[0].windows.contains { $0.title == "Utility" } }
-        await settleStampFixture(fixture, identity: identity)
-
-        window.activeSpace = false
-        let read = fixture.invalidate(identity)
-        await assertOnlyStampRemoved(fixture, identity: identity, read: read)
-        XCTAssertFalse(fixture.panels[0].windows.contains { $0.title == "Utility" })
-        await finishStampRead(fixture, read: read)
     }
 
     func testExternalNameRecoveryRefreshesOnAnExternalHeightStampChange() async throws {
@@ -522,18 +491,18 @@ final class TaskbarSpaceStoreTests: XCTestCase {
         XCTAssertTrue(view.taskbarContent.buttonViews.values.contains { $0.title == "Returned document" })
     }
 
-    func testRegisteredWindowAdoptsNewSpaceWhenMinimizedBeforeLayoutCatchesUp() async throws {
-        try await verifyRegisteredWindowAdoptsNewSpace(firstPostChangeMembership: 2)
+    func testWindowAdoptsNewSpaceWhenMinimizedBeforeLayoutCatchesUp() async throws {
+        try await verifyWindowAdoptsNewSpace(firstPostChangeMembership: 2)
     }
 
-    func testRegisteredWindowKeepsAwaitingLayoutAfterAnInitiallyUnchangedCapture() async throws {
-        try await verifyRegisteredWindowAdoptsNewSpace(firstPostChangeMembership: 1)
+    func testWindowKeepsAwaitingLayoutAfterAnInitiallyUnchangedCapture() async throws {
+        try await verifyWindowAdoptsNewSpace(firstPostChangeMembership: 1)
     }
 
-    private func verifyRegisteredWindowAdoptsNewSpace(firstPostChangeMembership: Int) async throws {
-        var record = WindowRecord(id: WindowID(rawValue: "utility"), appID: AppID(rawValue: "desk"), pid: 42,
-            bundleIdentifier: nil, title: "Utility", bounds: nil, status: .active, isOnDesktop: true,
-            displayUUID: "left", source: .utility(spaceWindowNumber: 749))
+    private func verifyWindowAdoptsNewSpace(firstPostChangeMembership: Int) async throws {
+        var record = WindowRecord(id: WindowID(rawValue: "editor"), appID: AppID(rawValue: "editor"), pid: 42,
+            bundleIdentifier: nil, title: "Editor", bounds: nil, status: .active, cgWindowID: 749,
+            isOnDesktop: true, displayUUID: "left")
         let inventory = SpaceInventory(.init(windows: [record.id: record], orderedWindowIDs: [record.id]))
         let identity = try XCTUnwrap(StripItem(record: record).spaceIdentity)
         let notifications = NotificationCenter()
@@ -549,14 +518,12 @@ final class TaskbarSpaceStoreTests: XCTestCase {
                 memberships: Dictionary(uniqueKeysWithValues: requests.map { ($0.identity, [membership]) }),
                 failures: []))
         })
-        var activeSpace: Bool? = true
-        store.start(snapshots: inventory.snapshots, utilityOnActiveSpace: { _ in activeSpace })
+        store.start(snapshots: inventory.snapshots)
         defer { store.stop() }
         let filter = StripDisplayFilter(scope: "left", connectedUUIDs: ["left"], primaryUUID: "left")
         func visibleIDs() -> Set<String> {
             Set(TaskbarPresentation.visibleItems(StripItem.openWindows(from: inventory.values.value),
-                filter: filter, spaces: store.snapshot, utilityOnPanelDisplay: { _ in true },
-                utilityOnActiveSpace: { _ in activeSpace }).keys)
+                filter: filter, spaces: store.snapshot).keys)
         }
 
         await waitUntil { store.snapshot.memberships[identity] == [1] }
@@ -564,25 +531,26 @@ final class TaskbarSpaceStoreTests: XCTestCase {
         let priorReads = layoutReads.withLock { $0 }
         observation.withLock { $0.membership = firstPostChangeMembership }
         notifications.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
-        await waitUntil { layoutReads.withLock { $0 } > priorReads }
+        await waitUntil {
+            layoutReads.withLock { $0 } > priorReads && store.snapshot.memberships[identity] == [firstPostChangeMembership]
+        }
         for task in store.pendingWorkForTesting { await task.value }
         XCTAssertFalse(store.canUseProjection(on: "left", renderedSpaceRevision: 0))
-        XCTAssertEqual(visibleIDs(), [identity.itemID])
+        XCTAssertEqual(visibleIDs(), firstPostChangeMembership == 1 ? [identity.itemID] : [])
 
         notifications.post(name: NSWorkspace.didActivateApplicationNotification, object: nil)
         await waitUntil { store.confirmedSpaceRevision == 1 }
         XCTAssertEqual(store.snapshot.layouts["left"]?.currentSpaceID, 1)
         XCTAssertEqual(store.snapshot.memberships[identity], [firstPostChangeMembership])
-        XCTAssertEqual(visibleIDs(), [identity.itemID])
+        XCTAssertEqual(visibleIDs(), firstPostChangeMembership == 1 ? [identity.itemID] : [])
 
         if firstPostChangeMembership != 2 {
             observation.withLock { $0.membership = 2 }
             store.refresh()
             await waitUntil { store.snapshot.memberships[identity] == [2] }
             XCTAssertEqual(store.snapshot.layouts["left"]?.currentSpaceID, 1)
-            XCTAssertEqual(visibleIDs(), [identity.itemID])
+            XCTAssertTrue(visibleIDs().isEmpty)
         }
-        activeSpace = nil
         record.status = .minimized
         record.isOnDesktop = false
         inventory.values.send(.init(windows: [record.id: record], orderedWindowIDs: [record.id]))
@@ -594,109 +562,6 @@ final class TaskbarSpaceStoreTests: XCTestCase {
         await waitUntil { store.snapshot.layouts["left"]?.currentSpaceID == 2 }
         XCTAssertEqual(store.snapshot.memberships[identity], [2])
         XCTAssertEqual(visibleIDs(), [identity.itemID])
-    }
-
-    func testRegisteredWindowUsesLiveSpaceWhileWindowServerCatchesUp() async throws {
-        let inventory = SpaceInventory(.empty)
-        let runtime = AppRuntime(tracker: inventory)
-        let notifications = NotificationCenter()
-        let current = Mutex(1)
-        let membership = Mutex(Set<Int>())
-        let allowFirstMembership = DispatchSemaphore(value: 0)
-        let firstMembership = Mutex(true)
-        let allowSpaceChangeRead = DispatchSemaphore(value: 0)
-        let delaySpaceChangeRead = Mutex(false)
-        let store = TaskbarSpaceStore(read: { requests in
-            if !requests.isEmpty && firstMembership.withLock({ pending in
-                defer { pending = false }
-                return pending
-            }) {
-                _ = allowFirstMembership.wait(timeout: .now() + 3)
-            }
-            if delaySpaceChangeRead.withLock({ delay in
-                defer { delay = false }
-                return delay
-            }) {
-                _ = allowSpaceChangeRead.wait(timeout: .now() + 3)
-            }
-            return WindowSpaceSnapshot(
-                layouts: ["left": .init(orderedSpaceIDs: [1, 2], fullscreenSpaceIDs: [], currentSpaceID: current.withLock { $0 })],
-                memberships: Dictionary(uniqueKeysWithValues: requests.map { ($0.identity, membership.withLock { $0 }) })
-            )
-        }, notifications: notifications)
-        let domain = "DeskMote.UtilitySpaceTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
-        defer { defaults.removePersistentDomain(forName: domain) }
-        let view = TaskbarView(frame: CGRect(x: 0, y: 0, width: 800, height: 32))
-        let topology = DisplayTopologyStore(initialSnapshot: .init(physicalDisplayCount: 1,
-            identifiedDisplayUUIDs: ["left"], attributionTable: .empty))
-        let presenter = TaskbarPresenter(view: view, runtime: runtime, ordering: StripOrderStore(defaults: defaults),
-            topology: topology, spaces: store, displayUUID: nil, backgroundMenu: { _, _ in },
-            contextMenuVisibilityChanged: { _ in })
-        runtime.start()
-        store.start(snapshots: runtime.$snapshot.eraseToAnyPublisher(), utilityOnActiveSpace: { [weak runtime] id in
-            runtime?.utilityWindowOnActiveSpace(id)
-        })
-        defer { store.stop(); runtime.stop(); withExtendedLifetime(presenter) {} }
-        await waitUntil { !store.snapshot.layouts.isEmpty }
-
-        let window = VisibleUtilitySpaceWindow(contentRect: CGRect(x: 10, y: 10, width: 200, height: 120),
-            styleMask: [.titled], backing: .buffered, defer: false)
-        window.title = "Utility"
-        runtime.registerUtilityWindow(window)
-        await waitUntil { view.taskbarContent.groups.count == 1 }
-        let item = try XCTUnwrap(StripItem.openWindows(from: runtime.snapshot).first)
-        let identity = try XCTUnwrap(item.spaceIdentity)
-        allowFirstMembership.signal()
-        await waitUntil { store.snapshot.memberships[identity] == [] }
-        await flushSnapshotDelivery()
-        XCTAssertEqual(view.taskbarContent.groups.flatMap(\.windows).map(\.id), [item.id],
-                       "An empty first membership read must keep the visible local button")
-
-        window.minimized = true
-        NotificationCenter.default.post(name: NSWindow.didMiniaturizeNotification, object: window)
-        await waitUntil { runtime.snapshot.windows[item.actionIdentity.windowID]?.status == .minimized }
-        await flushSnapshotDelivery()
-        XCTAssertEqual(view.taskbarContent.groups.flatMap(\.windows).map(\.id), [item.id],
-                       "A quick minimize must preserve the Space AppKit reported before an empty membership read")
-
-        membership.withLock { $0 = [2] }
-        store.refresh()
-        for task in store.pendingWorkForTesting { await task.value }
-        await flushSnapshotDelivery()
-        XCTAssertEqual(view.taskbarContent.groups.flatMap(\.windows).map(\.id), [item.id],
-                       "A stale read while parked must preserve the last observed Space")
-        window.minimized = false
-        NotificationCenter.default.post(name: NSWindow.didDeminiaturizeNotification, object: window)
-        await waitUntil { runtime.snapshot.windows[item.actionIdentity.windowID]?.status != .minimized }
-        store.refresh()
-        await waitUntil { store.snapshot.memberships[identity] == [2] }
-        await flushSnapshotDelivery()
-        XCTAssertEqual(view.taskbarContent.groups.flatMap(\.windows).map(\.id), [item.id],
-                       "A stale membership must not hide a window AppKit sees on the active Space")
-
-        window.activeSpace = false
-        membership.withLock { $0 = [1] }
-        current.withLock { $0 = 2 }
-        delaySpaceChangeRead.withLock { $0 = true }
-        notifications.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
-        await waitUntil { view.taskbarContent.groups.isEmpty }
-        XCTAssertEqual(store.snapshot.layouts["left"]?.currentSpaceID, 1,
-                       "The AppKit projection must update before the WindowServer read returns")
-        allowSpaceChangeRead.signal()
-        await waitUntil { store.snapshot.layouts["left"]?.currentSpaceID == 2 }
-        await flushSnapshotDelivery()
-        XCTAssertTrue(view.taskbarContent.groups.isEmpty, "A visible window on another Space must be excluded")
-
-        store.refresh()
-        for task in store.pendingWorkForTesting { await task.value }
-        window.minimized = true
-        NotificationCenter.default.post(name: NSWindow.didMiniaturizeNotification, object: window)
-        await waitUntil { runtime.snapshot.windows[item.actionIdentity.windowID]?.status == .minimized }
-        for task in store.pendingWorkForTesting { await task.value }
-        await flushSnapshotDelivery()
-        XCTAssertTrue(view.taskbarContent.groups.isEmpty)
-        XCTAssertEqual(store.snapshot.memberships[identity], [1])
     }
 
     func testIconRecoveryRefreshesExistingButtonsWithoutAnInventoryChange() async throws {
@@ -873,14 +738,9 @@ final class TaskbarSpaceStoreTests: XCTestCase {
         XCTAssertEqual(store.snapshot.layouts["left"]?.currentSpaceID, 2)
     }
 
-    func testSpaceChangeCancelsAnAdmittedActionBeforeReadingUtilityVisibility() async throws {
-        var source = inventory()
+    func testSpaceChangeCancelsAnAdmittedActionBeforeReturningFromNotification() async throws {
+        let source = inventory()
         let external = WindowID(rawValue: "window-1")
-        let utility = WindowID(rawValue: "space-utility")
-        source.windows[utility] = WindowRecord(id: utility, appID: AppID(rawValue: "utility"), pid: -51230,
-            bundleIdentifier: nil, title: "Utility", bounds: nil, status: .inactive, cgWindowID: 3,
-            displayUUID: "left", source: .utility(spaceWindowNumber: 3))
-        source.orderedWindowIDs.append(utility)
         let target = try XCTUnwrap(source.windows[external]?.actionIdentity)
         let center = NotificationCenter()
         let executor = SpaceBlockedAction()
@@ -889,30 +749,17 @@ final class TaskbarSpaceStoreTests: XCTestCase {
             WindowSpaceSnapshot(layouts: ["left": .init(orderedSpaceIDs: [1, 2], fullscreenSpaceIDs: [], currentSpaceID: 1)],
                 memberships: Dictionary(uniqueKeysWithValues: requests.map { ($0.identity, [1]) }))
         }, notifications: center)
-        var cancellationAtVisibility: Bool?
-        var projectionAtVisibility: Bool?
-        var checkingNotification = false
         runtime.start()
-        store.start(snapshots: runtime.$snapshot.eraseToAnyPublisher(), utilityOnActiveSpace: { _ in
-            if checkingNotification {
-                cancellationAtVisibility = executor.token.withLock { $0?.isCancelled }
-                projectionAtVisibility = store.canUseProjection(on: "left", renderedSpaceRevision: 0)
-                executor.release.signal()
-            }
-            return true
-        })
+        store.start(snapshots: runtime.$snapshot.eraseToAnyPublisher())
         defer { executor.release.signal(); store.stop(); runtime.stop() }
-        await waitUntil { store.snapshot.memberships.count == 3 }
+        await waitUntil { store.snapshot.memberships.count == 2 }
         runtime.trigger(.activate(external), expected: target, projectionInvalidations: store.activeSpaceChanges) {
             store.canUseProjection(on: "left", renderedSpaceRevision: 0)
         }
         await waitUntil { executor.token.withLock { $0 != nil } }
-        checkingNotification = true
         center.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
-        checkingNotification = false
-
-        XCTAssertEqual(cancellationAtVisibility, true)
-        XCTAssertEqual(projectionAtVisibility, false)
+        XCTAssertEqual(executor.token.withLock { $0?.isCancelled }, true)
+        XCTAssertFalse(store.canUseProjection(on: "left", renderedSpaceRevision: 0))
     }
 
     func testRestartRequiresAFreshLayoutBeforeAuthorizingAProjection() async {

@@ -13,8 +13,8 @@ struct WindowSpaceIdentity: Hashable, Sendable {
 
     var itemID: String { actionIdentity.groupID }
 
-    init?(_ actionIdentity: WindowActionIdentity, windowNumber: UInt32? = nil) {
-        guard let windowID = windowNumber ?? actionIdentity.cgWindowID else { return nil }
+    init?(_ actionIdentity: WindowActionIdentity) {
+        guard let windowID = actionIdentity.cgWindowID else { return nil }
         self.actionIdentity = actionIdentity
         self.windowID = windowID
     }
@@ -25,27 +25,22 @@ struct WindowSpaceRequest: Equatable, Sendable {
     let isParked: Bool
     let isOnDesktop: Bool
     let displayUUID: String?
-    let isUtility: Bool
-    let isOnActiveSpace: Bool?
     let displayOverlap: WindowDisplayOverlap?
     let isRecheckingDisplayOverlap: Bool
 
     init(identity: WindowSpaceIdentity, isParked: Bool, isOnDesktop: Bool, displayUUID: String? = nil,
-         isUtility: Bool = false, isOnActiveSpace: Bool? = nil,
          displayOverlap: WindowDisplayOverlap? = nil, isRecheckingDisplayOverlap: Bool = false) {
         self.identity = identity
         self.isParked = isParked
         self.isOnDesktop = isOnDesktop
         self.displayUUID = displayUUID
-        self.isUtility = isUtility
-        self.isOnActiveSpace = isOnActiveSpace
         self.displayOverlap = displayOverlap
         self.isRecheckingDisplayOverlap = isRecheckingDisplayOverlap
     }
 
     func matchesTransferIntent(of other: Self) -> Bool {
         identity == other.identity && displayUUID == other.displayUUID && isParked == other.isParked
-            && isOnDesktop == other.isOnDesktop && isUtility == other.isUtility
+            && isOnDesktop == other.isOnDesktop
     }
 }
 
@@ -88,9 +83,6 @@ struct WindowSpaceSnapshot: Equatable, Sendable {
     private var overlapMemberships: [WindowSpaceIdentity: OverlapMembership] = [:]
     private var retainedOverlapPlacements: [WindowSpaceIdentity: VisiblePlacement] = [:]
     private var retainedEarlyMembershipPlacements: [WindowSpaceIdentity: VisiblePlacement] = [:]
-    private var lastVisibleUtilitySpaces: [WindowSpaceIdentity: Int] = [:]
-    private var utilitiesAwaitingLayout: Set<WindowSpaceIdentity> = []
-    private var pendingUtilityMemberships: [WindowSpaceIdentity: Set<Int>] = [:]
 
     init(layouts: [String: SpaceLayoutSnapshot] = [:], memberships: [WindowSpaceIdentity: Set<Int>] = [:]) {
         self.layouts = layouts
@@ -196,7 +188,7 @@ struct WindowSpaceSnapshot: Equatable, Sendable {
 
     mutating func recordOverlapMembership(for request: WindowSpaceRequest, spaces: Set<Int>?,
                                           attachedDisplays: Set<String>? = nil) {
-        guard !request.isUtility, !request.isParked, let proof = request.displayOverlap,
+        guard !request.isParked, let proof = request.displayOverlap,
               let spaces, !spaces.isEmpty else {
             overlapMemberships[request.identity] = nil
             return
@@ -235,14 +227,6 @@ struct WindowSpaceSnapshot: Equatable, Sendable {
         return matches.count == 1 ? matches.first : nil
     }
 
-    func recordingSpaceChange(requests: [WindowSpaceRequest]) -> Self {
-        var next = self
-        let parked = Set(requests.filter(\.isParked).map(\.identity))
-        next.utilitiesAwaitingLayout.formIntersection(parked)
-        next.pendingUtilityMemberships = next.pendingUtilityMemberships.filter { parked.contains($0.key) }
-        return next.updating(with: nil, requests: requests, afterSpaceChange: true)
-    }
-
     func updating(with observation: WindowSpaceSnapshot?, requests: [WindowSpaceRequest],
                   afterSpaceChange: Bool = false, attachedDisplays: Set<String>? = nil,
                   targetedTransferRead: Bool = false) -> Self {
@@ -270,23 +254,20 @@ struct WindowSpaceSnapshot: Equatable, Sendable {
         next.requestedIdentities = Dictionary(grouping: identities, by: \.windowID).mapValues(Set.init)
         next.unconfirmedMemberships.formIntersection(identities)
         next.unconfirmedMemberships.formUnion(identities.filter(reusesWindowNumber))
-        next.lastVisibleUtilitySpaces = lastVisibleUtilitySpaces.filter { identities.contains($0.key) }
-        next.utilitiesAwaitingLayout.formIntersection(identities)
-        next.pendingUtilityMemberships = pendingUtilityMemberships.filter { identities.contains($0.key) }
         next.externalDisplayUUIDs = Dictionary(requests.compactMap { request in
-            guard !request.isUtility, !request.isParked, let displayUUID = request.displayUUID else { return nil }
+            guard !request.isParked, let displayUUID = request.displayUUID else { return nil }
             return (request.identity, displayUUID)
         }, uniquingKeysWith: { first, _ in first })
         let priorTransfers = next.displayTransfers
         next.displayTransfers = Dictionary(requests.compactMap { request in
-            guard !request.isUtility, var transfer = priorTransfers[request.identity],
+            guard var transfer = priorTransfers[request.identity],
                   transfer.destination == request.displayUUID else { return nil }
             if request.isParked || !request.isOnDesktop || !canRetainConfirmedTransfer {
                 transfer.retainedPlacement = nil
             }
             return (request.identity, transfer)
         }, uniquingKeysWith: { first, _ in first })
-        for request in requests where !request.isUtility && !request.isParked {
+        for request in requests where !request.isParked {
             let identity = request.identity
             guard let destination = request.displayUUID else { continue }
             if let source = externalDisplayUUIDs[identity], source != destination {
@@ -322,7 +303,7 @@ struct WindowSpaceSnapshot: Equatable, Sendable {
             if request.isParked || !request.isOnDesktop || request.displayUUID == nil {
                 next.retainedEarlyMembershipPlacements[identity] = nil
             } else if let spaces, canRetainConfirmedTransfer,
-                      next.displayTransfers[identity] == nil, !request.isUtility {
+                      next.displayTransfers[identity] == nil {
                 next.retainedEarlyMembershipPlacements[identity] = placementBeforeDisplayAttribution(
                     request, shownSpaces: spaces, attachedDisplays: attachedDisplays)
             }
@@ -342,62 +323,6 @@ struct WindowSpaceSnapshot: Equatable, Sendable {
                        spaces.isSubset(of: source.orderedSpaceIDs) { continue }
                 }
             }
-            if request.isUtility, !request.isParked, request.isOnActiveSpace == true,
-               afterSpaceChange, observation == nil {
-                next.utilitiesAwaitingLayout.insert(identity)
-            }
-            if request.isUtility, !request.isParked, !afterSpaceChange || observation != nil,
-               let currentLayout = next.layout(on: request.displayUUID) {
-                let visibleSpace = currentLayout.currentSpaceID
-                let displayLayoutChanged = layoutChanged(on: request.displayUUID, to: next.layouts)
-                let currentSpaceChanged = layout(on: request.displayUUID).map { $0.currentSpaceID != visibleSpace } == true
-                let inventoryConfirms = request.isOnDesktop && (spaces?.contains(visibleSpace) == true ||
-                    (!afterSpaceChange && !displayLayoutChanged))
-                if request.isOnActiveSpace ?? inventoryConfirms {
-                    if request.isOnActiveSpace == true, !currentSpaceChanged,
-                       afterSpaceChange || next.utilitiesAwaitingLayout.contains(identity),
-                       let spaces, !spaces.contains(visibleSpace),
-                       spaces.intersection(currentLayout.orderedSpaceIDs).count == 1 {
-                        next.utilitiesAwaitingLayout.insert(identity)
-                        next.pendingUtilityMemberships[identity] = spaces
-                    } else if next.pendingUtilityMemberships[identity] == nil || currentSpaceChanged ||
-                                spaces?.contains(visibleSpace) == true {
-                        next.lastVisibleUtilitySpaces[identity] = visibleSpace
-                        if currentSpaceChanged || request.isOnActiveSpace != true {
-                            next.utilitiesAwaitingLayout.remove(identity)
-                        }
-                        next.pendingUtilityMemberships.removeValue(forKey: identity)
-                    }
-                }
-            }
-
-            if request.isUtility, request.isParked, let previousSpace = next.lastVisibleUtilitySpaces[identity] {
-                let displayRemoved = request.displayUUID.map { attachedDisplays?.contains($0) == false } ?? false
-                let spaceRemoved = next.layout(on: request.displayUUID).map {
-                    !$0.orderedSpaceIDs.contains(previousSpace)
-                } ?? (displayRemoved && observation != nil &&
-                    !next.layouts.values.contains { $0.orderedSpaceIDs.contains(previousSpace) })
-                var delayedLayoutConfirmed = false
-                if next.utilitiesAwaitingLayout.contains(identity), observation != nil,
-                   let currentLayout = next.layout(on: request.displayUUID), let spaces,
-                   !spaces.contains(previousSpace), spaces.intersection(currentLayout.orderedSpaceIDs).count == 1 {
-                    delayedLayoutConfirmed = (currentLayout.currentSpaceID != previousSpace
-                        && spaces.contains(currentLayout.currentSpaceID)) || next.pendingUtilityMemberships[identity] == spaces
-                    next.pendingUtilityMemberships[identity] = spaces
-                }
-                if spaces?.contains(previousSpace) == true || spaceRemoved || delayedLayoutConfirmed {
-                    next.lastVisibleUtilitySpaces.removeValue(forKey: identity)
-                    next.utilitiesAwaitingLayout.remove(identity)
-                    next.pendingUtilityMemberships.removeValue(forKey: identity)
-                } else {
-                    if next.memberships[identity]?.contains(previousSpace) != true {
-                        next.memberships[identity] = [previousSpace]
-                    }
-                    next.unconfirmedMemberships.remove(identity)
-                    continue
-                }
-            }
-
             if (request.isParked || next.requiresFreshMembership),
                !next.layouts.isEmpty, next.memberships[identity]?.isEmpty != false {
                 next.unconfirmedMemberships.insert(identity)

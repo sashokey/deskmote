@@ -137,11 +137,11 @@ final class TaskbarPresentationTests: XCTestCase {
         XCTAssertEqual(TaskbarContextMenuModel.actions(button: button, group: result[0]), [.closeWindows(["a", "b"]), .quitApplication])
     }
 
-    func testMinimizedUtilityKeepsItsSpaceAndDisplayDuringAPartialRead() throws {
+    func testMinimizedWindowKeepsItsSpaceAndDisplayDuringAPartialRead() throws {
         let items = [("first", "left", UInt32(410)), ("second", "right", UInt32(420))].map { id, display, number in
             StripItem(record: WindowRecord(id: WindowID(rawValue: id), appID: AppID(rawValue: "local"), pid: 100,
                 bundleIdentifier: "test.local", title: id, bounds: nil, status: id == "first" ? .minimized : .inactive,
-                displayUUID: display, source: .utility(spaceWindowNumber: number)))
+                cgWindowID: number, displayUUID: display))
         }
         let first = try XCTUnwrap(items[0].spaceIdentity)
         let second = try XCTUnwrap(items[1].spaceIdentity)

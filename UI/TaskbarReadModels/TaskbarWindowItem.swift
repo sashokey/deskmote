@@ -26,9 +26,6 @@ struct StripItem: Hashable {
     let applicationOrigin: ApplicationOrigin?
     let owningApplication: ApplicationIdentity?
     let actionIdentity: WindowActionIdentity
-    let source: WindowRecord.Source
-
-    var allowsApplicationQuit: Bool { source == .external }
 
     var resourceOrigin: ApplicationOrigin? { owningApplication?.origin ?? applicationOrigin }
     var resourcePID: Int32 { owningApplication?.pid ?? pid }
@@ -44,7 +41,6 @@ struct StripItem: Hashable {
     let displayUUID: String?
     let displayOverlap: WindowDisplayOverlap?
     let isRecheckingDisplayOverlap: Bool
-    let utilityDisplayID: CGDirectDisplayID?
     var pid: Int32 { actionIdentity.pid }
     var processGeneration: ProcessGeneration? { actionIdentity.processGeneration }
     var cgWindowID: CGWindowID? { actionIdentity.cgWindowID }
@@ -60,12 +56,7 @@ struct StripItem: Hashable {
             && owningApplication == other.owningApplication
     }
 
-    var spaceIdentity: WindowSpaceIdentity? {
-        switch source {
-        case .external: WindowSpaceIdentity(actionIdentity)
-        case let .utility(windowNumber): WindowSpaceIdentity(actionIdentity, windowNumber: windowNumber)
-        }
-    }
+    var spaceIdentity: WindowSpaceIdentity? { WindowSpaceIdentity(actionIdentity) }
 
     init(members: [WindowRecord]) {
         let anchor = members.min { ($0.cgWindowID ?? .max) < ($1.cgWindowID ?? .max) } ?? members[0]
@@ -76,7 +67,6 @@ struct StripItem: Hashable {
 
         self.id = token
         self.actionIdentity = representative.actionIdentity
-        self.source = representative.source
         self.title = representative.title
         self.status = representative.status.rawValue
         self.appID = representative.owningApplication?.bundleIdentifier ?? representative.appID.rawValue
@@ -88,7 +78,6 @@ struct StripItem: Hashable {
         self.displayUUID = representative.displayUUID
         self.displayOverlap = representative.displayOverlap
         self.isRecheckingDisplayOverlap = representative.isRecheckingDisplayOverlap
-        self.utilityDisplayID = representative.utilityDisplayID
     }
 
     init(record: WindowRecord) {

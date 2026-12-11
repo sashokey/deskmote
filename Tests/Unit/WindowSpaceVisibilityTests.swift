@@ -14,33 +14,27 @@ final class WindowSpaceVisibilityTests: XCTestCase {
         SpaceLayoutSnapshot(orderedSpaceIDs: spaces, fullscreenSpaceIDs: fullscreen, currentSpaceID: current)
     }
 
-    func testFallbackPrimaryUsesOnlyMainSpaceAndPhysicallyLocalUtilityWindows() throws {
+    func testFallbackPrimaryUsesOnlyConfirmedMainSpaceMembership() throws {
         let external = WindowRecord(id: WindowID(rawValue: "external"), appID: AppID(rawValue: "external-app"),
             pid: 42, bundleIdentifier: nil, title: "External", bounds: nil, status: .active, cgWindowID: 125)
-        let local = WindowRecord(id: WindowID(rawValue: "local"), appID: AppID(rawValue: "desk"),
-            pid: 43, bundleIdentifier: nil, title: "Local", bounds: nil, status: .active,
-            source: .utility(spaceWindowNumber: 126))
-        let remote = WindowRecord(id: WindowID(rawValue: "remote"), appID: AppID(rawValue: "desk"),
-            pid: 43, bundleIdentifier: nil, title: "Remote", bounds: nil, status: .active,
-            source: .utility(spaceWindowNumber: 127))
         let externalItem = StripItem(record: external)
         let member = try XCTUnwrap(externalItem.spaceIdentity)
-        let items = [externalItem, StripItem(record: local), StripItem(record: remote)]
         let filter = StripDisplayFilter(scope: nil, connectedUUIDs: [], primaryUUID: nil, physicalDisplayCount: 2)
-        let spaces = WindowSpaceSnapshot(layouts: ["Main": layout(1), "other": layout(2)], memberships: [member: [2]])
-        let visible = TaskbarPresentation.visibleItems(items, filter: filter, spaces: spaces,
-            utilityOnPanelDisplay: { $0 == local.id }, utilityOnActiveSpace: { _ in true })
-        XCTAssertEqual(Set(visible.keys), [local.groupID])
+        var spaces = WindowSpaceSnapshot(layouts: ["Main": layout(1), "other": layout(2)], memberships: [member: [2]])
+        XCTAssertTrue(TaskbarPresentation.visibleItems([externalItem], filter: filter, spaces: spaces).isEmpty)
+        spaces.memberships[member] = [1]
+        XCTAssertEqual(Set(TaskbarPresentation.visibleItems([externalItem], filter: filter, spaces: spaces).keys),
+                       [external.groupID])
         let unplugged = StripDisplayFilter(scope: nil, connectedUUIDs: [], primaryUUID: nil, physicalDisplayCount: 1)
         let stale = WindowSpaceSnapshot(layouts: ["first": layout(1), "other": layout(2)], memberships: [member: [2]])
         XCTAssertTrue(TaskbarPresentation.visibleItems([externalItem], filter: unplugged, spaces: stale).isEmpty)
     }
 
-    func testUtilityKeepsNewSpaceWhenMinimizedImmediatelyAfterConfirmedTransfer() {
+    func testWindowKeepsNewSpaceWhenMinimizedImmediatelyAfterConfirmedTransfer() {
         let visible = WindowSpaceRequest(identity: window, isParked: false, isOnDesktop: true,
-                                         displayUUID: "left", isUtility: true)
+                                         displayUUID: "left")
         let parked = WindowSpaceRequest(identity: window, isParked: true, isOnDesktop: false,
-                                        displayUUID: "left", isUtility: true)
+                                        displayUUID: "left")
         let initial = WindowSpaceSnapshot().updating(
             with: .init(layouts: ["left": layout(1)], memberships: [window: [1]]),
             requests: [visible])
@@ -52,11 +46,11 @@ final class WindowSpaceVisibilityTests: XCTestCase {
         XCTAssertTrue(minimized.shows(window, on: "left"))
     }
 
-    func testParkedUtilityAcceptsMembershipOnTheRemainingSpaceAfterItsSpaceIsRemoved() {
+    func testParkedWindowAcceptsMembershipOnTheRemainingSpaceAfterItsSpaceIsRemoved() {
         let visible = WindowSpaceRequest(identity: window, isParked: false, isOnDesktop: true,
-                                         displayUUID: "left", isUtility: true)
+                                         displayUUID: "left")
         let parked = WindowSpaceRequest(identity: window, isParked: true, isOnDesktop: false,
-                                        displayUUID: "left", isUtility: true)
+                                        displayUUID: "left")
         let initial = WindowSpaceSnapshot(layouts: ["left": layout(1)], memberships: [window: [1]])
         let shown = WindowSpaceSnapshot().updating(with: initial, requests: [visible])
         let minimized = shown.updating(with: initial, requests: [parked])
@@ -67,36 +61,31 @@ final class WindowSpaceVisibilityTests: XCTestCase {
         XCTAssertTrue(moved.shows(window, on: "left"))
     }
 
-    func testUtilityAcceptsNewSpaceWhenItParksBeforeTheLayoutArrives() {
+    func testWindowAcceptsNewSpaceWhenItParksBeforeTheLayoutArrives() {
         let visible = WindowSpaceRequest(identity: window, isParked: false, isOnDesktop: true,
-                                        displayUUID: "left", isUtility: true, isOnActiveSpace: true)
+                                        displayUUID: "left")
         let parked = WindowSpaceRequest(identity: window, isParked: true, isOnDesktop: false,
-                                       displayUUID: "left", isUtility: true)
+                                       displayUUID: "left")
         let first = WindowSpaceSnapshot(layouts: ["left": layout(1)], memberships: [window: [1]])
         let shown = WindowSpaceSnapshot().updating(with: first, requests: [visible])
-        let pending = shown.recordingSpaceChange(requests: [visible])
+        let pending = shown.updating(with: nil, requests: [visible], afterSpaceChange: true)
         let after = WindowSpaceSnapshot(layouts: ["left": layout(2)], memberships: [window: [2]])
         let result = pending.updating(with: after, requests: [parked], afterSpaceChange: true)
         XCTAssertEqual(result.memberships[window], [2])
         XCTAssertTrue(result.shows(window, on: "left"))
-        let back = pending.recordingSpaceChange(requests: [parked])
-        let oldSpaceAgain = WindowSpaceSnapshot(layouts: ["left": layout(1)], memberships: [window: [2]])
-        let firstRead = back.updating(with: oldSpaceAgain, requests: [parked], afterSpaceChange: true)
-        XCTAssertEqual(firstRead.memberships[window], [1])
-        let confirmedRead = firstRead.updating(with: oldSpaceAgain, requests: [parked])
-        XCTAssertEqual(confirmedRead.memberships[window], [2])
     }
 
-    func testParkedUtilityMovesOffAConfirmedDisconnectedDisplay() {
+    func testParkedWindowMovesOffAConfirmedDisconnectedDisplay() {
         let visible = WindowSpaceRequest(identity: window, isParked: false, isOnDesktop: true,
-                                        displayUUID: "right", isUtility: true, isOnActiveSpace: true)
+                                        displayUUID: "right")
         let parked = WindowSpaceRequest(identity: window, isParked: true, isOnDesktop: false,
-                                       displayUUID: "right", isUtility: true)
+                                       displayUUID: "right")
         let first = WindowSpaceSnapshot(layouts: ["left": layout(1, spaces: [1]), "right": layout(2, spaces: [2])],
                                          memberships: [window: [2]])
         let shown = WindowSpaceSnapshot().updating(with: first, requests: [visible])
         let remaining = WindowSpaceSnapshot(layouts: ["left": layout(1, spaces: [1])], memberships: [window: [1]])
-        let partial = shown.updating(with: remaining, requests: [parked], attachedDisplays: ["left", "right"])
+        let partial = shown.updating(with: .init(layouts: remaining.layouts), requests: [parked],
+                                     attachedDisplays: ["left", "right"])
         XCTAssertEqual(partial.memberships[window], [2])
         let detached = shown.updating(with: remaining, requests: [parked], attachedDisplays: ["left"])
         XCTAssertEqual(detached.memberships[window], [1])
@@ -311,12 +300,12 @@ final class WindowSpaceVisibilityTests: XCTestCase {
         XCTAssertFalse(waiting.updating(with: layout, requests: [late]).shows(window, on: "left"))
     }
 
-    func testLiveUtilityDoesNotRememberThePreviousLayoutDuringASpaceChange() {
+    func testLiveWindowDoesNotRememberThePreviousLayoutDuringASpaceChange() {
         let previous = WindowSpaceSnapshot(layouts: ["left": layout(1)])
         let shown = WindowSpaceRequest(identity: window, isParked: false, isOnDesktop: true,
-                                       displayUUID: "left", isUtility: true, isOnActiveSpace: true)
+                                       displayUUID: "left")
         let parked = WindowSpaceRequest(identity: window, isParked: true, isOnDesktop: false,
-                                        displayUUID: "left", isUtility: true)
+                                        displayUUID: "left")
         let waiting = previous.updating(with: nil, requests: [shown], afterSpaceChange: true)
         let confirmed = waiting.updating(with: .init(layouts: ["left": layout(2)], memberships: [window: [2]]),
                                          requests: [parked], afterSpaceChange: true)

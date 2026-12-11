@@ -6,7 +6,6 @@ final class TaskbarPresenter {
         let windows: DockSnapshot
         let spaces: WindowSpaceSnapshot
         let filter: StripDisplayFilter
-        let renderedRevision: UInt64
     }
 
     private final class CloseBatch {
@@ -53,8 +52,7 @@ final class TaskbarPresenter {
         }
         view.taskbarContent.canUseWindowActions = { [weak self] in
             guard let self, self.panelAllowsWindowActions else { return false }
-            return self.allowsExternalProjection(revision: self.renderedSpaceRevision)
-                || (self.renderedOnlyLiveUtility && self.visibleItems().values.contains(where: self.isLiveUtility))
+            return self.allowsProjection(revision: self.renderedSpaceRevision)
         }
         view.taskbarContent.actions = TaskbarViewActions(
             toggle: { [weak self] in self?.trigger(.toggle($0.windowID), expected: $0) },
@@ -63,13 +61,12 @@ final class TaskbarPresenter {
             withCloseBatch: { [weak self] perform in self?.withCloseBatch(perform) },
             quit: { [weak self] group in
                 guard let self, self.panelAllowsWindowActions,
-                      self.allowsExternalProjection(revision: self.renderedSpaceRevision) else { return }
+                      self.allowsProjection(revision: self.renderedSpaceRevision) else { return }
                 let visible = self.visibleItems()
                 var attempted = Set<pid_t>()
                 for window in group.windows {
                     let item = window.item
-                    guard item.allowsApplicationQuit,
-                          visible[item.id]?.actionIdentity == item.actionIdentity,
+                    guard visible[item.id]?.actionIdentity == item.actionIdentity,
                           let app = system.app(item.pid), !app.isTerminated,
                           let expected = item.processGeneration,
                           system.generation(item.pid) == expected,
@@ -110,8 +107,7 @@ final class TaskbarPresenter {
             }
             .removeDuplicates(by: { [weak self] previous, current in
                 guard let self, previous == current,
-                      let renderedNameGeneration = self.renderedNameGeneration,
-                      !self.runtime.hasRegisteredUtilityWindows else { return false }
+                      let renderedNameGeneration = self.renderedNameGeneration else { return false }
                 return renderedNameGeneration == AppDisplayNameResolver.cacheGeneration
             })
             .sink { [weak self] _ in self?.scheduleRefresh() }
@@ -124,7 +120,6 @@ final class TaskbarPresenter {
     private var refreshScheduled = false
     private var refreshGeneration: UInt64 = 0
     private var iconsDirty = false
-    private var renderedOnlyLiveUtility = false
 
     private var displayFilter: StripDisplayFilter {
         StripDisplayFilter(scope: displayUUID, connectedUUIDs: topology.table.connectedUUIDs,
@@ -133,9 +128,7 @@ final class TaskbarPresenter {
 
     private func visibleItems() -> [String: StripItem] {
         TaskbarPresentation.visibleItems(StripItem.openWindows(from: runtime.snapshot),
-                                       filter: displayFilter, spaces: spaces.snapshot,
-                                       utilityOnPanelDisplay: utilityOnPanelDisplay,
-                                       utilityOnActiveSpace: { runtime.utilityWindowOnActiveSpace($0) })
+                                       filter: displayFilter, spaces: spaces.snapshot)
     }
 
     private func withCloseBatch(_ perform: () -> Void) {
@@ -145,60 +138,35 @@ final class TaskbarPresenter {
         perform()
     }
 
-    private func visibleCloseItems(in batch: CloseBatch, revision: UInt64) -> [String: StripItem] {
-        guard !runtime.hasRegisteredUtilityWindows, allowsExternalProjection(revision: revision) else {
-            batch.projection = nil
-            return visibleItems()
-        }
-        let input = CloseProjectionInput(windows: runtime.snapshot, spaces: spaces.snapshot,
-                                         filter: displayFilter, renderedRevision: revision)
+    private func visibleCloseItems(in batch: CloseBatch) -> [String: StripItem] {
+        let input = CloseProjectionInput(windows: runtime.snapshot, spaces: spaces.snapshot, filter: displayFilter)
         if let previous = batch.projection, previous.input == input { return previous.items }
 
         let items = visibleItems()
-        let externalOnly = input.windows.windows.values.allSatisfy { $0.source == .external }
-        batch.projection = externalOnly ? (input, items) : nil
+        batch.projection = (input, items)
         return items
     }
 
-    private func allowsExternalProjection(revision: UInt64, includePendingTransfers: Bool = false) -> Bool {
+    private func allowsProjection(revision: UInt64, includePendingTransfers: Bool = false) -> Bool {
         if displayFilter.needsPrimaryDisplayEvidence(layoutCount: spaces.snapshot.layouts.count),
            !spaces.snapshot.layouts.isEmpty, spaces.snapshot.layouts["Main"] == nil { return false }
         return spaces.canUseProjection(on: displayUUID ?? topology.table.primaryUUID, renderedSpaceRevision: revision,
                                        includePendingTransfers: includePendingTransfers)
     }
 
-    private func utilityOnPanelDisplay(_ id: WindowID) -> Bool? {
-        let screen: NSScreen?
-        if let displayUUID {
-            screen = view?.window?.screen.flatMap {
-                DisplayIdentity.uuidString(for: $0) == displayUUID ? $0 : nil
-            }
-        } else {
-            screen = NSScreen.screens.first
-        }
-        guard let screen, let panelID = DisplayIdentity.displayID(for: screen),
-              let utilityID = runtime.utilityWindowPhysicalDisplayID(id) else { return nil }
-        return panelID == utilityID
-    }
-
-    private func isLiveUtility(_ item: StripItem) -> Bool {
-        guard case .utility = item.source else { return false }
-        return runtime.utilityWindowOnActiveSpace(item.actionIdentity.windowID) == true
-    }
-
     private func trigger(_ intent: UserIntent, expected: WindowActionIdentity) {
         let revision = renderedSpaceRevision
         let invalidations = spaces.activeSpaceChanges.merge(with: panelInvalidations).eraseToAnyPublisher()
         runtime.trigger(intent, expected: expected, projectionInvalidations: invalidations) { [weak self] in
-            guard let self, self.view != nil, self.panelAllowsWindowActions else { return false }
+            guard let self, self.view != nil, self.panelAllowsWindowActions,
+                  self.allowsProjection(revision: revision) else { return false }
             let items: [String: StripItem]
             if intent.action == .close, let batch = self.closeBatch {
-                items = self.visibleCloseItems(in: batch, revision: revision)
+                items = self.visibleCloseItems(in: batch)
             } else {
                 items = self.visibleItems()
             }
-            guard let item = items[expected.groupID], item.actionIdentity == expected else { return false }
-            return self.isLiveUtility(item) || self.allowsExternalProjection(revision: revision)
+            return items[expected.groupID]?.actionIdentity == expected
         }
     }
 
@@ -246,17 +214,12 @@ final class TaskbarPresenter {
         let keys = Dictionary(items.map { ($0.id, $0.applicationKey) }, uniquingKeysWith: { first, _ in first })
         let order = TaskbarGroupOrdering.contiguous(ordering.reconciled(current: liveIDs, appKeyOf: keys), appKeys: keys)
         let confirmedSpaceRevision = spaces.confirmedSpaceRevision
-        let permitsExternal = allowsExternalProjection(revision: confirmedSpaceRevision, includePendingTransfers: true)
-        let liveUtility = permitsExternal ? [] : visibleItems().values.filter(isLiveUtility)
-        renderedOnlyLiveUtility = !liveUtility.isEmpty
+        let permitsProjection = allowsProjection(revision: confirmedSpaceRevision, includePendingTransfers: true)
         let activeItemID = runtime.effectiveActiveWindowID.flatMap { runtime.snapshot.windows[$0]?.groupID }
         let nameGeneration = AppDisplayNameResolver.cacheGeneration
         var namesAreCached = true
-        let groups = TaskbarPresentation.groups(items: permitsExternal ? items : liveUtility, order: order, filter: displayFilter,
-                                                activeItemID: activeItemID,
-                                                spaces: spaces.snapshot,
-                                                utilityOnPanelDisplay: utilityOnPanelDisplay,
-                                                utilityOnActiveSpace: { runtime.utilityWindowOnActiveSpace($0) }) { item in
+        let groups = TaskbarPresentation.groups(items: permitsProjection ? items : [], order: order, filter: displayFilter,
+                                                activeItemID: activeItemID, spaces: spaces.snapshot) { item in
             let name = applicationName(item)
             if item.bundleIdentifier == nil || item.bundleIdentifier == name { namesAreCached = false }
             return name

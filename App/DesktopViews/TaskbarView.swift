@@ -294,7 +294,7 @@ final class TaskbarContentView: NSView {
             previous.id == current.id && previous.name == current.name
                 && previous.windows.elementsEqual(current.windows) { old, new in
                     old.title == new.title && old.item.representsSameWindow(as: new.item)
-                        && old.item.bundleIdentifier == new.item.bundleIdentifier && old.item.source == new.item.source
+                        && old.item.bundleIdentifier == new.item.bundleIdentifier
                 }
         }
     }
