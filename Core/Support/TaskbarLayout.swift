@@ -71,21 +71,8 @@ enum TaskbarLayout {
                         leadingInset: CGFloat = TaskbarMetrics.leadingInset) -> TaskbarLayoutResult {
         let groups = input.filter { !$0.windows.isEmpty }
         let available = width.isFinite ? max(0, width - leadingInset - TaskbarMetrics.trailingInset) : 0
-        var combined = Set<String>()
-        let priorities = groups.filter { $0.windows.count > 1 }
+        let combined = combinedGroups(for: groups, available: available)
         var candidates = candidates(for: groups, combined: combined)
-        for candidate in priorities where minimumWidth(candidates) > available {
-            combined.insert(candidate.id)
-            candidates = self.candidates(for: groups, combined: combined)
-        }
-        for group in priorities where combined.contains(group.id) {
-            let expanded = combined.subtracting([group.id])
-            let proposal = self.candidates(for: groups, combined: expanded)
-            if minimumWidth(proposal) <= available {
-                combined = expanded
-                candidates = proposal
-            }
-        }
 
         if let previewOrder {
             let candidatesByGroup = Dictionary(grouping: candidates, by: \.groupID)
@@ -94,12 +81,17 @@ enum TaskbarLayout {
 
         var overflow: [String] = []
         var contentWidth = available
-        if minimumWidth(candidates) > available {
+        var requiredWidth = minimumWidth(candidates)
+        if requiredWidth > available {
             contentWidth = max(0, available - TaskbarMetrics.overflowWidth - TaskbarMetrics.buttonSpacing)
-            while minimumWidth(candidates) > contentWidth, let last = candidates.last {
-                overflow.insert(last.groupID, at: 0)
-                candidates.removeAll { $0.groupID == last.groupID }
+            while requiredWidth > contentWidth, let groupID = candidates.last?.groupID {
+                overflow.append(groupID)
+                while candidates.last?.groupID == groupID {
+                    let removed = candidates.removeLast()
+                    requiredWidth -= minimumButtonWidth(removed.desiredWidth) + TaskbarMetrics.buttonSpacing
+                }
             }
+            overflow.reverse()
         }
 
         let widths = fittedWidths(candidates.map(\.desiredWidth), available: contentWidth)
@@ -124,6 +116,32 @@ enum TaskbarLayout {
                                    overflowFrame: overflowFrame, combinedGroups: combined)
     }
 
+    private static func combinedGroups(for groups: [TaskbarLayoutGroup], available: CGFloat) -> Set<String> {
+        let spacing = TaskbarMetrics.buttonSpacing
+        var width = CGFloat(max(0, groups.count - 1)) * spacing
+        var savings: [(id: String, width: CGFloat)] = []
+        for group in groups {
+            let separators = CGFloat(group.windows.count - 1) * spacing
+            let expanded = group.windows.reduce(separators) { $0 + minimumButtonWidth(bounded($1.desiredWidth)) }
+            width += expanded
+            if group.windows.count > 1 {
+                savings.append((group.id, expanded - minimumButtonWidth(bounded(group.desiredWidth))))
+            }
+        }
+
+        var combined = Set<String>()
+        for saving in savings {
+            guard width > available else { break }
+            combined.insert(saving.id)
+            width -= saving.width
+        }
+        for saving in savings where combined.contains(saving.id) && width + saving.width <= available {
+            combined.remove(saving.id)
+            width += saving.width
+        }
+        return combined
+    }
+
     private static func candidates(for groups: [TaskbarLayoutGroup], combined: Set<String>) -> [Candidate] {
         groups.flatMap { group in
             if combined.contains(group.id) {
@@ -143,8 +161,12 @@ enum TaskbarLayout {
         return min(TaskbarMetrics.maximumButtonWidth, max(TaskbarMetrics.labelInset + TaskbarMetrics.labelTrailingInset, width))
     }
 
+    private static func minimumButtonWidth(_ desired: CGFloat) -> CGFloat {
+        min(desired, TaskbarMetrics.minimumCompressedButtonWidth)
+    }
+
     private static func minimumWidth(_ candidates: [Candidate]) -> CGFloat {
-        candidates.reduce(0) { $0 + min($1.desiredWidth, TaskbarMetrics.minimumCompressedButtonWidth) }
+        candidates.reduce(0) { $0 + minimumButtonWidth($1.desiredWidth) }
             + CGFloat(max(0, candidates.count - 1)) * TaskbarMetrics.buttonSpacing
     }
 

@@ -87,6 +87,18 @@ final class TaskbarLayoutTests: XCTestCase {
         XCTAssertLessThanOrEqual(result.overflowFrame!.maxX, 390)
     }
 
+    func testOverflowUsesPreviewOrderAfterCombiningMixedWidths() {
+        let groups = [group("editor", count: 2), group("clock", count: 1, width: 42),
+                      group("browser", count: 3), group("mail", count: 1)]
+        let result = TaskbarLayout.resolve(groups: groups, width: 172,
+            previewOrder: ["clock", "browser", "mail", "editor"])
+        XCTAssertEqual(result.combinedGroups, ["browser", "editor"])
+        XCTAssertEqual(result.buttons.map(\.groupID), ["clock", "browser"])
+        XCTAssertEqual(result.buttons.map(\.frame.width), [42, 74])
+        XCTAssertEqual(result.overflowGroups, ["mail", "editor"])
+        XCTAssertEqual(result.overflowFrame?.maxX, 162)
+    }
+
     func testShortTitlesKeepTheirWidthWhenLongTitlesShrink() {
         let groups = [group("short", count: 1, width: 80), group("long", count: 2, width: 164)]
         let result = TaskbarLayout.resolve(groups: groups, width: 350)
