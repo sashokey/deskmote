@@ -2643,6 +2643,79 @@ final class AppsMenuViewTests: XCTestCase {
         XCTAssertLessThan(title.frame.width, oldTitleWidth)
     }
 
+    func testOpenFolderRebindsMovedApplicationAndDropsRemovedTile() async throws {
+        var now = ContinuousClock.now
+        var opened: [URL] = []
+        let fixture = try makeCatalog(names: ["Moved", "Removed"], catalogNow: { now },
+                                      openApplication: { url, _ in opened.append(url) })
+        defer { fixture.cleanUp() }
+        let catalog = await fixture.store.loadCatalog()
+        let moved = try XCTUnwrap(catalog.installed.first { $0.name == "Moved" })
+        let removed = try XCTUnwrap(catalog.installed.first { $0.name == "Removed" })
+        fixture.store.pin(moved)
+        fixture.store.pin(removed)
+        let folder = fixture.store.pins[0].id
+        fixture.store.groupPin(fixture.store.pins[1].id, into: folder)
+        let frame = CGRect(x: 0, y: 0, width: 642, height: 676)
+        let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
+                                frame: frame, store: fixture.store, reduceMotion: { true }) {}
+        view.prepareForPresentation(size: frame.size)
+        let pin = try XCTUnwrap(viewWithIdentifier("pin-\(folder)", in: view) as? NSButton)
+        pin.performClick(nil)
+        func tile(_ app: AppsMenuApplication) -> NSButton? {
+            viewWithIdentifier("folder-app-\(app.id)", in: view) as? NSButton
+        }
+        let oldMoved = try XCTUnwrap(tile(moved))
+        let oldRemoved = try XCTUnwrap(tile(removed))
+        let destination = moved.url.deletingLastPathComponent().appendingPathComponent("New.app", isDirectory: true)
+        try FileManager.default.moveItem(at: moved.url, to: destination)
+        try FileManager.default.moveItem(at: removed.url, to: removed.url.appendingPathExtension("disabled"))
+        now += .seconds(6)
+        view.presentedOpeningFinished()
+        let deadline = ContinuousClock.now + .seconds(3)
+        while viewWithIdentifier("pin-\(folder)", in: view) === pin, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(fixture.store.catalogSnapshot?.installed.map(\.url), [destination])
+        XCTAssertNil(tile(removed))
+        oldRemoved.performClick(nil)
+        oldMoved.performClick(nil)
+        XCTAssertTrue(opened.isEmpty)
+        try XCTUnwrap(tile(moved)).performClick(nil)
+        XCTAssertEqual(opened, [destination])
+    }
+
+    func testFolderTileCannotLaunchAfterSharedStoreLosesItsOnlyApplication() async throws {
+        var now = ContinuousClock.now
+        var opened: [URL] = []
+        let fixture = try makeCatalog(names: ["Removed"], catalogNow: { now },
+                                      openApplication: { url, _ in opened.append(url) })
+        defer { fixture.cleanUp() }
+        let catalog = await fixture.store.loadCatalog()
+        let removed = try XCTUnwrap(catalog.installed.first)
+        fixture.store.pin(removed)
+        let folder = try XCTUnwrap(fixture.store.createFolder(from: fixture.store.pins[0].id))
+        let frame = CGRect(x: 0, y: 0, width: 642, height: 676)
+        let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
+                                frame: frame, store: fixture.store, reduceMotion: { true }) {}
+        view.prepareForPresentation(size: frame.size)
+        try XCTUnwrap(viewWithIdentifier("pin-\(folder)", in: view) as? NSButton).performClick(nil)
+        let old = try XCTUnwrap(viewWithIdentifier("folder-app-\(removed.id)", in: view) as? NSButton)
+        try FileManager.default.moveItem(at: removed.url, to: removed.url.appendingPathExtension("disabled"))
+        now += .seconds(6)
+        let refreshed = await fixture.store.loadCatalog()
+        XCTAssertTrue(refreshed.installed.isEmpty)
+        old.performClick(nil)
+        XCTAssertTrue(opened.isEmpty)
+        view.presentedOpeningFinished()
+        let deadline = ContinuousClock.now + .seconds(3)
+        while viewWithIdentifier("folder-title", in: view) != nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertNil(viewWithIdentifier("folder-title", in: view))
+        XCTAssertEqual(fixture.store.pins.first?.id, folder)
+    }
+
     func testSearchRefreshRebindsSameIdentityWithNewURL() async throws {
         var now = ContinuousClock.now
         var opened: [URL] = []

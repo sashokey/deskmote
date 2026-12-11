@@ -11,6 +11,23 @@ struct AppsMenuCatalog: Equatable, Sendable {
     let installed: [AppsMenuApplication]
     let all: [AppsMenuApplication]?
     let allUnavailable: Bool
+    private let applicationsByID: [String: AppsMenuApplication]
+
+    init(installed: [AppsMenuApplication], all: [AppsMenuApplication]?, allUnavailable: Bool) {
+        self.installed = installed
+        self.all = all
+        self.allUnavailable = allUnavailable
+        applicationsByID = Dictionary((installed + (all ?? [])).lazy.map { ($0.id, $0) },
+                                      uniquingKeysWith: { first, _ in first })
+    }
+
+    func applications(in pin: AppsMenuPin) -> [AppsMenuApplication] {
+        pin.applicationIDs.compactMap { applicationsByID[$0] }
+    }
+
+    func matchesPinnedTarget(_ app: AppsMenuApplication) -> Bool {
+        applicationsByID[app.id]?.url == app.url
+    }
 }
 
 struct AppsMenuIndexedApplication: Sendable {

@@ -442,7 +442,6 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     private var catalogNotice: String? {
         catalog?.allUnavailable == true ? String(localized: "macOS app catalog is unavailable.", table: "Apps") : nil
     }
-    private var applicationsByID: [String: AppsMenuApplication] = [:]
     private var runningApps: [AppsMenuStore.RunningEntry] = []
     private var runningObservation: NSKeyValueObservation?
     private var frontmostObservation: NSKeyValueObservation?
@@ -852,6 +851,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
             guard !Task.isCancelled, let self, self.catalog != snapshot else { return }
             applyCatalog(snapshot)
             rebuildCatalog()
+            if folderID != nil { rebuildFolder() }
         }
     }
 
@@ -861,8 +861,6 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
         viewModePreparation = nil
         catalog = snapshot
         searchMatches = nil
-        let available = snapshot.installed + (snapshot.all ?? [])
-        applicationsByID = Dictionary(available.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         pinnedContent = nil
         allContents.removeAll()
         allLayouts.removeAll()
@@ -1243,7 +1241,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     private func buildPinned(in document: AppsMenuCanvas) -> CGFloat {
         addHeading(String(localized: "Pinned", table: "Apps"), y: 31, to: document)
         let pins = store.pins.compactMap { pin -> (AppsMenuPin, [AppsMenuApplication])? in
-            let apps = pin.applicationIDs.compactMap { applicationsByID[$0] }
+            let apps = catalog?.applications(in: pin) ?? []
             return apps.isEmpty ? nil : (pin, apps)
         }
         let visiblePins = store.expanded ? pins : Array(pins.prefix(12))
@@ -1266,7 +1264,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
                                  apps: apps, isFolder: pin.name != nil, x: x, top: y,
                                  pitch: horizontal(96), in: document, pinned: true) { [weak self] control in
                 guard let self, pinButtons[pin.id] === control else { return }
-                if pin.name == nil { launch(apps[0], from: control) } else { openFolder(pin.id) }
+                if pin.name == nil { launchPinned(apps[0], from: control) } else { openFolder(pin.id) }
             }
             button.identifier = NSUserInterfaceItemIdentifier("pin-\(pin.id)")
             pinButtons[pin.id] = button
@@ -1708,13 +1706,13 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     }
 
     @discardableResult
-    private func addAppTile(_ app: AppsMenuApplication, x: CGFloat, top: CGFloat, pitch: CGFloat,
-                            in view: NSView, folder: Bool = false) -> AppsMenuButton {
+    private func addFolderTile(_ app: AppsMenuApplication, x: CGFloat, top: CGFloat, pitch: CGFloat,
+                               in view: NSView) -> AppsMenuButton {
         let button = addTile(name: app.name, apps: [app], isFolder: false, x: x, top: top,
-                             pitch: pitch, in: view, folder: folder) { [weak self] control in
-            self?.launch(app, from: control)
+                             pitch: pitch, in: view, folder: true) { [weak self] control in
+            self?.launchPinned(app, from: control)
         }
-        button.identifier = applicationIdentifier(app, inFolder: folder)
+        button.identifier = applicationIdentifier(app, inFolder: true)
         button.contextMenu = { [weak self] in self?.appMenu(for: app) }
         return button
     }
@@ -1767,6 +1765,11 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     private func displayName(for folder: AppsMenuPin) -> String {
         guard let name = folder.name, !name.isEmpty else { return String(localized: "Folder", table: "Apps") }
         return name
+    }
+
+    private func launchPinned(_ app: AppsMenuApplication, from button: AppsMenuButton) {
+        guard store.catalogSnapshot?.matchesPinnedTarget(app) == true else { return }
+        launch(app, from: button)
     }
 
     private func launch(_ app: AppsMenuApplication, from button: AppsMenuButton) {
@@ -2015,7 +2018,10 @@ private extension AppsMenuView {
             closeFolder()
             return
         }
-        let apps = folder.applicationIDs.compactMap { applicationsByID[$0] }
+        guard let apps = catalog?.applications(in: folder), !apps.isEmpty else {
+            closeFolder()
+            return
+        }
         let position = folderScroll?.contentView.bounds.origin ?? .zero
         let editing = draft ?? renameField?.stringValue
         renameField = nil
@@ -2063,8 +2069,8 @@ private extension AppsMenuView {
         let pitch = min(96, size.width / 4)
         let start = (size.width - 3 * pitch) / 2
         for (index, app) in apps.enumerated() {
-            addAppTile(app, x: start + CGFloat(index % 4) * pitch, top: 17 + CGFloat(index / 4) * Self.tilePitch,
-                       pitch: pitch, in: document, folder: true)
+            addFolderTile(app, x: start + CGFloat(index % 4) * pitch, top: 17 + CGFloat(index / 4) * Self.tilePitch,
+                          pitch: pitch, in: document)
         }
         let height = 17 + CGFloat((apps.count + 3) / 4) * Self.tilePitch
         setDocument(document, height: height, in: scroll, position: position)
