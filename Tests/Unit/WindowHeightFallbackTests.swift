@@ -355,6 +355,22 @@ final class WindowHeightFallbackTests: XCTestCase {
         XCTAssertEqual(fixture.inputs.withLock { $0.snapshots }, 2)
     }
 
+    func testReorderedSnapshotResumesAfterSurvivingCandidateAndVisitsEachWindowOnce() async {
+        let fixture = Fixture()
+        defer { fixture.stop() }
+        fixture.frames([(1001, Self.full, Self.clear), (1002, Self.full, Self.clear)])
+        let rows: [OnScreenWindow] = [2001, 1001, 1002, 1002].map {
+            OnScreenWindow(windowID: $0, pid: $0 == 2001 ? -42000 : -41000, layer: 0, bounds: Self.full)
+        }
+        fixture.inputs.withLock { state in
+            state.nextRead = { [controller = fixture.controller] in
+                controller.accept(.init(capturedAt: .now, windows: .init(windows: rows), inventory: .failed))
+            }
+        }
+        await fixture.tick()
+        XCTAssertEqual(fixture.inputs.withLock { $0.resolutions.map(\.windowID) }, [1001, 1002, 2001, 1001])
+    }
+
     func testMovingWindowOffDesktopDuringAXReadRefusesTheWrite() async {
         let membership = Mutex<Bool?>(true)
         let fixture = Fixture(membership: { _, _, _ in membership.withLock { $0 } })

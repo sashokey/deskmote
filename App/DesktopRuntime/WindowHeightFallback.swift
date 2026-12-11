@@ -111,10 +111,10 @@ final class WindowHeightFallback: Sendable {
         let row: OnScreenWindow
         let display: WindowAdjustmentDisplay
         let continuity: UInt64
+        let index: Int
     }
 
     private struct Snapshot: Sendable {
-        let id: UInt64
         let context: WindowHeightFallbackContext
         let candidates: [Key: Candidate]
         let order: [Key]
@@ -134,16 +134,15 @@ final class WindowHeightFallback: Sendable {
         var running = false
         var draining = false
         var acceptsSamplesFrom = ContinuousClock.now
-        var snapshot: Snapshot?
-        var pass: UInt64?
-        var consumed: Set<Key> = []
+        var snapshot: Snapshot? {
+            didSet { remaining = snapshot?.order.count ?? 0 }
+        }
+        private var remaining = 0
         var cursor: (key: Key, continuity: UInt64)?
 
         mutating func discard() {
             snapshot = nil
-            pass = nil
             cursor = nil
-            consumed.removeAll(keepingCapacity: true)
         }
 
         func accepts(_ work: Work) -> Bool {
@@ -154,34 +153,24 @@ final class WindowHeightFallback: Sendable {
             running && self.run == run && self.eligibilityRevision == eligibilityRevision
         }
 
-        mutating func adopt(_ snapshot: Snapshot) {
-            if pass != snapshot.id {
-                pass = snapshot.id
-                consumed.removeAll(keepingCapacity: true)
-            }
-        }
-
         mutating func next() -> Work? {
-            guard running, let snapshot, !snapshot.order.isEmpty else {
+            guard running, let snapshot, remaining > 0 else {
                 draining = false
                 return nil
             }
-            adopt(snapshot)
-            let order = snapshot.order
-            let start: Int
-            if let cursor, snapshot.candidates[cursor.key]?.continuity == cursor.continuity,
-               let offset = order.firstIndex(of: cursor.key) {
-                start = (offset + 1) % order.count
+            let index: Int
+            if let cursor, let previous = snapshot.candidates[cursor.key], previous.continuity == cursor.continuity {
+                index = (previous.index + 1) % snapshot.order.count
             } else {
-                start = 0
+                index = 0
             }
-            for count in order.indices {
-                let key = order[(start + count) % order.count]
-                guard let candidate = snapshot.candidates[key], consumed.insert(key).inserted else { continue }
-                return Work(run: run, key: key, candidate: candidate, context: snapshot.context)
+            let key = snapshot.order[index]
+            guard let candidate = snapshot.candidates[key] else {
+                draining = false
+                return nil
             }
-            draining = false
-            return nil
+            remaining -= 1
+            return Work(run: run, key: key, candidate: candidate, context: snapshot.context)
         }
 
         mutating func finish(_ work: Work) {
@@ -283,10 +272,10 @@ final class WindowHeightFallback: Sendable {
                 guard candidates[key] == nil else { continue }
                 let old = previous?[key]
                 let continuity = old?.display == display ? old?.continuity ?? reservation.tick : reservation.tick
-                candidates[key] = Candidate(row: row, display: display, continuity: continuity)
+                candidates[key] = Candidate(row: row, display: display, continuity: continuity, index: order.count)
                 order.append(key)
             }
-            state.snapshot = Snapshot(id: reservation.tick, context: current, candidates: candidates, order: order)
+            state.snapshot = Snapshot(context: current, candidates: candidates, order: order)
             guard !state.draining, !order.isEmpty else { return false }
             state.draining = true
             return true
