@@ -66,7 +66,7 @@ final class AppsMenuStoreTests: XCTestCase {
         store.pin(application("terminal"))
         store.pin(application("safari"))
         let safari = try XCTUnwrap(store.pins.last)
-        store.movePin(safari.id, to: 0)
+        store.movePin(safari.id, to: 0, among: store.pins.map(\.id))
         let notes = store.pins[1]
         let folder = try XCTUnwrap(store.createFolder(from: notes.id))
         store.moveApp("terminal", to: folder)
@@ -123,7 +123,7 @@ final class AppsMenuStoreTests: XCTestCase {
         XCTAssertNil(store.pins[0].name)
 
         store.unpin("mail")
-        store.movePin(second, to: .min)
+        store.movePin(second, to: .min, among: store.pins.map(\.id))
         XCTAssertEqual(store.pins.map(\.applicationIDs), [["safari", "terminal"], ["notes"]])
         store.unpinEntry(second)
         XCTAssertEqual(store.pins.map(\.applicationIDs), [["notes"]])

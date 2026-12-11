@@ -105,6 +105,29 @@ final class AppsMenuViewTests: XCTestCase {
         XCTAssertEqual(store.pins, original)
     }
 
+    func testDraggedPinsKeepMissingSlotsAndMatchThePreview() async throws {
+        let fixture = try makeCatalog(names: ["First", "Second"])
+        defer { fixture.cleanUp() }
+        let store = fixture.store
+        let snapshot = await store.loadCatalog()
+        let first = try XCTUnwrap(snapshot.installed.first)
+        let last = try XCTUnwrap(snapshot.installed.last)
+        store.pin(first)
+        store.pin(.init(id: "missing", name: "Missing", url: first.url.appendingPathExtension("disabled"), category: "other"))
+        store.pin(last)
+        let catalog = AppsCatalogPresentation()
+        catalog.replace(with: snapshot)
+        let pins = AppsPinnedItems(store: store, catalog: catalog, makeMenuItem: TaskbarNativeMenuFactory.actionItem)
+        let original = store.pins
+        let drag = try XCTUnwrap(pins.beginDrag(original[2].id, frames: [original[0].id: .zero, original[2].id: .zero]))
+        pins.finishDrag(drag, drop: .insert(beside: original[0].id, after: true))
+        XCTAssertEqual(store.pins, original)
+        let drop = AppsPinnedItems.Drop.insert(beside: original[0].id, after: false)
+        XCTAssertEqual(pins.preview(drag, drop: drop), [original[2].id, original[0].id])
+        pins.finishDrag(drag, drop: drop)
+        XCTAssertEqual(store.pins, [original[2], original[1], original[0]])
+    }
+
     func testDraggingPinnedTilePersistsItsNewPositionWithoutLaunchingIt() async throws {
         let fixture = try makeCatalog(names: ["One", "Three", "Two"])
         defer { fixture.cleanUp() }

@@ -533,19 +533,17 @@ final class AppsMenuStore {
         updatePins { $0[index].name = name }
     }
 
-    func swapPins(_ id: UUID, _ neighbor: UUID) {
-        guard let source = pins.firstIndex(where: { $0.id == id }),
-              let destination = pins.firstIndex(where: { $0.id == neighbor }) else { return }
-        updatePins { $0.swapAt(source, destination) }
-    }
-
-    func movePin(_ id: UUID, to index: Int) {
-        guard let source = pins.firstIndex(where: { $0.id == id }) else { return }
-        let destination = min(max(index, 0), pins.count - 1)
+    func movePin(_ id: UUID, to index: Int, among visibleIDs: [UUID]) {
+        let visible = Set(visibleIDs)
+        let slots = pins.indices.filter { visible.contains(pins[$0].id) }
+        var entries = slots.map { pins[$0] }
+        guard entries.map(\.id) == visibleIDs, let source = visibleIDs.firstIndex(of: id) else { return }
+        let destination = min(max(index, 0), entries.count - 1)
         guard source != destination else { return }
-        updatePins {
-            let pin = $0.remove(at: source)
-            $0.insert(pin, at: destination)
+        let entry = entries.remove(at: source)
+        entries.insert(entry, at: destination)
+        updatePins { pins in
+            for (slot, item) in zip(slots, entries) { pins[slot] = item }
         }
     }
 

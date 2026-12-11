@@ -157,7 +157,7 @@ final class AppsPinnedItems {
         let pins = visiblePinIDs
         guard acceptsMenuActions, let index = pins.firstIndex(of: id),
               pins.indices.contains(index + offset) else { return }
-        updatePins(reveal: id) { $0.swapPins(id, pins[index + offset]) }
+        updatePins(reveal: id) { $0.movePin(id, to: index + offset, among: pins) }
     }
 
     private func updatePins(reveal: UUID? = nil, _ update: (AppsMenuStore) -> Void) {
@@ -190,20 +190,20 @@ final class AppsPinnedItems {
 
     func beginDrag(_ id: UUID, frames: [UUID: CGRect]) -> Drag? {
         let order = visiblePinIDs
-        guard order.count > 1, let pin = store.pins.first(where: { $0.id == id }) else { return nil }
+        guard order.count > 1, order.contains(id), let pin = store.pins.first(where: { $0.id == id }) else { return nil }
         return Drag(source: id, order: order, frames: frames, canGroup: pin.name == nil && pin.applicationIDs.count == 1)
     }
 
     func finishDrag(_ drag: Drag, drop: Drop?) {
+        guard acceptsMenuActions, visiblePinIDs == drag.order else { return }
         let id = drag.source
         switch drop {
         case .group(let target):
             updatePins { $0.groupPin(id, into: target) }
-        case .insert(let target, let after):
-            let order = store.pins.map(\.id).filter { $0 != id }
-            if let index = drag.insertionIndex(in: order, beside: target, after: after) {
-                updatePins { $0.movePin(id, to: index) }
-            }
+        case .insert:
+            let order = preview(drag, drop: drop)
+            guard order != drag.order, let index = order.firstIndex(of: id) else { return }
+            updatePins { $0.movePin(id, to: index, among: drag.order) }
         case nil:
             break
         }
