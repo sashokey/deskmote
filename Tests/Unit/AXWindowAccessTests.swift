@@ -1227,17 +1227,17 @@ final class AppTrackerReadSemanticsTests: XCTestCase {
         XCTAssertEqual(reader.readCount, 2)
     }
 
-    func testFrontmostPollUsesTimedBackgroundReader() async {
+    func testFrontmostRefreshUsesTimedBackgroundReader() async {
         let reader = ControlledAppTrackerReader(result: .success([]))
         let tracker = AppTracker(
             reader: reader,
             processProvider: FixedAppTrackerProcessProvider(pid: pid),
             cgSnapshotProvider: { Self.emptyCGSnapshot() },
-            onScreenWindowIDsProvider: { [] }
+            onScreenWindowIDsProvider: { [] }, frontmostPIDProvider: { [pid] in pid }
         )
         tracker.installFixtureForTesting(makeApp())
 
-        tracker.scheduleFrontmostPollForTesting(pid: pid)
+        tracker.refreshFrontmostWindow()
 
         await waitUntil { reader.readCount == 1 }
         XCTAssertEqual(reader.untimedReadCount, 0)

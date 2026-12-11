@@ -26,7 +26,7 @@ enum InventoryReconcileSource: String, Codable {
     case windowDestroyed
     case focusChanged
     case titleChanged
-    case frontmostPoll
+    case frontmostRefresh
     case periodicReconcile
     case absenceProbe
 }
@@ -232,7 +232,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         var prioritizesCreationRead = false
 
         var isBackground: Bool {
-            source == .frontmostPoll || source == .absenceProbe || source == .periodicReconcile
+            source == .frontmostRefresh || source == .absenceProbe || source == .periodicReconcile
         }
 
         mutating func merge(_ newer: Self) {
@@ -317,11 +317,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         let nextReadUptime: TimeInterval?
     }
 
-    private struct FrontmostProbe: Sendable {
-        let windowIDs: Set<CGWindowID>?
-    }
-
-    private static let reconcileInterval: TimeInterval = 5
     private static let inventoryRetryDelays: [TimeInterval] = [0.5, 1, 2]
     private nonisolated static let overlapRetryDelay: Duration = .milliseconds(100)
 
@@ -336,8 +331,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     private var overlapInvalidatedAt: ContinuousClock.Instant?
     private var nextOverlapRevision: UInt64 = 0
     private var inventoryTimeouts: [pid_t: InventoryTimeout] = [:]
-    private var frontmostProbeIDs: [pid_t: Set<CGWindowID>] = [:]
-    private var frontmostProbePending = false
     private var pendingPeriodicSnapshot: (token: UInt64, onScreenIDs: Set<CGWindowID>)?
     private struct FocusForeground {
         let pid: pid_t?
@@ -570,8 +563,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         activeFinderCreationRetries.removeAll()
         overlapRecoveries.removeAll()
         inventoryTimeouts.removeAll()
-        frontmostProbeIDs.removeAll()
-        frontmostProbePending = false
         pendingPeriodicSnapshot = nil
         focusRevisions.removeAll()
         focusInvalidatedAt.removeAll()
@@ -1989,7 +1980,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
             Task { @MainActor [weak self] in
                 guard let self, self.work.isCurrent(generation) else { return }
                 self.cachedFrontmostPID = pid
-                self.resumeDeferredInventoryEvents(isPeriodic: true, processes: self.trackedFrontmostPIDs(pid))
+                self.resumeDeferredInventoryEvents(processes: self.trackedFrontmostPIDs(pid))
                 self.handleAppActivated(app)
             }
         })
@@ -2063,7 +2054,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         if launch.admittedFirstWindow {
             let foreground = refreshFocusForeground()
             guard foreground.pid == pid else {
-                finishLaunchObservation(pid: pid, focusOutcome: "foreground-changed")
+                finishLaunchObservation(pid: pid)
                 return
             }
             requestFocusedWindowRead(pid: pid, refreshSystemFocus: false, foreground: foreground)
@@ -2074,7 +2065,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
                                                             requestsInventory: false))
     }
 
-    private func finishLaunchObservation(pid: pid_t, focusOutcome: String? = nil) {
+    private func finishLaunchObservation(pid: pid_t) {
         guard let launch = launchObservations.removeValue(forKey: pid) else { return }
         for retry in launch.retries.values { retry.cancel() }
     }
@@ -2095,14 +2086,14 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
               let app = apps[pid], app.processGeneration == processGeneration(launch.identity), !app.isHidden,
               let seat = app.windowsByID[windowID], seat.isFocused, !seat.isMinimized,
               seat.actionTarget?.element == element, destroyedWindows[pid]?[windowID] == nil else { return false }
-        finishLaunchObservation(pid: pid, focusOutcome: "exact-focus")
+        finishLaunchObservation(pid: pid)
         return true
     }
 
     private func finishExhaustedLaunchFocus(pid: pid_t) {
         guard let launch = launchObservations[pid], launch.receivedLaunch, launch.admittedFirstWindow, launch.retries.isEmpty,
               pendingFocusReads[pid] == nil, !hasActiveInventoryRead(pid: pid) else { return }
-        finishLaunchObservation(pid: pid, focusOutcome: "retry-budget-exhausted")
+        finishLaunchObservation(pid: pid)
     }
 
     private func handleAppActivated(_ app: NSRunningApplication) {
@@ -2157,7 +2148,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         trailingEventReads.removeValue(forKey: pid)
         cancelFinderCreationRetry(pid: pid)
         inventoryTimeouts.removeValue(forKey: pid)
-        frontmostProbeIDs.removeValue(forKey: pid)
         focusRevisions.removeValue(forKey: pid)
         focusInvalidatedAt.removeValue(forKey: pid)
         confirmedFocus.removeValue(forKey: pid)
@@ -2852,16 +2842,14 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     private func scheduleEventRead(
         pid: pid_t,
         source: InventoryReconcileSource,
-        frontmostProbe: FrontmostProbe? = nil,
         isPeriodic: Bool = false
     ) {
-        scheduleEventRead(pid: pid, intent: EventReadIntent(source: source), frontmostProbe: frontmostProbe, isPeriodic: isPeriodic)
+        scheduleEventRead(pid: pid, intent: EventReadIntent(source: source), isPeriodic: isPeriodic)
     }
 
     private func scheduleEventRead(
         pid: pid_t,
         intent incoming: EventReadIntent,
-        frontmostProbe: FrontmostProbe? = nil,
         isPeriodic: Bool = false
     ) {
         guard work.isActive, let app = apps[pid] else { return }
@@ -2910,7 +2898,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         )
         pendingEventReads[pid] = request
         let reader = self.reader
-        launchEventRead(pid: pid, request: request, frontmostProbe: frontmostProbe) { cancellation in
+        launchEventRead(pid: pid, request: request) { cancellation in
             if readsCreationDirectly {
                 let windows = reader.createdWindows(forPID: pid, elements: request.intent.createdElements,
                                                     messagingTimeout: 0.1, cancellation: cancellation)
@@ -2927,7 +2915,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         }
     }
 
-    private func launchEventRead(pid: pid_t, request: PendingEventRead, frontmostProbe: FrontmostProbe? = nil,
+    private func launchEventRead(pid: pid_t, request: PendingEventRead,
                                  read: @escaping @Sendable (OperationCancellation) -> EventAXRead?) {
         let cgSnapshotProvider = self.cgSnapshotProvider
         let probeProvider = self.onScreenWindowIDsProvider
@@ -2959,12 +2947,11 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
                     return CGSnapshotAcquisition(snapshot: cgSnapshotProvider(), probeIDs: probe, fresh: true, ticket: ticket)
                 }
                 let acquisition: CGSnapshotAcquisition?
-                let verdict = request.absenceProbes.isEmpty && frontmostProbe == nil
+                let verdict = request.absenceProbes.isEmpty
                     ? CGSnapshotReuseDecision.decideBeforeProbe(ticket.input) : .captureWithoutProbe
                 switch verdict {
                 case .captureWithoutProbe:
-                    let probe = frontmostProbe?.windowIDs == nil ? nil : probeProvider()
-                    acquisition = captureFreshCG(probe: probe)
+                    acquisition = captureFreshCG(probe: nil)
                 case .captureAndPrime:
                     acquisition = captureFreshCG(probe: probeProvider())
                 case .probeThenCompare:
@@ -3008,7 +2995,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
                     request: request,
                     result: result,
                     cgSnapshot: superseded ? acquisition.snapshot : self.currentCGSnapshot(acquisition.snapshot),
-                    frontmostProbeIDs: acquisition.probeIDs,
                     absenceEvidence: landedEvidence
                 )
             }
@@ -3423,7 +3409,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         request: PendingEventRead,
         result: EventAXRead,
         cgSnapshot: AppTrackerCGWindowSnapshot,
-        frontmostProbeIDs probeIDs: Set<CGWindowID>?,
         absenceEvidence: [AbsentSeatProbeEvidence] = []
     ) {
         let landing = landEventRead(
@@ -3446,12 +3431,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
                 }
                 deferEventRead(pid: pid, mergingOlder: retry)
             }
-            if result.inventory?.isSuccess == true, !cgSnapshot.captureFailed, let probeIDs {
-                frontmostProbeIDs[pid] = probeIDs
-            } else if result.inventory != nil, request.intent.source == .frontmostPoll {
-                frontmostProbeIDs.removeValue(forKey: pid)
-            }
-            let onScreenChanged = request.intent.source == .frontmostPoll && !cgSnapshot.captureFailed
+            let onScreenChanged = request.intent.source == .frontmostRefresh && !cgSnapshot.captureFailed
                 && cgSnapshot.onScreenWindowIDs != lastOnScreenCGIDs
             if seatsChanged || onScreenChanged {
                 rebuildSnapshot(onScreenCGIDs: cgSnapshot.captureFailed ? lastOnScreenCGIDs : cgSnapshot.onScreenWindowIDs)
@@ -3505,16 +3485,15 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         }
     }
 
-    private func resumeDeferredInventoryEvents(isPeriodic: Bool, processes: [pid_t]? = nil) {
+    private func resumeDeferredInventoryEvents(processes: [pid_t]? = nil) {
         guard !trailingEventReads.isEmpty else { return }
         let now = uptimeProvider()
         for pid in processes ?? Array(trailingEventReads.keys)
             where pendingEventReads[pid] == nil {
             guard let trailing = trailingEventReads[pid],
                   activeFinderCreationRetries[pid] == nil || !trailing.createdElements.isEmpty else { continue }
-            if inventoryTimeouts[pid]?.nextReadUptime.map({ now >= $0 }) ?? isPeriodic {
-                consumeTrailingEventRead(pid: pid, isPeriodic: isPeriodic)
-            }
+            if let nextRead = inventoryTimeouts[pid]?.nextReadUptime, now < nextRead { continue }
+            consumeTrailingEventRead(pid: pid, isPeriodic: true)
         }
     }
 
@@ -3548,12 +3527,8 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
 
     private func observeFocusForeground(_ pid: pid_t?) {
         guard pid != focusForegroundPID else { return }
-        if let previous = focusForegroundPID, let launch = launchObservations[previous],
-           launch.admittedFirstWindow, !launch.receivedLaunch {
-            finishLaunchObservation(pid: previous)
-        }
         if let previous = focusForegroundPID, launchObservations[previous]?.admittedFirstWindow == true {
-            finishLaunchObservation(pid: previous, focusOutcome: "foreground-changed")
+            finishLaunchObservation(pid: previous)
         }
         if let pid, focusForegroundPID != nil {
             confirmedFocus.removeValue(forKey: pid)
@@ -3572,35 +3547,12 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         let foreground = refreshFocusForeground()
         guard let pid = foreground.pid else { return }
         let processes = trackedFrontmostPIDs(pid)
-        resumeDeferredInventoryEvents(isPeriodic: true, processes: processes)
+        resumeDeferredInventoryEvents(processes: processes)
         requestSystemFocusedWindowRead(foreground: foreground)
         for tracked in processes {
             observers[tracked]?.start()
             requestFocusedWindowRead(pid: tracked, refreshSystemFocus: false, foreground: foreground)
-            scheduleEventRead(pid: tracked, source: .frontmostPoll)
-        }
-    }
-
-    func pollFrontmostApp() {
-        guard work.isActive else { return }
-        resumeDeferredInventoryEvents(isPeriodic: false)
-        let foreground = refreshFocusForeground()
-        guard let pid = foreground.pid else { return }
-        let hasHelperFamily = systemFocusFamily(frontmostPID: pid) != nil
-        if hasHelperFamily { requestSystemFocusedWindowRead(invalidate: false, foreground: foreground) }
-        guard !frontmostProbePending, apps[pid] != nil || hasHelperFamily else { return }
-        frontmostProbePending = true
-        let probeProvider = onScreenWindowIDsProvider
-        work.launch(priority: .utility) { [weak self] generation in
-            guard let probe = await AsyncWorkScope.performBlocking(on: .global(qos: .utility), operation: {
-                FrontmostProbe(windowIDs: probeProvider())
-            }) else { return }
-            await MainActor.run { [weak self] in
-                guard let self, self.work.isCurrent(generation) else { return }
-                self.frontmostProbePending = false
-                guard self.focusForegroundRevision == foreground.revision else { return }
-                self.scheduleFrontmostPoll(pid: pid, probe: probe)
-            }
+            scheduleEventRead(pid: tracked, source: .frontmostRefresh)
         }
     }
 
@@ -3611,19 +3563,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
             tracked.append(helper)
         }
         return tracked
-    }
-
-    private func scheduleFrontmostPoll(pid: pid_t, probe: FrontmostProbe) {
-        let now = uptimeProvider()
-        for tracked in trackedFrontmostPIDs(pid) where !hasActiveInventoryRead(pid: tracked) {
-            let gate = gateStates[tracked]
-            let changed = probe.windowIDs == nil || frontmostProbeIDs[tracked] != probe.windowIDs
-            let refreshDue = now - (gate?.lastFullReadUptime ?? -.infinity) >= Self.reconcileInterval
-            if changed || refreshDue || gate?.dirty == true || inventoryTimeouts[tracked] != nil
-                || hasDueAbsenceProbe(pid: tracked) {
-                scheduleEventRead(pid: tracked, source: .frontmostPoll, frontmostProbe: probe)
-            }
-        }
     }
 
     private func reconcile() {
@@ -3681,7 +3620,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
 
     private func schedulePeriodicBatchRead(cgSnapshot: AppTrackerCGWindowSnapshot, timeout: TimeInterval) {
         guard work.isActive else { return }
-        resumeDeferredInventoryEvents(isPeriodic: true)
+        resumeDeferredInventoryEvents()
         for observer in observers.values { observer.start() }
         var batch: [(pid: pid_t, request: QueuedPeriodicRead)] = []
         for pid in appOrder {
@@ -4223,12 +4162,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
 
     func scheduleEventReadForTesting(pid: pid_t, source: InventoryReconcileSource) {
         scheduleEventRead(pid: pid, source: source)
-    }
-
-    func scheduleFrontmostPollForTesting(pid: pid_t) {
-        resumeDeferredInventoryEvents(isPeriodic: false)
-        requestSystemFocusedWindowRead(invalidate: false)
-        scheduleFrontmostPoll(pid: pid, probe: FrontmostProbe(windowIDs: onScreenWindowIDsProvider()))
     }
 
     func minimizeForTesting(pid: pid_t, cgWindowID: CGWindowID) {

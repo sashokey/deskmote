@@ -195,7 +195,7 @@ final class InventoryReadRegression: XCTestCase {
         tracker.installFixtureForTesting(seeded)
         tracker.rebuildSnapshotForTesting()
 
-        tracker.scheduleEventReadForTesting(pid: pid, source: .frontmostPoll)
+        tracker.scheduleEventReadForTesting(pid: pid, source: .frontmostRefresh)
         let deadline = ProcessInfo.processInfo.systemUptime + 2
         while tracker.hasPendingEventReadForTesting(pid: pid), ProcessInfo.processInfo.systemUptime < deadline {
             try? await Task.sleep(for: .milliseconds(1))
@@ -218,12 +218,12 @@ final class InventoryReadRegression: XCTestCase {
         seeded.processGeneration = ProcessGeneration(timeval(tv_sec: 1, tv_usec: 0))
         tracker.installFixtureForTesting(seeded)
         tracker.rebuildSnapshotForTesting()
-        tracker.scheduleEventReadForTesting(pid: pid, source: .frontmostPoll)
+        tracker.scheduleEventReadForTesting(pid: pid, source: .frontmostRefresh)
         XCTAssertNotNil(tracker.fixtureAppForTesting(pid: pid)?.windowsByID[77])
         XCTAssertNil(tracker.fixtureAppForTesting(pid: pid)?.windowsByID[88])
         XCTAssertFalse(tracker.hasPendingEventReadForTesting(pid: pid))
         provider.generation.withLock { $0 = ProcessGeneration(timeval(tv_sec: 1, tv_usec: 0)) }
-        tracker.scheduleEventReadForTesting(pid: pid, source: .frontmostPoll)
+        tracker.scheduleEventReadForTesting(pid: pid, source: .frontmostRefresh)
         let deadline = ContinuousClock.now + .seconds(2)
         while tracker.hasPendingEventReadForTesting(pid: pid), ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(1))
@@ -239,7 +239,7 @@ final class InventoryReadRegression: XCTestCase {
         seeded.processGeneration = ProcessGeneration(timeval(tv_sec: 1, tv_usec: 1))
         tracker.installFixtureForTesting(seeded)
         tracker.rebuildSnapshotForTesting()
-        tracker.scheduleEventReadForTesting(pid: pid, source: .frontmostPoll)
+        tracker.scheduleEventReadForTesting(pid: pid, source: .frontmostRefresh)
         XCTAssertNil(tracker.fixtureAppForTesting(pid: pid))
         XCTAssertTrue(tracker.snapshot.windows.isEmpty)
     }

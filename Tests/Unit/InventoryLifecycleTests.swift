@@ -844,13 +844,13 @@ final class InventoryLifecycleTests: XCTestCase {
         await wait { active(0, "tabgrp-browser-c") && !active(0, "tabgrp-editor-a") }
         tracker.setFrontmostPIDForTesting(-41000)
         desktop.state.withLock { $0.focused = 1002 }
-        tracker.scheduleFrontmostPollForTesting(pid: -41000)
+        tracker.scheduleEventReadForTesting(pid: -41000, source: .frontmostRefresh)
         for task in tracker.pendingInventoryWorkForTesting { await task.value }
         await wait { active(1, "tabgrp-editor-b") && !active(0, "tabgrp-browser-c") }
         let gate = FocusInventoryGate()
         desktop.state.withLock { $0.beforeRead = { gate.read($0) } }
         uptime.withLock { $0 += 5 }
-        tracker.scheduleFrontmostPollForTesting(pid: -41000)
+        tracker.scheduleEventReadForTesting(pid: -41000, source: .frontmostRefresh)
         await wait { gate.state.withLock { $0.entered.contains(0) } }
         let oldRead = tracker.pendingInventoryWorkForTesting
         defer { gate.gates.forEach { $0.signal() } }
@@ -947,7 +947,7 @@ final class InventoryLifecycleTests: XCTestCase {
             tracker.installFixtureForTesting(AppEntry(pid: -41000, bundleIdentifier: "test.SettingsApp", appName: "SettingsApp",
                 activationPolicy: .regular, executablePath: nil, windowsByID: [:], windowOrder: [], isHidden: false))
             defer { tracker.stop() }
-            tracker.scheduleFrontmostPollForTesting(pid: -41000)
+            tracker.scheduleEventReadForTesting(pid: -41000, source: .frontmostRefresh)
             for task in tracker.pendingInventoryWorkForTesting { await task.value }
             let windows = StripItem.openWindows(from: tracker.snapshot)
             XCTAssertEqual(windows.count, sample.count, "modal=\(String(describing: sample.modal)) topLevel=\(sample.topLevel) subrole=\(sample.subrole)")
@@ -1023,7 +1023,7 @@ final class InventoryLifecycleTests: XCTestCase {
             defer { tracker.stop() }
             tracker.installFixtureForTesting(AppEntry(pid: -41000, bundleIdentifier: "test.Renderer", appName: "Renderer",
                 activationPolicy: .regular, executablePath: nil, windowsByID: [:], windowOrder: [], isHidden: false))
-            tracker.scheduleFrontmostPollForTesting(pid: -41000)
+            tracker.scheduleEventReadForTesting(pid: -41000, source: .frontmostRefresh)
             await drainInventory(tracker)
             XCTAssertTrue(tracker.snapshot.windows.isEmpty, rejection)
         }
@@ -1050,7 +1050,7 @@ final class InventoryLifecycleTests: XCTestCase {
             defer { tracker.stop() }
             tracker.installFixtureForTesting(AppEntry(pid: -41000, bundleIdentifier: "test.Renderer", appName: "Renderer",
                 activationPolicy: policy, executablePath: nil, windowsByID: [:], windowOrder: [], isHidden: false))
-            tracker.scheduleFrontmostPollForTesting(pid: -41000)
+            tracker.scheduleEventReadForTesting(pid: -41000, source: .frontmostRefresh)
             await drainInventory(tracker)
             XCTAssertEqual(tracker.snapshot.windows.count, focused ? 1 : 0)
         }
@@ -1076,7 +1076,7 @@ final class InventoryLifecycleTests: XCTestCase {
             defer { tracker.stop() }
             tracker.installFixtureForTesting(AppEntry(pid: -41000, bundleIdentifier: "test.Renderer", appName: "Renderer",
                 activationPolicy: .regular, executablePath: nil, windowsByID: [:], windowOrder: [], isHidden: false))
-            tracker.scheduleFrontmostPollForTesting(pid: -41000)
+            tracker.scheduleEventReadForTesting(pid: -41000, source: .frontmostRefresh)
             await drainInventory(tracker)
             let originalID = try XCTUnwrap(tracker.snapshot.windows.values.first?.id)
             for focused: CGWindowID in [1002, 1001, 1002] {
@@ -1111,7 +1111,7 @@ final class InventoryLifecycleTests: XCTestCase {
             defer { tracker.stop() }
             tracker.installFixtureForTesting(AppEntry(pid: pid, bundleIdentifier: "test.Renderer", appName: "Renderer",
                 activationPolicy: .regular, executablePath: nil, windowsByID: [:], windowOrder: [], isHidden: false))
-            tracker.scheduleFrontmostPollForTesting(pid: pid)
+            tracker.scheduleEventReadForTesting(pid: pid, source: .frontmostRefresh)
             await drainInventory(tracker)
             XCTAssertEqual(tracker.snapshot.windows.count, 1)
             XCTAssertEqual(AXElementCache.shared.containsForTesting(pid: pid, cgWindowID: 2001), true)
@@ -1122,7 +1122,7 @@ final class InventoryLifecycleTests: XCTestCase {
             }
             if outcome == "unreadChild" { desktop.state.withLock { $0.unreadInventories.insert(pid) } }
             uptime.withLock { $0 += 5 }
-            tracker.scheduleFrontmostPollForTesting(pid: pid)
+            tracker.scheduleEventReadForTesting(pid: pid, source: .frontmostRefresh)
             await drainInventory(tracker)
             let detached = outcome == "child" || outcome == "unreadChild"
             XCTAssertEqual(tracker.snapshot.windows.count, detached ? 0 : 1, outcome)
@@ -1131,7 +1131,7 @@ final class InventoryLifecycleTests: XCTestCase {
                 current.withLock { $0 = original }
                 desktop.state.withLock { $0.unreadInventories.remove(pid) }
                 uptime.withLock { $0 += 5 }
-                tracker.scheduleFrontmostPollForTesting(pid: pid)
+                tracker.scheduleEventReadForTesting(pid: pid, source: .frontmostRefresh)
                 await drainInventory(tracker)
                 XCTAssertEqual(tracker.snapshot.windows.count, 1, "A detached root must return without a destroy tombstone")
             }
@@ -1156,7 +1156,7 @@ final class InventoryLifecycleTests: XCTestCase {
         defer { tracker.stop() }
         tracker.installFixtureForTesting(AppEntry(pid: -41000, bundleIdentifier: "test.Renderer", appName: "Renderer",
             activationPolicy: .regular, executablePath: nil, windowsByID: [:], windowOrder: [], isHidden: false))
-        tracker.scheduleFrontmostPollForTesting(pid: -41000)
+        tracker.scheduleEventReadForTesting(pid: -41000, source: .frontmostRefresh)
         await drainInventory(tracker)
         XCTAssertEqual(tracker.snapshot.windows.count, 1)
         desktop.state.withLock { $0.focused = nil; $0.windows[1001]?.status = .minimized }
@@ -1165,7 +1165,7 @@ final class InventoryLifecycleTests: XCTestCase {
                 windowIDsByPID: [-41000: [1001]], alphaByWindowID: [1001: 1], parentWindowIDs: [1001: 0])
         }
         uptime.withLock { $0 += 5 }
-        tracker.scheduleFrontmostPollForTesting(pid: -41000)
+        tracker.scheduleEventReadForTesting(pid: -41000, source: .frontmostRefresh)
         await drainInventory(tracker)
         XCTAssertEqual(tracker.snapshot.windows.values.first?.status, .minimized)
         XCTAssertEqual(tracker.fixtureAppForTesting(pid: -41000)?.windowsByID[1001]?.isMinimized, true)
@@ -1200,7 +1200,7 @@ final class InventoryLifecycleTests: XCTestCase {
             windowOrder: [1001], isHidden: false))
         tracker.setFrontmostPIDForTesting(-41000)
         tracker.rebuildSnapshotForTesting(onScreenCGIDs: [1001, 1002])
-        tracker.scheduleEventReadForTesting(pid: -41000, source: .frontmostPoll)
+        tracker.scheduleEventReadForTesting(pid: -41000, source: .frontmostRefresh)
         await waitForFocus { gate.state.withLock { $0.heldFirst } }
         let old = tracker.pendingInventoryWorkForTesting
         desktop.state.withLock { $0.focused = 1002 }
@@ -1259,7 +1259,7 @@ final class InventoryLifecycleTests: XCTestCase {
         let desktop = FamilyFocusAccessibility()
         let tracker = await familyFocusTracker(desktop)
         defer { tracker.stop() }
-        tracker.scheduleFrontmostPollForTesting(pid: -41000)
+        tracker.refreshFrontmostWindow()
         await drainInventory(tracker)
         assertFamilyActions(tracker, active: 1001)
         XCTAssertTrue(desktop.desktop.state.withLock { $0.writes.isEmpty })
@@ -1339,7 +1339,7 @@ final class InventoryLifecycleTests: XCTestCase {
         defer { release.signal(); tracker.stop() }
         tracker.setFrontmostPIDForTesting(-44000)
         desktop.state.withLock { $0.systemError = .cannotComplete }
-        tracker.scheduleFrontmostPollForTesting(pid: -44000)
+        tracker.refreshFrontmostWindow()
         await drainInventory(tracker)
         assertFamilyActions(tracker, active: 3000)
 
@@ -1396,24 +1396,27 @@ final class InventoryLifecycleTests: XCTestCase {
         assertFamilyActions(tracker, active: 3000)
     }
 
-    func testUnreadSystemFocusPollRefreshesTheLocalHelperWindowWithoutInventoryOrFocusEvents() async {
+    func testPeriodicReconcileRefreshesLocalHelperFocusWithoutUnneededInventoryReads() async {
         let desktop = FamilyFocusAccessibility(additionalHelperWindow: true)
         let tracker = await familyFocusTracker(desktop, frontmostPIDProvider: { -44000 })
         defer { tracker.stop() }
         tracker.setFrontmostPIDForTesting(-44000)
+        for app in FamilyRunningApplication.family {
+            tracker.setObserverActiveForTesting(pid: app.processIdentifier, active: true)
+        }
         desktop.state.withLock { $0.systemError = .cannotComplete }
-        tracker.scheduleFrontmostPollForTesting(pid: -44000)
+        tracker.runPeriodicReconcileForTesting()
         await drainInventory(tracker)
         assertFamilyActions(tracker, active: 3000, windowCount: 4)
         let inventoryReads = desktop.state.withLock { $0.inventoryReads }
 
         desktop.state.withLock { $0.localFocusUnavailable = true }
-        tracker.scheduleFrontmostPollForTesting(pid: -44000)
+        tracker.runPeriodicReconcileForTesting()
         await drainInventory(tracker)
         assertFamilyActions(tracker, active: 3000, windowCount: 4)
 
         desktop.state.withLock { $0.localFocusUnavailable = false; $0.localFocusedHelperWindow = 3001 }
-        tracker.scheduleFrontmostPollForTesting(pid: -44000)
+        tracker.runPeriodicReconcileForTesting()
         await drainInventory(tracker)
         assertFamilyActions(tracker, active: 3001, windowCount: 4)
         XCTAssertEqual(desktop.state.withLock { $0.inventoryReads }, inventoryReads)
@@ -1446,7 +1449,7 @@ final class InventoryLifecycleTests: XCTestCase {
     }
 
     func testLiveHelperForegroundCanRecoverAMissedActivationFromTheCachedHost() async {
-        for poll in [false, true] {
+        for refresh in [false, true] {
             let desktop = FamilyFocusAccessibility()
             let frontmost = Mutex<pid_t>(-41000)
             let tracker = await familyFocusTracker(desktop, frontmostPIDProvider: { frontmost.withLock { $0 } })
@@ -1455,7 +1458,7 @@ final class InventoryLifecycleTests: XCTestCase {
             desktop.state.withLock { $0.systemError = .cannotComplete }
 
             frontmost.withLock { $0 = -44000 }
-            if poll { tracker.pollFrontmostApp() }
+            if refresh { tracker.refreshFrontmostWindow() }
             else { tracker.handleFocusedWindowChanged(pid: -44000) }
             await drainInventory(tracker)
             assertFamilyActions(tracker, active: 3000)
@@ -1611,7 +1614,7 @@ final class InventoryLifecycleTests: XCTestCase {
         XCTAssertFalse(desktop.state.withLock { $0.usedMainThread })
     }
 
-    func testStableHelperFocusPollingDoesNotRepublishOrClearTheActiveSnapshot() async {
+    func testStablePeriodicHelperFocusDoesNotRepublishOrClearTheActiveSnapshot() async {
         let desktop = FamilyFocusAccessibility()
         desktop.state.withLock { $0.focused = 3000 }
         let tracker = await familyFocusTracker(desktop)
@@ -1621,7 +1624,7 @@ final class InventoryLifecycleTests: XCTestCase {
         let subscription = tracker.$snapshot.sink { _ in publications += 1 }
         defer { subscription.cancel() }
         for _ in 0..<5 {
-            tracker.scheduleFrontmostPollForTesting(pid: -41000)
+            tracker.runPeriodicReconcileForTesting()
             await drainInventory(tracker)
             assertFamilyActions(tracker, active: 3000)
         }
@@ -1944,7 +1947,7 @@ final class InventoryLifecycleTests: XCTestCase {
                        ProcessGeneration(timeval(tv_sec: 10, tv_usec: 1)))
     }
 
-    func testFrontmostHostPollingRefreshesItsOwnedHelper() async {
+    func testFrontmostHostRefreshIncludesItsOwnedHelper() async {
         let reader = AdmissionWindowReader()
         let process = OwnedApplicationProcess()
         let tracker = ownedTracker(reader: reader, process: process)
@@ -1953,7 +1956,7 @@ final class InventoryLifecycleTests: XCTestCase {
         for task in tracker.pendingInventoryWorkForTesting { await task.value }
         tracker.setFrontmostPIDForTesting(-43000)
         reader.state.withLock { $0.focused = true }
-        tracker.scheduleFrontmostPollForTesting(pid: -43000)
+        tracker.refreshFrontmostWindow()
         for task in tracker.pendingInventoryWorkForTesting { await task.value }
         XCTAssertEqual(tracker.snapshot.windows.values.first?.status, .active)
         XCTAssertEqual(reader.state.withLock { $0.reads }, 2)
@@ -2528,7 +2531,7 @@ final class InventoryLifecycleTests: XCTestCase {
             }
             if inventory == .retryDeferred {
                 let reads = fixture.inventoryReads
-                fixture.tracker.scheduleFrontmostPollForTesting(pid: pid)
+                fixture.tracker.scheduleEventReadForTesting(pid: pid, source: .frontmostRefresh)
                 await drainInventory(fixture.tracker)
                 XCTAssertEqual(fixture.inventoryReads, reads + 1)
             }
@@ -2556,7 +2559,7 @@ final class InventoryLifecycleTests: XCTestCase {
 
             fixture.desktop.state.withLock { _ = $0.unreadInventories.remove(pid) }
             fixture.uptime += 15
-            fixture.tracker.scheduleFrontmostPollForTesting(pid: pid)
+            fixture.tracker.scheduleEventReadForTesting(pid: pid, source: .frontmostRefresh)
             await drainInventory(fixture.tracker)
             XCTAssertEqual(fixture.tracker.snapshot.orderedWindowIDs, [first, second])
             XCTAssertEqual(fixture.tracker.snapshot.windows[second]?.actionIdentity, background.actionIdentity)
@@ -3561,18 +3564,15 @@ final class InventoryLifecycleTests: XCTestCase {
         XCTAssertEqual(fixture.tracker.snapshot.orderedWindowIDs, [exact])
         XCTAssertEqual(fixture.inventoryReads, 1)
         fixture.uptime = 100.49
-        fixture.tracker.scheduleFrontmostPollForTesting(pid: -49900)
+        fixture.tracker.runPeriodicBatchForTesting(cgSnapshot: .failed)
         await drainInventory(fixture.tracker)
         XCTAssertEqual(fixture.inventoryReads, 1)
         fixture.uptime = 100.5
-        fixture.tracker.scheduleFrontmostPollForTesting(pid: -49900)
+        fixture.tracker.runPeriodicBatchForTesting(cgSnapshot: .failed)
         await drainInventory(fixture.tracker)
         XCTAssertEqual(fixture.tracker.snapshot.orderedWindowIDs, [exact, preAttach])
         XCTAssertEqual(fixture.inventoryReads, 2)
-        fixture.uptime = 101
-        fixture.tracker.scheduleFrontmostPollForTesting(pid: -49900)
-        await drainInventory(fixture.tracker)
-        XCTAssertEqual(fixture.inventoryReads, 2)
+        XCTAssertFalse(fixture.tracker.hasPendingEventReadForTesting(pid: fixture.app.processIdentifier))
     }
 
     func testLaunchReusesTheObserverAlreadyStartedByActivation() async throws {
@@ -3628,11 +3628,11 @@ final class InventoryLifecycleTests: XCTestCase {
         let reads = fixture.inventoryReads
         for (early, due) in [(100.49, 100.5), (101.49, 101.5), (103.49, 103.5)] {
             fixture.uptime = early
-            fixture.tracker.scheduleFrontmostPollForTesting(pid: fixture.app.processIdentifier)
+            fixture.tracker.scheduleEventReadForTesting(pid: fixture.app.processIdentifier, source: .frontmostRefresh)
             await drainInventory(fixture.tracker)
             let unchanged = fixture.inventoryReads
             fixture.uptime = due
-            fixture.tracker.scheduleFrontmostPollForTesting(pid: fixture.app.processIdentifier)
+            fixture.tracker.scheduleEventReadForTesting(pid: fixture.app.processIdentifier, source: .frontmostRefresh)
             await drainInventory(fixture.tracker)
             XCTAssertEqual(fixture.inventoryReads, unchanged + 1)
         }
@@ -3640,7 +3640,7 @@ final class InventoryLifecycleTests: XCTestCase {
         XCTAssertEqual(fixture.inventoryReads, 4)
         XCTAssertEqual(fixture.tracker.snapshot.orderedWindowIDs, [WindowID(rawValue: "cgw-1001")])
         fixture.uptime = 120
-        fixture.tracker.scheduleFrontmostPollForTesting(pid: fixture.app.processIdentifier)
+        fixture.tracker.scheduleEventReadForTesting(pid: fixture.app.processIdentifier, source: .frontmostRefresh)
         await drainInventory(fixture.tracker)
         XCTAssertEqual(fixture.inventoryReads, 4)
     }

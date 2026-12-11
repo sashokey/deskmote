@@ -757,13 +757,13 @@ final class AppTrackerPeriodicBatchTests: XCTestCase {
 
         uptime.value = 1000.49
         tracker.scheduleEventReadForTesting(pid: pidA, source: .titleChanged)
-        tracker.scheduleFrontmostPollForTesting(pid: pidA)
+        tracker.scheduleEventReadForTesting(pid: pidA, source: .frontmostRefresh)
         tracker.runPeriodicBatchForTesting(cgSnapshot: cgSnapshot())
         await drainInventory(tracker)
         XCTAssertEqual(reader.readCount, 1)
 
         uptime.value = 1000.5
-        tracker.scheduleFrontmostPollForTesting(pid: pidA)
+        tracker.scheduleEventReadForTesting(pid: pidA, source: .frontmostRefresh)
         await drainInventory(tracker)
         XCTAssertEqual(reader.readCount, 2)
 
@@ -778,18 +778,18 @@ final class AppTrackerPeriodicBatchTests: XCTestCase {
         XCTAssertEqual(reader.readCount, 3)
 
         uptime.value = 1003.49
-        tracker.scheduleFrontmostPollForTesting(pid: pidA)
+        tracker.scheduleEventReadForTesting(pid: pidA, source: .frontmostRefresh)
         await drainInventory(tracker)
         XCTAssertEqual(reader.readCount, 3)
 
         uptime.value = 1003.5
-        tracker.scheduleFrontmostPollForTesting(pid: pidA)
+        tracker.scheduleEventReadForTesting(pid: pidA, source: .frontmostRefresh)
         await drainInventory(tracker)
         XCTAssertEqual(reader.readCount, 4)
 
         uptime.value = 1005
         tracker.scheduleEventReadForTesting(pid: pidA, source: .titleChanged)
-        tracker.scheduleFrontmostPollForTesting(pid: pidA)
+        tracker.scheduleEventReadForTesting(pid: pidA, source: .frontmostRefresh)
         await drainInventory(tracker)
         XCTAssertEqual(reader.readCount, 4)
 
@@ -812,7 +812,7 @@ final class AppTrackerPeriodicBatchTests: XCTestCase {
         await drainInventory(tracker)
         uptime.value = 1000.5
         reader.setResult(.success([makeSnapshot(pid: pidA, cgWindowID: cgWindowA, title: "Recovered")]), for: pidA)
-        tracker.scheduleFrontmostPollForTesting(pid: pidA)
+        tracker.scheduleEventReadForTesting(pid: pidA, source: .frontmostRefresh)
         await drainInventory(tracker)
         XCTAssertEqual(tracker.snapshot.windows[WindowID(rawValue: "cgw-77")]?.title, "Recovered")
 
@@ -932,11 +932,12 @@ final class AppTrackerPeriodicBatchTests: XCTestCase {
             cgSnapshotProvider: { counters.noteCapture(); return table?.value ?? snapshot },
             onScreenWindowIDsProvider: { counters.noteProbe(); return probeBox.value },
             cgSnapshotReuseEnabled: usesSnapshotCache,
-            uptimeProvider: { box?.value ?? 1000 }
+            uptimeProvider: { box?.value ?? 1000 },
+            frontmostPIDProvider: { [pidA] in pidA }
         )
     }
 
-    func testQuietFrontmostPollReadsOnlyProbeUntilTheFiveSecondFallback() async {
+    func testExplicitFrontmostRefreshReadsInventoryAndReusesOnlyFreshCG() async {
         let counters = CGCallCounters()
         let uptime = UptimeBox(value: 1000)
         let reader = PeriodicBatchReader(resultsByPID: [
@@ -946,28 +947,27 @@ final class AppTrackerPeriodicBatchTests: XCTestCase {
                                           uptime: uptime, reader: reader)
         defer { tracker.stop() }
         tracker.installFixtureForTesting(makeApp(pid: pidA, cgWindowID: cgWindowA))
+        tracker.setObserverActiveForTesting(pid: pidA, active: true)
 
-        tracker.scheduleFrontmostPollForTesting(pid: pidA)
+        tracker.refreshFrontmostWindow()
         await drainInventory(tracker)
         XCTAssertEqual(reader.readCount, 1)
+        XCTAssertEqual(counters.captures, 1)
+        XCTAssertEqual(counters.probes, 1)
+
+        uptime.value = 1000.5
+        tracker.refreshFrontmostWindow()
+        await drainInventory(tracker)
+        XCTAssertEqual(reader.readCount, 2)
         XCTAssertEqual(counters.captures, 1)
         XCTAssertEqual(counters.probes, 2)
 
-        uptime.value = 1000.5
-        tracker.scheduleFrontmostPollForTesting(pid: pidA)
+        uptime.value = 1002
+        tracker.refreshFrontmostWindow()
         await drainInventory(tracker)
-        uptime.value = 1004.5
-        tracker.scheduleFrontmostPollForTesting(pid: pidA)
-        await drainInventory(tracker)
-        XCTAssertEqual(reader.readCount, 1)
-        XCTAssertEqual(counters.captures, 1)
-        XCTAssertEqual(counters.probes, 4)
-
-        uptime.value = 1005
-        tracker.scheduleFrontmostPollForTesting(pid: pidA)
-        await drainInventory(tracker)
-        XCTAssertEqual(reader.readCount, 2)
-        XCTAssertEqual(counters.probes, 6)
+        XCTAssertEqual(reader.readCount, 3)
+        XCTAssertEqual(counters.captures, 2)
+        XCTAssertEqual(counters.probes, 3)
     }
 
     func testCoalescedBackgroundEventSurvivesInventoryBackoff() async {
@@ -981,12 +981,13 @@ final class AppTrackerPeriodicBatchTests: XCTestCase {
         tracker.scheduleEventReadForTesting(pid: pidA, source: .windowDestroyed)
         await drainInventory(tracker)
         XCTAssertEqual(reader.readCount, 1)
+        XCTAssertTrue(tracker.hasPendingEventReadForTesting(pid: pidA))
         uptime.value = 1000.49
-        tracker.scheduleFrontmostPollForTesting(pid: pidB)
+        tracker.runPeriodicBatchForTesting(cgSnapshot: cgSnapshot())
         await drainInventory(tracker)
         XCTAssertEqual(reader.readCount, 1)
         uptime.value = 1000.5
-        tracker.scheduleFrontmostPollForTesting(pid: pidB)
+        tracker.runPeriodicBatchForTesting(cgSnapshot: cgSnapshot())
         await drainInventory(tracker)
         XCTAssertEqual(reader.readCount, 2)
     }
@@ -1007,11 +1008,12 @@ final class AppTrackerPeriodicBatchTests: XCTestCase {
             reader.releaseOne()
             await drainInventory(tracker)
 
+            XCTAssertTrue(tracker.hasPendingEventReadForTesting(pid: pidA))
             uptime.value = 1000.49
-            tracker.scheduleFrontmostPollForTesting(pid: pidB)
+            tracker.runPeriodicBatchForTesting(cgSnapshot: cgSnapshot())
             XCTAssertEqual(reader.readCount, 1)
             uptime.value = 1000.5
-            tracker.scheduleFrontmostPollForTesting(pid: pidB)
+            tracker.runPeriodicBatchForTesting(cgSnapshot: cgSnapshot())
             reader.releaseOne()
             await drainInventory(tracker)
             XCTAssertEqual(reader.readCount, 2, source.rawValue)
@@ -1020,17 +1022,14 @@ final class AppTrackerPeriodicBatchTests: XCTestCase {
     }
 
     func testUnreadAbsenceOnlyEventDoesNotBecomeAnInventoryRetry() async {
-        let uptime = UptimeBox(value: 1000)
         let reader = PeriodicBatchReader(resultsByPID: [pidA: .unread(.cannotComplete)])
         let tracker = makeCountingTracker(probeBox: ProbeBox(value: []), counters: CGCallCounters(),
-            uptime: uptime, reader: reader)
+            reader: reader)
         defer { tracker.stop() }
         tracker.installFixtureForTesting(makeApp(pid: pidA, cgWindowID: cgWindowA))
         tracker.scheduleEventReadForTesting(pid: pidA, source: .absenceProbe)
         await drainInventory(tracker)
-        uptime.value = 1000.5
-        tracker.scheduleFrontmostPollForTesting(pid: pidB)
-        await drainInventory(tracker)
+        XCTAssertFalse(tracker.hasPendingEventReadForTesting(pid: pidA))
         XCTAssertEqual(reader.readCount, 1)
     }
 
@@ -1109,7 +1108,7 @@ final class AppTrackerPeriodicBatchTests: XCTestCase {
         XCTAssertEqual(layouts.withLock { $0 }, 0)
     }
 
-    func testFrontmostCGChangePromotesTheProbeToAFullRead() async {
+    func testFrontmostRefreshCapturesANewTableWhenOnScreenIDsChange() async {
         let counters = CGCallCounters()
         let probe = ProbeBox(value: [])
         let table = SnapshotBox(value: cgSnapshot())
@@ -1121,25 +1120,26 @@ final class AppTrackerPeriodicBatchTests: XCTestCase {
         tracker.installFixtureForTesting(makeApp(pid: pidA, cgWindowID: cgWindowA))
         tracker.setObserverActiveForTesting(pid: pidA, active: true)
 
-        tracker.scheduleFrontmostPollForTesting(pid: pidA)
+        tracker.refreshFrontmostWindow()
         await drainInventory(tracker)
         XCTAssertEqual(reader.readCount, 1)
         XCTAssertEqual(tracker.snapshot.windows[WindowID(rawValue: "cgw-77")]?.title, "New title")
 
-        tracker.scheduleFrontmostPollForTesting(pid: pidA)
-        await drainInventory(tracker)
-        XCTAssertEqual(reader.readCount, 1)
-        XCTAssertEqual(counters.probes, 3)
-
-        probe.value = [cgWindowA]
-        tracker.scheduleFrontmostPollForTesting(pid: pidA)
+        tracker.refreshFrontmostWindow()
         await drainInventory(tracker)
         XCTAssertEqual(reader.readCount, 2)
+        XCTAssertEqual(counters.captures, 1)
+        XCTAssertEqual(counters.probes, 2)
+
+        probe.value = [cgWindowA]
+        tracker.refreshFrontmostWindow()
+        await drainInventory(tracker)
+        XCTAssertEqual(reader.readCount, 3)
         XCTAssertEqual(counters.captures, 2)
-        XCTAssertEqual(counters.probes, 5)
+        XCTAssertEqual(counters.probes, 3)
     }
 
-    func testFailedFrontmostCGCaptureDoesNotPrimeQuietProbe() async {
+    func testFailedFrontmostCGCaptureDoesNotPrimeReuse() async {
         let counters = CGCallCounters()
         let table = SnapshotBox(value: .failed)
         let reader = PeriodicBatchReader(resultsByPID: [
@@ -1151,23 +1151,23 @@ final class AppTrackerPeriodicBatchTests: XCTestCase {
         tracker.installFixtureForTesting(makeApp(pid: pidA, cgWindowID: cgWindowA))
         tracker.setObserverActiveForTesting(pid: pidA, active: true)
 
-        tracker.scheduleFrontmostPollForTesting(pid: pidA)
+        tracker.refreshFrontmostWindow()
         await drainInventory(tracker)
         XCTAssertEqual(counters.captures, 1)
         table.value = cgSnapshot()
-        tracker.scheduleFrontmostPollForTesting(pid: pidA)
+        tracker.refreshFrontmostWindow()
         await drainInventory(tracker)
         XCTAssertEqual(counters.captures, 2)
         XCTAssertEqual(reader.readCount, 2)
 
-        tracker.scheduleFrontmostPollForTesting(pid: pidA)
+        tracker.refreshFrontmostWindow()
         await drainInventory(tracker)
         XCTAssertEqual(counters.captures, 2)
-        XCTAssertEqual(counters.probes, 5)
-        XCTAssertEqual(reader.readCount, 2)
+        XCTAssertEqual(counters.probes, 3)
+        XCTAssertEqual(reader.readCount, 3)
     }
 
-    func testFullCaptureUsesAProbeTakenAfterAXInsteadOfTheAdmissionProbe() async {
+    func testFrontmostRefreshProbesOnceAfterAX() async {
         let counters = CGCallCounters()
         let currentID = cgWindowA
         let reader = PeriodicBatchReader(resultsByPID: [
@@ -1178,18 +1178,19 @@ final class AppTrackerPeriodicBatchTests: XCTestCase {
             reader: reader, processProvider: BatchFixedProcessProvider(), cgSnapshotProvider: { table },
             onScreenWindowIDsProvider: {
                 counters.noteProbe()
-                return counters.probes == 1 ? [] : [currentID]
+                return reader.readCount == 0 ? [] : [currentID]
             },
-            uptimeProvider: { 1000 }
+            uptimeProvider: { 1000 }, frontmostPIDProvider: { [pidA] in pidA }
         )
         defer { tracker.stop() }
         tracker.installFixtureForTesting(makeApp(pid: pidA, cgWindowID: currentID))
-        tracker.scheduleFrontmostPollForTesting(pid: pidA)
+        tracker.refreshFrontmostWindow()
         await drainInventory(tracker)
+        XCTAssertEqual(counters.probes, 1)
         XCTAssertEqual(tracker.cgSnapshotCacheForTesting()?.probeIDs, [currentID])
     }
 
-    func testUnavailableFrontmostProbeIsDistinctFromAValidEmptySample() async {
+    func testFrontmostRefreshCannotReuseAnEmptyProbeWhenTheNextProbeFails() async {
         let counters = CGCallCounters()
         let probe = ProbeBox(value: [])
         let reader = PeriodicBatchReader(resultsByPID: [
@@ -1198,23 +1199,25 @@ final class AppTrackerPeriodicBatchTests: XCTestCase {
         let tracker = makeCountingTracker(probeBox: probe, counters: counters, reader: reader)
         defer { tracker.stop() }
         tracker.installFixtureForTesting(makeApp(pid: pidA, cgWindowID: cgWindowA))
+        tracker.setObserverActiveForTesting(pid: pidA, active: true)
 
-        tracker.scheduleFrontmostPollForTesting(pid: pidA)
+        tracker.refreshFrontmostWindow()
         await drainInventory(tracker)
-        tracker.scheduleFrontmostPollForTesting(pid: pidA)
-        await drainInventory(tracker)
-        XCTAssertEqual(reader.readCount, 1)
-
-        probe.value = nil
-        tracker.scheduleFrontmostPollForTesting(pid: pidA)
+        tracker.refreshFrontmostWindow()
         await drainInventory(tracker)
         XCTAssertEqual(reader.readCount, 2)
+        XCTAssertEqual(counters.captures, 1)
+
+        probe.value = nil
+        tracker.refreshFrontmostWindow()
+        await drainInventory(tracker)
+        XCTAssertEqual(reader.readCount, 3)
         XCTAssertEqual(counters.captures, 2)
-        XCTAssertEqual(counters.probes, 4)
+        XCTAssertEqual(counters.probes, 3)
     }
 
     private func runEventRead(_ tracker: AppTracker) async {
-        tracker.scheduleEventReadForTesting(pid: pidA, source: .frontmostPoll)
+        tracker.scheduleEventReadForTesting(pid: pidA, source: .frontmostRefresh)
         await waitUntil { !tracker.hasPendingEventReadForTesting(pid: self.pidA) }
     }
 
@@ -1357,7 +1360,7 @@ final class AppTrackerPeriodicBatchTests: XCTestCase {
             tracker.installFixtureForTesting(makeApp(pid: pidB, cgWindowID: cgWindowB))
             tracker.setObserverActiveForTesting(pid: pidA, active: true)
             tracker.setObserverActiveForTesting(pid: pidB, active: true)
-            tracker.scheduleEventReadForTesting(pid: pidB, source: .frontmostPoll)
+            tracker.scheduleEventReadForTesting(pid: pidB, source: .frontmostRefresh)
             await waitUntil { !tracker.hasPendingEventReadForTesting(pid: self.pidB) }
             XCTAssertEqual(counters.captures, 1)
             let token = tracker.fixtureAppForTesting(pid: pidA)?.windowsByID[cgWindowA]?.token
