@@ -1414,28 +1414,23 @@ final class FinderP0Tests: XCTestCase {
         }
     }
 
-    func testFinderDiagnosticKeepsAStandardFolderNamedFinderWithCGCorroboration() {
+    func testFinderTitleRequiresANativeRootBelongingToThatProcess() {
+        let finder = AppTrackerWindowEligibility.Application(bundleIdentifier: FinderWindowRules.bundleIdentifier,
+            appName: "Finder", activationPolicy: .regular, executablePath: nil)
         let bounds = CGRect(x: 10, y: 10, width: 400, height: 300)
-        let element = AXUIElementCreateApplication(-41000)
-        func window(role: String = kAXWindowRole) -> AXWindowSnapshot {
-            AXWindowSnapshot(pid: -41000, cgWindowID: 77, titleRead: .value("Finder"), bounds: bounds,
-                role: role, subrole: kAXStandardWindowSubrole, isMinimized: false, isFocusedWindow: false, element: element)
+        func eligible(pid: pid_t = 42, window: CGWindowID = 77, parent: CGWindowID = 0, failed: Bool = false) -> Bool {
+            let capture = AppTrackerCGWindowSnapshot(allWindowIDs: [window], onScreenWindowIDs: [window],
+                windowIDsByPID: [pid: [window]], alphaByWindowID: [window: 1], boundsByWindowID: [window: bounds],
+                captureFailed: failed, parentWindowIDs: [window: parent])
+            return AppTrackerWindowEligibility().isEligible(title: "Finder", role: kAXWindowRole,
+                subrole: kAXStandardWindowSubrole, bounds: bounds, alpha: 1, isMinimized: false,
+                isBelowNormalLayer: false, application: finder, isNativeRoot: capture.isNormalRoot(windowID: 77, pid: 42))
         }
-        func observation(pid: pid_t = -41000, windowID: CGWindowID = 77, frame: CGRect? = nil,
-                         kind: SystemObservation.ObservationKind = .appeared) -> SystemObservation {
-            SystemObservation(timestamp: Date(), kind: kind, source: .coreGraphics, pid: pid,
-                bundleIdentifier: FinderWindowRules.bundleIdentifier, cgWindowID: windowID, title: nil,
-                appName: "Finder", bounds: frame ?? bounds, isMinimized: false, isFocusedWindow: false)
-        }
-        XCTAssertTrue(FinderWindowRules.isTrackableForObservation(window(), applicationName: "Finder",
-            cgObservations: [observation()]))
-        for evidence in [[], [observation(pid: -42000)], [observation(windowID: 88)],
-                         [observation(frame: bounds.offsetBy(dx: 300, dy: 0))], [observation(kind: .disappeared)]] {
-            XCTAssertFalse(FinderWindowRules.isTrackableForObservation(window(), applicationName: "Finder",
-                cgObservations: evidence))
-        }
-        XCTAssertFalse(FinderWindowRules.isTrackableForObservation(window(role: kAXMenuRole), applicationName: "Finder",
-            cgObservations: [observation()]))
+        XCTAssertTrue(eligible())
+        XCTAssertFalse(eligible(pid: 43))
+        XCTAssertFalse(eligible(window: 78))
+        XCTAssertFalse(eligible(parent: 12))
+        XCTAssertFalse(eligible(failed: true))
     }
 
     func testStripItemsMergeNativeTabGroupWithIdenticalFrame() {

@@ -8,23 +8,6 @@ enum FinderWindowRules {
         bundleIdentifier == Self.bundleIdentifier
     }
 
-    static func isTrackableForObservation(_ window: AXWindowSnapshot, applicationName: String?,
-                                          cgObservations: [SystemObservation]) -> Bool {
-        let isCorroborated: Bool
-        if let id = window.cgWindowID, id != 0, let bounds = window.bounds {
-            isCorroborated = cgObservations.contains { observation in
-                observation.source == .coreGraphics && observation.kind != .disappeared
-                    && observation.pid == window.pid && observation.cgWindowID == id
-                    && observation.bounds.map { WindowFrameMatchPolicy.areClose($0, bounds) } == true
-            }
-        } else {
-            isCorroborated = false
-        }
-        return isTrackable(title: window.title, role: window.role, subrole: window.subrole, bounds: window.bounds,
-                           applicationName: applicationName, isModal: window.isModal, isTopLevel: window.isTopLevel,
-                           hasCorroboratedGeometry: isCorroborated)
-    }
-
     static func isTrackable(
         title: String?,
         role: String?,
@@ -34,8 +17,7 @@ enum FinderWindowRules {
         isModal: Bool? = nil,
         isTopLevel: Bool? = nil,
         isNativeRoot: Bool = false,
-        matchesCommonWindowRules: Bool? = nil,
-        hasCorroboratedGeometry: Bool = false
+        matchesCommonWindowRules: Bool? = nil
     ) -> Bool {
         guard isModal != true, isTopLevel != false,
               matchesCommonWindowRules ?? AXTaskbarWindowRules.isMainWindow(role: role, subrole: subrole,
@@ -45,7 +27,7 @@ enum FinderWindowRules {
             return false
         }
 
-        if isNativeRoot || hasCorroboratedGeometry, subrole == kAXStandardWindowSubrole as String { return true }
+        if isNativeRoot, subrole == kAXStandardWindowSubrole as String { return true }
         return normalized != "finder" && normalized != normalizedWindowTitle(applicationName)
     }
 }

@@ -54,7 +54,7 @@ final class ObservationPipeline {
             placementResult = PlacementResult(orderedWindowIDs: snapshot.orderedWindowIDs)
         }
 
-        let update = StateUpdate(
+        state.commit(
             windowID: lifecycleDecision.windowID,
             windowRecord: makeWindowRecord(
                 observation: observation,
@@ -63,7 +63,6 @@ final class ObservationPipeline {
             ),
             orderedWindowIDs: placementResult.orderedWindowIDs
         )
-        state.commit(update)
         if lifecycleDecision.newStatus == .closedPending {
             identity.retire(windowID: lifecycleDecision.windowID)
         }
