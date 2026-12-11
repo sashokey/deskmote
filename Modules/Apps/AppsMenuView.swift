@@ -1849,9 +1849,13 @@ private extension AppsMenuView {
         return menu
     }
 
+    var visiblePinIDs: [UUID] {
+        store.pins.compactMap { pinButtons[$0.id] == nil ? nil : $0.id }
+    }
+
     func addReordering(to menu: NSMenu, for id: UUID) {
-        let pins = store.pins
-        guard let index = pins.firstIndex(where: { $0.id == id }), pins.count > 1 else { return }
+        let pins = visiblePinIDs
+        guard let index = pins.firstIndex(of: id), pins.count > 1 else { return }
         menu.addItem(.separator())
         if index > 0 {
             menu.addItem(makeMenuItem(String(localized: "Move Earlier", table: "Apps")) { [weak self] in
@@ -1866,15 +1870,17 @@ private extension AppsMenuView {
     }
 
     func movePin(_ id: UUID, offset: Int) {
-        guard let index = store.pins.firstIndex(where: { $0.id == id }) else { return }
-        updatePins { $0.movePin(id, to: index + offset) }
+        let pins = visiblePinIDs
+        guard acceptsMenuActions, let index = pins.firstIndex(of: id),
+              pins.indices.contains(index + offset) else { return }
+        updatePins { $0.swapPins(id, pins[index + offset]) }
         if folderID == nil, let button = pinButtons[id] { button.scrollToVisible(button.bounds) }
     }
 
     func dragPin(_ id: UUID, from start: CGPoint, event: NSEvent, finished: Bool) {
         guard acceptsMenuActions, let source = pinButtons[id], let parent = source.superview else { return }
         if pinDrag == nil, !finished {
-            let order = store.pins.map(\.id).filter { pinButtons[$0] != nil }
+            let order = visiblePinIDs
             guard order.count > 1, let pin = store.pins.first(where: { $0.id == id }) else { return }
             pinDrag = PinDrag(source: id, order: order, frames: pinButtons.mapValues(\.frame),
                               canGroup: pin.name == nil && pin.applicationIDs.count == 1)

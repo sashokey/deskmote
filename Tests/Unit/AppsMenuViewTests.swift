@@ -64,6 +64,47 @@ final class AppsMenuViewTests: XCTestCase {
         override var hash: Int { ObjectIdentifier(self).hashValue }
     }
 
+    func testPinReorderingSkipsUnavailableNeighborsAndPreservesTheirSlots() async throws {
+        let fixture = try makeCatalog(names: ["First", "Second"])
+        defer { fixture.cleanUp() }
+        let store = fixture.store
+        let catalog = await store.loadCatalog()
+        let first = try XCTUnwrap(catalog.installed.first { $0.name == "First" })
+        let second = try XCTUnwrap(catalog.installed.first { $0.name == "Second" })
+        func pinMissing(_ id: String) {
+            let url = first.url.deletingLastPathComponent().appendingPathComponent(id + ".app")
+            store.pin(.init(id: id, name: id, url: url, category: "other"))
+        }
+        pinMissing("before")
+        store.pin(first)
+        pinMissing("between")
+        store.pin(second)
+        pinMissing("after")
+        let firstID = store.pins[1].id
+        let folderID = try XCTUnwrap(store.createFolder(from: store.pins[3].id))
+        let original = store.pins
+        let frame = CGRect(x: 0, y: 0, width: 642, height: 676)
+        let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
+                                frame: frame, store: store, reduceMotion: { true }) {}
+        view.prepareForPresentation(size: frame.size)
+        let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        func tile(_ id: UUID) throws -> NSButton {
+            try XCTUnwrap(viewWithIdentifier("pin-\(id)", in: view) as? NSButton)
+        }
+        func menu(_ id: UUID) throws -> NSMenu {
+            try XCTUnwrap(tile(id).menu(for: event))
+        }
+        XCTAssertNil(try menu(firstID).item(withTitle: "Move Earlier"))
+        XCTAssertNil(try menu(folderID).item(withTitle: "Move Later"))
+        try choose("Move Earlier", in: menu(folderID))
+        XCTAssertLessThan(try tile(folderID).frame.minX, try tile(firstID).frame.minX)
+        XCTAssertEqual(store.pins.flatMap(\.applicationIDs), ["before", second.id, "between", first.id, "after"])
+        try choose("Move Later", in: menu(folderID))
+        XCTAssertLessThan(try tile(firstID).frame.minX, try tile(folderID).frame.minX)
+        XCTAssertEqual(store.pins, original)
+    }
+
     func testDraggingPinnedTilePersistsItsNewPositionWithoutLaunchingIt() async throws {
         let fixture = try makeCatalog(names: ["One", "Three", "Two"])
         defer { fixture.cleanUp() }
