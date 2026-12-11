@@ -35,23 +35,15 @@ final class AppWindowObserver {
     private var applicationItems: [String: WindowSubscriptionItemState] = [:]
     private var applicationRetryAt: TimeInterval = 0
     private var applicationRetryStep = 0
-    private var movementAttempts = 0
     private var waitingWindows: [CGWindowID: AXElementKey] = [:]
     private struct RegistrationWork {
         let id = UUID()
         let cancellation = OperationCancellation()
-        var task: Task<Void, Never>?
     }
     private var inFlight: [AXElementKey: RegistrationWork] = [:]
     private var subscriptions = WindowSubscriptionLedger<AXElementKey>(instanceIDs: AppWindowObserver.instanceIDs)
     private static let instanceIDs = WindowSubscriptionInstanceIDs()
     private let clock: @Sendable () -> TimeInterval
-    #if DESKMOTE_TEST
-    private var observesGeometry = false
-    #else
-    private let observesGeometry = false
-    #endif
-
     var isActive: Bool {
         session != nil && Self.applicationNotifications.allSatisfy { applicationItems[$0] == .done }
     }
@@ -65,7 +57,6 @@ final class AppWindowObserver {
     var onWindowDeminiaturized: ((pid_t, CGWindowID) -> Void)?
     var onFocusedWindowChanged: ((pid_t) -> Void)?
     var onTitleChanged: ((pid_t, CGWindowID) -> Void)?
-    var onWindowMoved: ((pid_t, CGWindowID, AXElementKey) -> Void)?
     #if DESKMOTE_TEST
     var onSubscriptionAttempt: ((CGWindowID, Bool) -> Void)?
     #endif
@@ -80,7 +71,6 @@ final class AppWindowObserver {
     private static let applicationNotifications = [
         kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification
     ]
-    private static let geometryNotifications = [kAXWindowMovedNotification, kAXWindowResizedNotification]
 
     init(pid: pid_t,
          clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
@@ -90,14 +80,6 @@ final class AppWindowObserver {
         self.makeSession = makeSession
     }
 
-    #if DESKMOTE_TEST
-    convenience init(pid: pid_t, clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-                     observesGeometry: Bool, makeSession: @escaping Factory) {
-        self.init(pid: pid, clock: clock, makeSession: makeSession)
-        self.observesGeometry = observesGeometry
-    }
-    #endif
-
     isolated deinit { stop() }
 
     private struct ApplicationAttemptResult: Sendable {
@@ -106,9 +88,7 @@ final class AppWindowObserver {
     }
 
     private var pendingApplicationNotifications: [String] {
-        var names = Self.applicationNotifications
-        if observesGeometry, movementAttempts < 3 { names.append(contentsOf: Self.geometryNotifications) }
-        return names.filter { applicationItems[$0] != .done && applicationItems[$0] != .unsupported }
+        Self.applicationNotifications.filter { applicationItems[$0] != .done && applicationItems[$0] != .unsupported }
     }
 
     func start() {
@@ -120,8 +100,6 @@ final class AppWindowObserver {
         guard !isStarting, clock() >= applicationRetryAt else { return }
         let notifications = pendingApplicationNotifications
         guard session == nil || !notifications.isEmpty else { return }
-        let geometry = notifications.filter { Self.geometryNotifications.contains($0) }
-        let required = notifications.filter { !Self.geometryNotifications.contains($0) }
         isStarting = true
         let currentSession = session
         let makeSession = makeSession
@@ -139,57 +117,16 @@ final class AppWindowObserver {
             let created = await AsyncWorkScope.performBlocking(on: queue, cancellation: cancellation) {
                 let session = currentSession ?? makeSession(pid, receive)
                 var results: [String: AXError] = [:]
-                for notification in required {
+                for notification in notifications {
                     guard !cancellation.isCancelled else { break }
                     if let session { results[notification] = session.add(notification, element: nil) }
                 }
                 return ApplicationAttemptResult(session: session, results: results)
             }
-            let pendingRegistrations = await MainActor.run { [weak self] () -> [Task<Void, Never>] in
-                guard let self, self.work.isCurrent(generation),
-                      let created else { return [] }
-                let wasReady = self.canReceiveWindowCreated
-                for (notification, result) in created.results {
-                    self.recordApplicationRegistration(notification, result: result)
-                }
-                if let session = created.session, self.session == nil {
-                    self.session = session
-                    self.cleanupSession = CleanupSession(session: session)
-                    session.attach()
-                    let windows = self.waitingWindows
-                    self.waitingWindows.removeAll()
-                    for (id, key) in windows { _ = self.registerWindow(key.e, cgWindowID: id) }
-                }
-                if !wasReady, self.canReceiveWindowCreated { self.onWindowCreationReady?(pid) }
-                return geometry.isEmpty ? [] : self.inFlight.values.compactMap(\.task)
-            }
-            let geometryResults: [String: AXError]
-            if !geometry.isEmpty, let session = created?.session {
-                for task in pendingRegistrations {
-                    if Task.isCancelled { return }
-                    await task.value
-                }
-                guard !Task.isCancelled else { return }
-                geometryResults = await AsyncWorkScope.performBlocking(on: queue, cancellation: cancellation) {
-                    var results: [String: AXError] = [:]
-                    for notification in geometry {
-                        guard !cancellation.isCancelled else { break }
-                        results[notification] = session.add(notification, element: nil)
-                    }
-                    return results
-                } ?? [:]
-            } else {
-                geometryResults = [:]
-            }
             await MainActor.run { [weak self] in
                 guard let self, self.work.isCurrent(generation) else { return }
+                if let created { self.attachApplicationObserver(created) }
                 self.isStarting = false
-                if !geometryResults.isEmpty {
-                    self.movementAttempts += 1
-                    for (notification, result) in geometryResults {
-                        self.recordApplicationRegistration(notification, result: result)
-                    }
-                }
                 let needsRetry = self.session == nil || !self.pendingApplicationNotifications.isEmpty
                 if needsRetry {
                     let delays = WindowSubscriptionLedger<AXElementKey>.backoff
@@ -201,6 +138,20 @@ final class AppWindowObserver {
                 }
             }
         }
+    }
+
+    private func attachApplicationObserver(_ attempt: ApplicationAttemptResult) {
+        let wasReady = canReceiveWindowCreated
+        for (notification, result) in attempt.results { recordApplicationRegistration(notification, result: result) }
+        if let session = attempt.session, self.session == nil {
+            self.session = session
+            cleanupSession = CleanupSession(session: session)
+            session.attach()
+            let windows = waitingWindows
+            waitingWindows.removeAll()
+            for (id, key) in windows { _ = registerWindow(key.e, cgWindowID: id) }
+        }
+        if !wasReady, canReceiveWindowCreated { onWindowCreationReady?(pid) }
     }
 
     private func recordApplicationRegistration(_ notification: String, result: AXError) {
@@ -223,7 +174,6 @@ final class AppWindowObserver {
         applicationItems.removeAll()
         applicationRetryAt = 0
         applicationRetryStep = 0
-        movementAttempts = 0
         waitingWindows.removeAll()
         inFlight.removeAll()
         subscriptions.removeAll()
@@ -339,7 +289,7 @@ final class AppWindowObserver {
         let queue = queue
         let clock = clock
         let cancellation = registration.cancellation
-        let task = work.launch { [weak self] generation in
+        work.launch { [weak self] generation in
             let result = await AsyncWorkScope.performBlocking(on: queue, cancellation: cancellation) {
                 let start = clock()
                 var results: [WindowSubscriptionItem: AXError] = [:]
@@ -379,7 +329,6 @@ final class AppWindowObserver {
                 #endif
             }
         }
-        inFlight[key]?.task = task
     }
 
     #if DESKMOTE_TEST
@@ -411,11 +360,6 @@ final class AppWindowObserver {
         } else if notifStr == (kAXTitleChangedNotification as String) {
             if let cgID = subscriptions.cgWindowID(forElement: AXElementKey(e: element)) {
                 onTitleChanged?(pid, cgID)
-            }
-        } else if observesGeometry, Self.geometryNotifications.contains(notifStr) {
-            let key = AXElementKey(e: element)
-            if let cgID = subscriptions.cgWindowID(forElement: key) {
-                onWindowMoved?(pid, cgID, key)
             }
         }
     }

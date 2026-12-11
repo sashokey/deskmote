@@ -181,10 +181,6 @@ struct AppTrackerCGWindowSnapshot: Equatable {
         return parse(windowInfo, parentWindowIDs: parents)
     }
 
-    static func capture(windowID: CGWindowID) -> AppTrackerCGWindowSnapshot {
-        capture(windowID: windowID, system: NativeWindowSystem())
-    }
-
     static func captureRootCandidate(windowID: CGWindowID) -> AppTrackerCGWindowSnapshot {
         var snapshot = capture(windowID: windowID, system: NativeWindowSystem())
         guard snapshot.onScreenWindowIDs.contains(windowID) else { return snapshot }

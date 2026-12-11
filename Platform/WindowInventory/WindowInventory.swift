@@ -24,7 +24,6 @@ enum InventoryReconcileSource: String, Codable {
     case initialEnumeration
     case windowCreated
     case windowDestroyed
-    case windowMoved
     case focusChanged
     case titleChanged
     case frontmostPoll
@@ -70,9 +69,8 @@ struct WindowEntry {
     var borderlessFullscreenFrame: CGRect? = nil
     var borderlessFullscreenSampleAt: ContinuousClock.Instant? = nil
     var actionTarget: WindowActionTarget? = nil
-    var supportsTargetedMove = false
     var displayEvidenceAt: ContinuousClock.Instant? = nil
-    var displayMoveAt: ContinuousClock.Instant? = nil
+    var displayEvidenceInvalidatedAt: ContinuousClock.Instant? = nil
     var lastExactCGFrame: ExactWindowFrame? = nil
     var displayOverlap: WindowDisplayOverlap? = nil
     var needsOverlapRecovery = false
@@ -210,31 +208,12 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
 
 
 
-    private struct WindowMoveHint: Sendable {
-        let target: WindowActionTarget
-        let processGeneration: ProcessGeneration
-        let spaceRevision: UInt64
-        let observedAt: ContinuousClock.Instant
-        var exactReadsRemaining = 3
-    }
-
-    private struct TargetedMove: Sendable {
-        let pid: pid_t
-        let id: CGWindowID
-        let hint: WindowMoveHint
-        let topologyRevision: UInt64
-    }
-
-    private struct TargetedMoveWork {
-        var pending: TargetedMove? = nil
-    }
-
     private struct OverlapRecovery: Equatable, Sendable {
         let pid: pid_t
         let id: CGWindowID
         let target: WindowActionTarget
         let process: ProcessGeneration
-        let movement: ContinuousClock.Instant?
+        let invalidatedAt: ContinuousClock.Instant?
         let topologyRevision: UInt64
         let spaceRevision: UInt64
     }
@@ -247,7 +226,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     private struct EventReadIntent: Sendable {
         private static let maximumCreatedElements = 8
         var source: InventoryReconcileSource
-        var moves: [CGWindowID: WindowMoveHint] = [:]
         var launchProbe = false
         var requestsInventory = true
         var createdElements: [AXElementKey] = []
@@ -259,7 +237,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
 
         mutating func merge(_ newer: Self) {
             if isBackground || !newer.isBackground { source = newer.source }
-            moves.merge(newer.moves) { _, latest in latest }
             launchProbe = launchProbe || newer.launchProbe
             requestsInventory = requestsInventory || newer.requestsInventory
             prioritizesCreationRead = prioritizesCreationRead || newer.prioritizesCreationRead
@@ -305,11 +282,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         }
     }
 
-    private struct PendingDisplayConfirmation {
-        let token: UInt64
-        let task: Task<Void, Never>
-    }
-
     private struct QueuedPeriodicRead: Sendable {
         let token: UInt64
         let identity: ScanAdmissionDecision.ProcessIdentity
@@ -351,7 +323,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
 
     private static let reconcileInterval: TimeInterval = 5
     private static let inventoryRetryDelays: [TimeInterval] = [0.5, 1, 2]
-    private nonisolated static let displayConfirmationDelay: Duration = .milliseconds(100)
+    private nonisolated static let overlapRetryDelay: Duration = .milliseconds(100)
 
     private var nextEventReadToken: UInt64 = 0
     private var pendingEventReads: [pid_t: PendingEventRead] = [:]
@@ -359,10 +331,8 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     private var trailingEventReads: [pid_t: EventReadIntent] = [:]
     private var queuedFinderCreationRetries: [pid_t: QueuedFinderCreationRetry] = [:]
     private var activeFinderCreationRetries: [pid_t: ActiveFinderCreationRetry] = [:]
-    private var pendingDisplayConfirmations: [pid_t: [CGWindowID: PendingDisplayConfirmation]] = [:]
-    private var targetedMoves: [UUID: TargetedMoveWork] = [:]
     private var overlapRecoveries: [UUID: OverlapRecoveryWork] = [:]
-    private var moveSpaceRevision: UInt64 = 0
+    private var spaceRevision: UInt64 = 0
     private var overlapInvalidatedAt: ContinuousClock.Instant?
     private var nextOverlapRevision: UInt64 = 0
     private var inventoryTimeouts: [pid_t: InventoryTimeout] = [:]
@@ -423,8 +393,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     private let launchRetryDelays: [TimeInterval]
     private let waitForLaunchRetry: @Sendable (TimeInterval) async throws -> Void
     private let cgSnapshotProvider: @Sendable () -> AppTrackerCGWindowSnapshot
-    private let cgWindowSnapshotProvider: (@Sendable (CGWindowID) -> AppTrackerCGWindowSnapshot)?
-    private let cgRootSnapshotProvider: (@Sendable (CGWindowID) -> AppTrackerCGWindowSnapshot)?
+    private let captureOverlapSnapshot: (@Sendable (CGWindowID) -> AppTrackerCGWindowSnapshot)?
     private var latestCGSnapshot: AppTrackerCGWindowSnapshot?
     private let onScreenWindowIDsProvider: @Sendable () -> Set<CGWindowID>?
     private let periodicReconcileTimeout: TimeInterval
@@ -491,7 +460,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         reader: any AppTrackerWindowReading = AXWindowReader(),
         processProvider: any AppTrackerProcessProviding = LiveAppTrackerProcessProvider(),
         cgSnapshotProvider: (@Sendable () -> AppTrackerCGWindowSnapshot)? = nil,
-        cgWindowSnapshotProvider: (@Sendable (CGWindowID) -> AppTrackerCGWindowSnapshot)? = nil,
+        captureOverlapSnapshot: (@Sendable (CGWindowID) -> AppTrackerCGWindowSnapshot)? = nil,
         onScreenWindowIDsProvider: @escaping @Sendable () -> Set<CGWindowID>? = {
             AppTrackerCGWindowSnapshot.captureOnScreenWindowIDs()
         },
@@ -523,22 +492,14 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         self.launchRetryDelays = launchRetryDelays
         self.waitForLaunchRetry = waitForLaunchRetry
         self.cgSnapshotProvider = { AppTrackerCGWindowSnapshot.timedCapture(cgSnapshotProvider ?? AppTrackerCGWindowSnapshot.capture) }
-        if let cgWindowSnapshotProvider {
-            let capture: @Sendable (CGWindowID) -> AppTrackerCGWindowSnapshot = { id in
-                AppTrackerCGWindowSnapshot.timedCapture { cgWindowSnapshotProvider(id) }
-            }
-            self.cgWindowSnapshotProvider = capture
-            self.cgRootSnapshotProvider = capture
+        if let captureOverlapSnapshot {
+            self.captureOverlapSnapshot = { id in AppTrackerCGWindowSnapshot.timedCapture { captureOverlapSnapshot(id) } }
         } else if cgSnapshotProvider == nil {
-            self.cgWindowSnapshotProvider = { id in
-                AppTrackerCGWindowSnapshot.timedCapture { AppTrackerCGWindowSnapshot.capture(windowID: id) }
-            }
-            self.cgRootSnapshotProvider = { id in
+            self.captureOverlapSnapshot = { id in
                 AppTrackerCGWindowSnapshot.timedCapture { AppTrackerCGWindowSnapshot.captureRootCandidate(windowID: id) }
             }
         } else {
-            self.cgWindowSnapshotProvider = nil
-            self.cgRootSnapshotProvider = nil
+            self.captureOverlapSnapshot = nil
         }
         self.onScreenWindowIDsProvider = onScreenWindowIDsProvider
         self.periodicReconcileTimeout = TimeInterval(max(1, periodicAXTimeoutMS)) / 1000.0
@@ -607,8 +568,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         trailingEventReads.removeAll()
         queuedFinderCreationRetries.removeAll()
         activeFinderCreationRetries.removeAll()
-        pendingDisplayConfirmations.removeAll()
-        targetedMoves.removeAll()
         overlapRecoveries.removeAll()
         inventoryTimeouts.removeAll()
         frontmostProbeIDs.removeAll()
@@ -925,8 +884,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
                                createdAt: createdAtByToken[token] ?? now,
                                confirmedCGDisplayBounds: confirmedCGDisplayBounds,
                                actionTarget: previousActionTarget ?? WindowActionTarget(element: AXElementKey(e: s.element)),
-                               supportsTargetedMove: s.subrole == kAXStandardWindowSubrole as String
-                                   && cgSnapshot.isNormalRoot(windowID: s.cgWindowID!, pid: pid),
                                displayEvidenceAt: displayReadStartedAt)
         }
         func seatFrameKey(_ seat: WindowEntry) -> String? {
@@ -1061,7 +1018,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
                                             previousActionTarget: sameElement ? seat.actionTarget : nil,
                                             keepPreviousDisplay: keepDisplay)
                     if sameElement && !reboundWindowIDs.values.contains(X) {
-                        continuation.displayMoveAt = seat.displayMoveAt
+                        continuation.displayEvidenceInvalidatedAt = seat.displayEvidenceInvalidatedAt
                         continuation.lastExactCGFrame = seat.lastExactCGFrame
                         continuation.displayOverlap = seat.displayOverlap
                         continuation.needsOverlapRecovery = seat.needsOverlapRecovery
@@ -1624,12 +1581,12 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     private func acceptsDisplayEvidence(_ time: ContinuousClock.Instant?, for seat: WindowEntry) -> Bool {
         if let exact = seat.lastExactCGFrame, time.map({ $0 >= exact.capturedAt }) != true { return false }
         if let evidence = seat.displayEvidenceAt, time.map({ $0 >= evidence }) != true { return false }
-        if let moved = seat.displayMoveAt, time.map({ $0 >= moved }) != true { return false }
+        if let invalidatedAt = seat.displayEvidenceInvalidatedAt, time.map({ $0 >= invalidatedAt }) != true { return false }
         return true
     }
 
     @discardableResult
-    private func applyDisplaySample(_ sample: CGMoveCacheCheck.Sample, to seat: WindowEntry,
+    private func applyDisplaySample(_ sample: DisplaySample, to seat: WindowEntry,
                                     pid: pid_t, id: CGWindowID,
                                     updatesConfirmedBounds: Bool = true) -> Bool {
         guard acceptsDisplayEvidence(sample.capturedAt, for: seat), var app = apps[pid] else { return false }
@@ -1639,7 +1596,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         return changed
     }
 
-    private func applyDisplaySample(_ sample: CGMoveCacheCheck.Sample, in app: inout AppEntry, id: CGWindowID,
+    private func applyDisplaySample(_ sample: DisplaySample, in app: inout AppEntry, id: CGWindowID,
                                     updatesConfirmedBounds: Bool = true) -> Bool {
         guard var updated = app.windowsByID[id] else { return false }
         let displayChanged = sample.display != updated.displayUUID
@@ -1780,7 +1737,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
                     && cgSnapshot.parentWindowIDs[cgID] == 0 && !cgSnapshot.belowNormalLayerWindowIDs.contains(cgID)
                     && cgSnapshot.alphaByWindowID[cgID] != 0
                 if onScreenPoll, !exactRoot { continue }
-                let sample = CGMoveCacheCheck.Sample(bounds: rect, display: key, capturedAt: cgSnapshot.capturedAt,
+                let sample = DisplaySample(bounds: rect, display: key, capturedAt: cgSnapshot.capturedAt,
                                                      isVisibleRoot: exactRoot)
                 let frameChanged = rect != (seat.lastExactCGFrame?.bounds ?? seat.bounds)
                 if key == seat.displayUUID {
@@ -1796,6 +1753,12 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
                                                  capturedAt: cgSnapshot.capturedAt)
                 guard let prior = pendingCGDisplayKeys[cgID], evidence.confirms(prior) else {
                     pending[cgID] = evidence
+                    if onScreenPoll, seat.displayOverlap != nil {
+                        app.windowsByID[cgID]?.displayOverlap = nil
+                        app.windowsByID[cgID]?.displayEvidenceAt = sample.capturedAt
+                        moved.insert(cgID)
+                        changed = true
+                    }
                     continue
                 }
                 changed = applyDisplaySample(sample, in: &app, id: cgID) || changed
@@ -1828,7 +1791,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         let tableChanged = displayTable != table
         displayTable = table
         displayTopologyRevision &+= 1
-        for pid in Array(pendingDisplayConfirmations.keys) { cancelDisplayConfirmations(pid: pid) }
         pendingCGDisplayKeys.removeAll()
         var changed = false
         if tableChanged {
@@ -1954,7 +1916,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.work.isCurrent(generation) else { return }
-                self.moveSpaceRevision &+= 1
+                self.spaceRevision &+= 1
                 self.invalidateOverlapEvidence()
             }
         })
@@ -2182,7 +2144,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         queuedPeriodicReads.removeValue(forKey: pid)
         trailingEventReads.removeValue(forKey: pid)
         cancelFinderCreationRetry(pid: pid)
-        cancelDisplayConfirmations(pid: pid)
         inventoryTimeouts.removeValue(forKey: pid)
         frontmostProbeIDs.removeValue(forKey: pid)
         focusRevisions.removeValue(forKey: pid)
@@ -2207,12 +2168,9 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         markReconcileGateDirty(pid: pid)
         clearFirstHiddenMarks(pid: pid)
         clearPendingCGDisplayKeys(pid: pid)
-        cancelDisplayConfirmations(pid: pid)
-        if pendingEventReads[pid]?.intent.moves.isEmpty == false { supersedeEventRead(pid: pid) }
-        trailingEventReads[pid]?.moves.removeAll()
         let changedAt = ContinuousClock.now
         for id in apps[pid]?.windowOrder ?? [] {
-            apps[pid]?.windowsByID[id]?.displayMoveAt = changedAt
+            apps[pid]?.windowsByID[id]?.displayEvidenceInvalidatedAt = changedAt
             apps[pid]?.windowsByID[id]?.displayOverlap = nil
         }
         apps[pid]?.isHidden = true
@@ -2286,11 +2244,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         observer.onWindowDeminiaturized = { [weak self] pid, cgID in self?.handleWindowDeminiaturized(pid: pid, cgWindowID: cgID) }
         observer.onFocusedWindowChanged = { [weak self] pid in self?.handleFocusedWindowChanged(pid: pid) }
         observer.onTitleChanged = { [weak self] pid, cgID in self?.handleTitleChanged(pid: pid, cgWindowID: cgID) }
-        #if DESKMOTE_TEST
-        observer.onWindowMoved = { [weak self] pid, cgID, element in
-            self?.handleWindowMoved(pid: pid, cgWindowID: cgID, element: element)
-        }
-        #endif
         observers[pid] = observer
         observer.start()
     }
@@ -2483,7 +2436,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         pendingCGDisplayKeys.removeValue(forKey: cgWindowID)
         markReconcileGateDirty(pid: pid)
         clearFirstHiddenMarks(pid: pid)
-        invalidateEventReads(pid: pid, removingMoveFor: cgWindowID)
+        invalidateEventReads(pid: pid)
         if let focus = confirmedFocus[pid], focus.windowID == cgWindowID,
            element == nil || focus.element == element.map(AXElementKey.init(e:)) {
             confirmedFocus.removeValue(forKey: pid)
@@ -2500,8 +2453,8 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         focusInvalidatedAt[pid] = uptimeProvider()
         markReconcileGateDirty(pid: pid)
         clearFirstHiddenMarks(pid: pid)
-        invalidateEventReads(pid: pid, removingMoveFor: cgWindowID)
-        apps[pid]?.windowsByID[cgWindowID]?.displayMoveAt = ContinuousClock.now
+        invalidateEventReads(pid: pid)
+        apps[pid]?.windowsByID[cgWindowID]?.displayEvidenceInvalidatedAt = ContinuousClock.now
         pendingCGDisplayKeys.removeValue(forKey: cgWindowID)
         apps[pid]?.windowsByID[cgWindowID]?.isMinimized = true
         apps[pid]?.windowsByID[cgWindowID]?.displayOverlap = nil
@@ -2519,8 +2472,8 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     private func recordWindowDeminiaturized(pid: pid_t, cgWindowID: CGWindowID) {
         markReconcileGateDirty(pid: pid)
         clearFirstHiddenMarks(pid: pid)
-        invalidateEventReads(pid: pid, removingMoveFor: cgWindowID)
-        apps[pid]?.windowsByID[cgWindowID]?.displayMoveAt = ContinuousClock.now
+        invalidateEventReads(pid: pid)
+        apps[pid]?.windowsByID[cgWindowID]?.displayEvidenceInvalidatedAt = ContinuousClock.now
         apps[pid]?.windowsByID[cgWindowID]?.isMinimized = false
         scheduleOverlapCapture(pid: pid, id: cgWindowID)
     }
@@ -2534,7 +2487,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
             for id in app.windowOrder where app.windowsByID[id]?.needsOverlapRecovery == true {
                 changed = app.windowsByID[id]?.displayOverlap != nil || changed
                 apps[pid]?.windowsByID[id]?.displayOverlap = nil
-                apps[pid]?.windowsByID[id]?.displayMoveAt = invalidatedAt
+                apps[pid]?.windowsByID[id]?.displayEvidenceInvalidatedAt = invalidatedAt
                 scheduleOverlapCapture(pid: pid, id: id)
             }
         }
@@ -2545,8 +2498,8 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         guard let app = apps[pid], !app.isHidden, let process = app.processGeneration,
               let seat = app.windowsByID[id], !seat.isMinimized, seat.needsOverlapRecovery, seat.displayOverlap == nil,
               let target = seat.actionTarget else { return }
-        let request = OverlapRecovery(pid: pid, id: id, target: target, process: process, movement: seat.displayMoveAt,
-                                      topologyRevision: displayTopologyRevision, spaceRevision: moveSpaceRevision)
+        let request = OverlapRecovery(pid: pid, id: id, target: target, process: process, invalidatedAt: seat.displayEvidenceInvalidatedAt,
+                                      topologyRevision: displayTopologyRevision, spaceRevision: spaceRevision)
         if let work = overlapRecoveries[target.id] {
             if work.active != request { overlapRecoveries[target.id]?.pending = request }
         } else {
@@ -2555,16 +2508,16 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     }
 
     private func currentSeat(for request: OverlapRecovery) -> WindowEntry? {
-        guard displayTopologyRevision == request.topologyRevision, moveSpaceRevision == request.spaceRevision,
+        guard displayTopologyRevision == request.topologyRevision, spaceRevision == request.spaceRevision,
               let app = apps[request.pid], !app.isHidden, app.processGeneration == request.process,
               let seat = app.windowsByID[request.id], !seat.isMinimized, seat.actionTarget == request.target,
-              seat.displayMoveAt == request.movement, seat.needsOverlapRecovery, seat.displayOverlap == nil,
+              seat.displayEvidenceInvalidatedAt == request.invalidatedAt, seat.needsOverlapRecovery, seat.displayOverlap == nil,
               destroyedWindows[request.pid]?[request.id] == nil else { return nil }
         return seat
     }
 
     private func beginOverlapCapture(_ request: OverlapRecovery) {
-        guard work.isActive, currentSeat(for: request) != nil, let capture = cgRootSnapshotProvider else { return }
+        guard work.isActive, currentSeat(for: request) != nil, let capture = captureOverlapSnapshot else { return }
         let table = displayTable
         overlapRecoveries[request.target.id] = OverlapRecoveryWork(active: request)
         work.launch { [weak self] generation in
@@ -2576,8 +2529,8 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
                     }
                 },
                 read: {
-                    CGMoveCacheCheck.sample(for: request.id, pid: request.pid, table: table,
-                                           snapshot: capture(request.id), requiresRoot: true)
+                    DisplaySample.visibleRoot(for: request.id, pid: request.pid, table: table,
+                                              snapshot: capture(request.id))
                 }
             )
             await MainActor.run { [weak self] in
@@ -2597,11 +2550,11 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
 
     private nonisolated static func captureVisibleOverlap(
         shouldRead: @Sendable () async -> Bool,
-        read: @escaping @Sendable () -> CGMoveCacheCheck.Sample?
-    ) async -> CGMoveCacheCheck.Sample? {
+        read: @escaping @Sendable () -> DisplaySample?
+    ) async -> DisplaySample? {
         for attempt in 0..<2 {
             if attempt == 1 {
-                guard await waitForDisplayConfirmation() else { return nil }
+                guard await waitForOverlapRetry() else { return nil }
             }
             guard await shouldRead() else { return nil }
             if let sample = await AsyncWorkScope.performBlocking(on: .global(qos: .utility), operation: { read() }) ?? nil {
@@ -2860,128 +2813,16 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         scheduleEventRead(pid: pid, source: .titleChanged)
     }
 
-    private func handleWindowMoved(pid: pid_t, cgWindowID: CGWindowID, element: AXElementKey) {
-        guard let app = apps[pid], !app.isHidden, let seat = app.windowsByID[cgWindowID],
-              let generation = app.processGeneration, let target = seat.actionTarget,
-              !seat.isMinimized, target.element == element else { return }
-        cancelDisplayConfirmations(pid: pid, windowID: cgWindowID)
-        pendingCGDisplayKeys.removeValue(forKey: cgWindowID)
-        let observedAt = ContinuousClock.now
-        let hint = WindowMoveHint(target: target, processGeneration: generation, spaceRevision: moveSpaceRevision,
-                                  observedAt: observedAt)
-        apps[pid]?.windowsByID[cgWindowID]?.displayMoveAt = observedAt
-        if seat.displayOverlap != nil {
-            apps[pid]?.windowsByID[cgWindowID]?.displayOverlap = nil
-            rebuildSnapshot(onScreenCGIDs: lastOnScreenCGIDs)
-        }
-        spaceInvalidations.send(cgWindowID)
-        guard let capture = cgRootSnapshotProvider, seat.supportsTargetedMove,
-              seat.displayUUID != nil, seat.minAbsentSince == nil, seat.absentProbe == nil,
-              seat.priorTabWindowNumbers.isEmpty, app.shadowTabCgIDs.isEmpty else {
-            reconcileMove(pid: pid, id: cgWindowID, hint: hint)
-            return
-        }
-        let move = TargetedMove(pid: pid, id: cgWindowID, hint: hint, topologyRevision: displayTopologyRevision)
-        if targetedMoves[target.id] != nil {
-            targetedMoves[target.id]?.pending = move
-        } else {
-            beginTargetedMove(move, capture: capture)
-        }
-    }
-
-    private func reconcileMove(pid: pid_t, id: CGWindowID, hint: WindowMoveHint) {
-        markReconcileGateDirty(pid: pid, invalidatingCGCache: false)
-        scheduleEventRead(pid: pid, intent: EventReadIntent(source: .windowMoved, moves: [id: hint]))
-    }
-
-    private func currentSeat(for move: TargetedMove) -> WindowEntry? {
-        guard move.topologyRevision == displayTopologyRevision, move.hint.spaceRevision == moveSpaceRevision,
-              let app = apps[move.pid], !app.isHidden, app.processGeneration == move.hint.processGeneration,
-              let seat = app.windowsByID[move.id], !seat.isMinimized, seat.actionTarget == move.hint.target,
-              seat.displayMoveAt == move.hint.observedAt, seat.supportsTargetedMove,
-              seat.minAbsentSince == nil, seat.absentProbe == nil,
-              seat.priorTabWindowNumbers.isEmpty, app.shadowTabCgIDs.isEmpty,
-              destroyedWindows[move.pid]?[move.id] == nil else { return nil }
-        return seat
-    }
-
-    private func beginTargetedMove(_ move: TargetedMove,
-                                   capture: @escaping @Sendable (CGWindowID) -> AppTrackerCGWindowSnapshot,
-                                   recent: AppTrackerCGWindowSnapshot? = nil) {
-        guard work.isActive, let seat = currentSeat(for: move), let source = seat.displayUUID else { return }
-        let reference = seat.lastExactCGFrame?.bounds ?? seat.bounds
-        let target = move.hint.target.id
-        let table = displayTable
-        let reusable = recent.flatMap { snapshot in
-            snapshot.capturedAt.map { $0 >= move.hint.observedAt } == true ? snapshot : nil
-        }
-        targetedMoves[target] = TargetedMoveWork()
-        work.launch { [weak self] generation in
-            let firstSnapshot: AppTrackerCGWindowSnapshot
-            if let reusable { firstSnapshot = reusable }
-            else {
-                guard let sampled = await AsyncWorkScope.performBlocking(on: .global(qos: .utility), operation: {
-                    capture(move.id)
-                }) else { return }
-                firstSnapshot = sampled
-            }
-            let initialReads = reusable == nil ? 1 : 0
-            let first = CGMoveCacheCheck.sample(for: move.id, pid: move.pid, table: table, snapshot: firstSnapshot,
-                                                requiresRoot: true)
-            let result: CGMoveCacheCheck.MoveResult
-            if let first {
-                result = await Self.completeMoveSamples(
-                    first: .init(source: source, sample: first, reference: reference,
-                                 remainingReads: move.hint.exactReadsRemaining - initialReads),
-                    shouldRead: { [weak self] in
-                        await MainActor.run { [weak self] in
-                            self?.currentSeat(for: move) != nil && self?.work.isCurrent(generation) == true
-                        }
-                    },
-                    read: {
-                        CGMoveCacheCheck.sample(for: move.id, pid: move.pid, table: table,
-                                               snapshot: capture(move.id), requiresRoot: true)
-                    }
-                )
-            } else {
-                result = .init(sample: nil, unavailable: true, followUpReads: 0)
-            }
-            await MainActor.run { [weak self] in
-                guard let self, self.work.isCurrent(generation) else { return }
-                let pending = self.targetedMoves.removeValue(forKey: target)?.pending
-                if let pending {
-                    let sameEpoch = pending.topologyRevision == move.topologyRevision
-                        && pending.hint.spaceRevision == move.hint.spaceRevision
-                    self.beginTargetedMove(pending, capture: capture, recent: sameEpoch ? firstSnapshot : nil)
-                    return
-                }
-                guard let seat = self.currentSeat(for: move), let app = self.apps[move.pid],
-                      self.processGeneration(self.processIdentity(pid: move.pid, bundleID: app.bundleIdentifier)) == move.hint.processGeneration else { return }
-                if let sample = result.sample {
-                    if self.applyDisplaySample(sample, to: seat, pid: move.pid, id: move.id) {
-                        self.rebuildSnapshot(onScreenCGIDs: self.lastOnScreenCGIDs)
-                    }
-                } else if result.unavailable {
-                    var hint = move.hint
-                    hint.exactReadsRemaining -= initialReads + result.followUpReads
-                    self.reconcileMove(pid: move.pid, id: move.id, hint: hint)
-                }
-            }
-        }
-    }
-
-    private func markReconcileGateDirty(pid: pid_t, invalidatingCGCache: Bool = true) {
+    private func markReconcileGateDirty(pid: pid_t) {
         gateStates[pid]?.dirty = true
-        if invalidatingCGCache { cgEventGeneration &+= 1 }
+        cgEventGeneration &+= 1
     }
 
-    private func invalidateEventReads(pid: pid_t, removingMoveFor windowID: CGWindowID? = nil) {
+    private func invalidateEventReads(pid: pid_t) {
         guard apps[pid] != nil else { return }
         mutationGenerations[pid, default: 0] &+= 1
         cancelFinderCreationRetry(pid: pid)
         supersedeEventRead(pid: pid)
-        if let windowID { trailingEventReads[pid]?.moves.removeValue(forKey: windowID) }
-        cancelDisplayConfirmations(pid: pid, windowID: windowID)
     }
 
     private func supersedeEventRead(pid: pid_t) {
@@ -3043,10 +2884,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         trailingEventReads.removeValue(forKey: pid)
         queuedPeriodicReads.removeValue(forKey: pid)
 
-        intent.moves = intent.moves.filter { id, hint in
-            guard !app.isHidden, let seat = app.windowsByID[id] else { return false }
-            return !seat.isMinimized && seat.actionTarget == hint.target && app.processGeneration == hint.processGeneration
-        }
         nextEventReadToken &+= 1
         let request = PendingEventRead(
             token: nextEventReadToken,
@@ -3061,9 +2898,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         )
         pendingEventReads[pid] = request
         let reader = self.reader
-        let moveCache = intent.moves.isEmpty ? nil : CGMoveCacheCheck(
-            app: app, moves: intent.moves, table: displayTable, topologyRevision: displayTopologyRevision)
-        launchEventRead(pid: pid, request: request, frontmostProbe: frontmostProbe, moveCache: moveCache) { cancellation in
+        launchEventRead(pid: pid, request: request, frontmostProbe: frontmostProbe) { cancellation in
             if readsCreationDirectly {
                 let windows = reader.createdWindows(forPID: pid, elements: request.intent.createdElements,
                                                     messagingTimeout: 0.1, cancellation: cancellation)
@@ -3081,10 +2916,8 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     }
 
     private func launchEventRead(pid: pid_t, request: PendingEventRead, frontmostProbe: FrontmostProbe? = nil,
-                                 moveCache: CGMoveCacheCheck? = nil,
                                  read: @escaping @Sendable (OperationCancellation) -> EventAXRead?) {
         let cgSnapshotProvider = self.cgSnapshotProvider
-        let cgWindowSnapshotProvider = self.cgRootSnapshotProvider ?? self.cgWindowSnapshotProvider
         let probeProvider = self.onScreenWindowIDsProvider
         let prober = self.absentSeatProber
         let ticket = makeCGSnapshotReuseTicket(pid: pid)
@@ -3092,16 +2925,13 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         work.launch { [weak self] generation in
             let cancellation = OperationCancellation()
             guard let completed = await AsyncWorkScope.performBlocking(on: .global(qos: .utility), cancellation: cancellation, operation: {
-                () -> (EventAXRead, CGSnapshotAcquisition, [AbsentSeatProbeEvidence], [CGWindowID: CGMoveCacheCheck.FirstSample])? in
+                () -> (EventAXRead, CGSnapshotAcquisition, [AbsentSeatProbeEvidence])? in
                 guard let result = read(cancellation), !cancellation.isCancelled else { return nil }
                 if result.windows.isEmpty, request.skipsCGWithoutWindows || result.inventory == nil {
                     return (result, CGSnapshotAcquisition(snapshot: .failed, probeIDs: nil, fresh: false, ticket: ticket),
-                            [AbsentSeatProbeEvidence](), [CGWindowID: CGMoveCacheCheck.FirstSample]())
+                            [AbsentSeatProbeEvidence]())
                 }
                 let inventory = result.inventory
-                let exact = inventory.flatMap {
-                    moveCache?.firstSamples(in: $0, capture: cgWindowSnapshotProvider, cancellation: cancellation)
-                } ?? [:]
                 var evidence: [AbsentSeatProbeEvidence] = []
                 if !request.absenceProbes.isEmpty, inventory?.isSuccess == true {
                     for probeRequest in request.absenceProbes {
@@ -3135,8 +2965,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
                     ) {
                     case .reuse:
                         if let cached = ticket.cachedSnapshot,
-                           (moveCache == nil && request.intent.source != .windowMoved)
-                               || inventory.flatMap({ moveCache?.permitsReuse($0, cached: cached, exact: exact) }) == true,
                            !CGSnapshotReuseDecision.cacheHasNonstandardLayer(
                                axWindowIDs: Set(result.windows.compactMap(\.cgWindowID)),
                                cachedBelowNormalLayerIDs: cached.belowNormalLayerWindowIDs
@@ -3155,9 +2983,9 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
                     }
                 }
                 guard let acquisition else { return nil }
-                return (result, acquisition, evidence, exact)
+                return (result, acquisition, evidence)
             }), let read = completed else { return }
-            let (result, acquisition, landedEvidence, exact) = read
+            let (result, acquisition, landedEvidence) = read
             await MainActor.run { [weak self] in
                 guard let self, self.work.isCurrent(generation), let pending = self.pendingEventReads[pid],
                       pending.token == request.token else { return }
@@ -3169,9 +2997,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
                     result: result,
                     cgSnapshot: superseded ? acquisition.snapshot : self.currentCGSnapshot(acquisition.snapshot),
                     frontmostProbeIDs: acquisition.probeIDs,
-                    absenceEvidence: landedEvidence,
-                    moveCache: moveCache,
-                    exactSamples: exact
+                    absenceEvidence: landedEvidence
                 )
             }
         }
@@ -3365,113 +3191,18 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         let seatedWindowIDs: Set<CGWindowID>
     }
 
-    private struct CGMoveCacheCheck: Sendable {
-        struct Sample: Sendable {
-            let bounds: CGRect
-            let display: String
-            let capturedAt: ContinuousClock.Instant?
-            let isVisibleRoot: Bool
-        }
+    private struct DisplaySample: Sendable {
+        let bounds: CGRect
+        let display: String
+        let capturedAt: ContinuousClock.Instant?
+        let isVisibleRoot: Bool
 
-        struct FirstSample: Sendable {
-            let source: String
-            let sample: Sample
-            let reference: CGRect?
-            let remainingReads: Int
-
-            var needsFollowUp: Bool { sample.display != source || sample.bounds == reference }
-        }
-
-        struct MoveResult: Sendable {
-            let sample: Sample?
-            let unavailable: Bool
-            let followUpReads: Int
-        }
-
-        private struct TrackedWindow: Sendable {
-            let element: AXElementKey?
-            let bounds: CGRect?
-            let exactBounds: CGRect?
-            let display: String?
-            let isMinimized: Bool
-            let hasCGAttribution: Bool
-        }
-
-        private let pid: pid_t
-        private let moves: [CGWindowID: WindowMoveHint]
-        private let windows: [CGWindowID: TrackedWindow]
-        private let table: WindowDisplayAttribution.Table
-        let topologyRevision: UInt64
-
-        init(app: AppEntry, moves: [CGWindowID: WindowMoveHint], table: WindowDisplayAttribution.Table, topologyRevision: UInt64) {
-            pid = app.pid
-            self.moves = moves
-            windows = app.windowsByID.mapValues { seat in
-                TrackedWindow(element: seat.actionTarget?.element, bounds: seat.bounds, exactBounds: seat.lastExactCGFrame?.bounds,
-                              display: seat.displayUUID,
-                              isMinimized: seat.isMinimized, hasCGAttribution: seat.confirmedCGDisplayBounds != nil)
-            }
-            self.table = table
-            self.topologyRevision = topologyRevision
-        }
-
-        func firstSamples(
-            in result: AXWindowReadResult, capture: ((CGWindowID) -> AppTrackerCGWindowSnapshot)?,
-            cancellation: OperationCancellation
-        ) -> [CGWindowID: FirstSample] {
-            guard let capture, case .success(let current) = result else { return [:] }
-            let byID = Dictionary(grouping: current.filter { $0.cgWindowID.map { moves[$0] != nil } == true }, by: \.cgWindowID)
-            var exact: [CGWindowID: FirstSample] = [:]
-            for id in moves.keys.sorted() {
-                if cancellation.isCancelled { break }
-                guard let hint = moves[id], hint.exactReadsRemaining > 0, let matches = byID[id], matches.count == 1, let window = matches.first,
-                      window.pid == pid, window.isMinimizedRead == false,
-                      let prior = windows[id], !prior.isMinimized, let source = prior.display,
-                      prior.element == AXElementKey(e: window.element),
-                      WindowDisplayAttribution.displayUUID(for: window.bounds, table: table) == source,
-                      let sample = Self.sample(for: id, pid: pid, table: table, snapshot: capture(id),
-                                               requiresRoot: true) else { continue }
-                exact[id] = FirstSample(source: source, sample: sample, reference: prior.exactBounds ?? prior.bounds,
-                                            remainingReads: hint.exactReadsRemaining - 1)
-            }
-            return exact
-        }
-
-        static func sample(for id: CGWindowID, pid: pid_t, table: WindowDisplayAttribution.Table,
-                           snapshot: AppTrackerCGWindowSnapshot, requiresRoot: Bool = false) -> Sample? {
-            guard !snapshot.captureFailed, snapshot.ownerPIDByWindowID[id] == pid,
-                  snapshot.onScreenWindowIDs.contains(id), let bounds = snapshot.boundsByWindowID[id],
+        static func visibleRoot(for id: CGWindowID, pid: pid_t, table: WindowDisplayAttribution.Table,
+                                snapshot: AppTrackerCGWindowSnapshot) -> Self? {
+            guard snapshot.isNormalRoot(windowID: id, pid: pid), snapshot.onScreenWindowIDs.contains(id),
+                  snapshot.alphaByWindowID[id] != 0, let bounds = snapshot.boundsByWindowID[id],
                   let display = WindowDisplayAttribution.displayUUID(for: bounds, table: table) else { return nil }
-            let exactRoot = snapshot.parentWindowIDs[id] == 0 && !snapshot.belowNormalLayerWindowIDs.contains(id)
-                && snapshot.alphaByWindowID[id] != 0
-            guard exactRoot || !requiresRoot else { return nil }
-            return Sample(bounds: bounds, display: display, capturedAt: snapshot.capturedAt, isVisibleRoot: exactRoot)
-        }
-
-        func sample(id: CGWindowID, in snapshot: AppTrackerCGWindowSnapshot) -> Sample? {
-            Self.sample(for: id, pid: pid, table: table, snapshot: snapshot, requiresRoot: true)
-        }
-
-        func permitsReuse(_ result: AXWindowReadResult, cached: AppTrackerCGWindowSnapshot,
-                          exact: [CGWindowID: FirstSample]) -> Bool {
-            guard case .success(let current) = result, current.count == windows.count else { return false }
-            var seen = Set<CGWindowID>()
-            var matched = Set<CGWindowID>()
-            for window in current {
-                guard window.pid == pid, let id = window.cgWindowID, let prior = windows[id], seen.insert(id).inserted,
-                      prior.element == AXElementKey(e: window.element), window.isMinimizedRead == prior.isMinimized,
-                      cached.isNormalRoot(windowID: id, pid: pid) else { return false }
-                if prior.isMinimized { continue }
-                guard !prior.hasCGAttribution, let previousBounds = prior.bounds, let bounds = window.bounds,
-                      let display = prior.display,
-                      WindowDisplayAttribution.displayUUID(for: bounds, table: table) == display,
-                      WindowDisplayAttribution.displayUUID(for: cached.boundsByWindowID[id], table: table) == display else { return false }
-                if moves[id] != nil, previousBounds.origin != bounds.origin,
-                   cached.onScreenWindowIDs.contains(id), exact[id]?.sample.display == display {
-                    matched.insert(id)
-                }
-            }
-            return matched == Set(moves.keys)
+            return Self(bounds: bounds, display: display, capturedAt: snapshot.capturedAt, isVisibleRoot: true)
         }
     }
 
@@ -3645,8 +3376,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
                 isMinimized: window.isMinimized, isFocused: window.isFocusedWindow, everSeenVisible: !window.isMinimized,
                 displayUUID: visible ? WindowDisplayAttribution.displayUUID(for: window.bounds, table: displayTable) : nil,
                 createdAt: now, actionTarget: WindowActionTarget(element: element),
-                supportsTargetedMove: window.subrole == kAXStandardWindowSubrole as String
-                    && cgSnapshot.isNormalRoot(windowID: id, pid: pid),
                 displayEvidenceAt: cgSnapshot.capturedAt)
             current.windowOrder.append(id)
             current.shadowTabCgIDs.remove(id)
@@ -3683,9 +3412,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         result: EventAXRead,
         cgSnapshot: AppTrackerCGWindowSnapshot,
         frontmostProbeIDs probeIDs: Set<CGWindowID>?,
-        absenceEvidence: [AbsentSeatProbeEvidence] = [],
-        moveCache: CGMoveCacheCheck?,
-        exactSamples: [CGWindowID: CGMoveCacheCheck.FirstSample]
+        absenceEvidence: [AbsentSeatProbeEvidence] = []
     ) {
         let landing = landEventRead(
             pid: pid, request: request, result: result, cgSnapshot: cgSnapshot,
@@ -3717,9 +3444,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
             if seatsChanged || onScreenChanged {
                 rebuildSnapshot(onScreenCGIDs: cgSnapshot.captureFailed ? lastOnScreenCGIDs : cgSnapshot.onScreenWindowIDs)
             }
-            if let moveCache {
-                beginDisplayConfirmations(pid: pid, request: request, check: moveCache, samples: exactSamples)
-            }
             if case .inventory(_, let finderRetries) = result, !finderRetries.isEmpty {
                 queueFinderCreationRetry(finderRetries, after: request, cgSnapshot: cgSnapshot)
             }
@@ -3733,101 +3457,12 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         armAbsenceProbes(pid: pid)
     }
 
-    private func beginDisplayConfirmations(pid: pid_t, request: PendingEventRead, check: CGMoveCacheCheck,
-                                           samples: [CGWindowID: CGMoveCacheCheck.FirstSample]) {
-        guard let capture = cgRootSnapshotProvider ?? cgWindowSnapshotProvider else { return }
-        for (id, first) in samples {
-            guard isDisplayConfirmationCurrent(pid: pid, id: id, request: request, check: check, first: first) else { continue }
-            if !first.needsFollowUp, let seat = apps[pid]?.windowsByID[id] {
-                if applyDisplaySample(first.sample, to: seat, pid: pid, id: id) {
-                    rebuildSnapshot(onScreenCGIDs: lastOnScreenCGIDs)
-                }
-                continue
-            }
-            let task = work.launch { [weak self] generation in
-                let result = await Self.completeMoveSamples(
-                    first: first,
-                    shouldRead: { [weak self] in
-                        await MainActor.run { [weak self] in
-                            guard let self, self.work.isCurrent(generation),
-                                  self.pendingDisplayConfirmations[pid]?[id]?.token == request.token else { return false }
-                            return self.isDisplayConfirmationCurrent(pid: pid, id: id, request: request, check: check, first: first)
-                        }
-                    },
-                    read: { check.sample(id: id, in: capture(id)) }
-                )
-                await MainActor.run { [weak self] in
-                    guard let self, self.work.isCurrent(generation),
-                          self.pendingDisplayConfirmations[pid]?[id]?.token == request.token else { return }
-                    self.pendingDisplayConfirmations[pid]?.removeValue(forKey: id)
-                    if self.pendingDisplayConfirmations[pid]?.isEmpty == true { self.pendingDisplayConfirmations[pid] = nil }
-                    guard let confirmed = result.sample, let seat = self.apps[pid]?.windowsByID[id],
-                          self.isDisplayConfirmationCurrent(pid: pid, id: id, request: request, check: check, first: first) else { return }
-                    if self.applyDisplaySample(confirmed, to: seat, pid: pid, id: id) {
-                        self.rebuildSnapshot(onScreenCGIDs: self.lastOnScreenCGIDs)
-                    }
-                }
-            }
-            if let task {
-                cancelDisplayConfirmations(pid: pid, windowID: id)
-                pendingDisplayConfirmations[pid, default: [:]][id] = PendingDisplayConfirmation(token: request.token, task: task)
-            }
-        }
-    }
-
-    private nonisolated static func completeMoveSamples(
-        first: CGMoveCacheCheck.FirstSample,
-        shouldRead: @Sendable () async -> Bool,
-        read: @escaping @Sendable () -> CGMoveCacheCheck.Sample?
-    ) async -> CGMoveCacheCheck.MoveResult {
-        guard first.needsFollowUp else { return .init(sample: first.sample, unavailable: false, followUpReads: 0) }
-        var crossing = first.sample.display == first.source ? nil : first.sample
-        var reads = 0
-        for _ in 0..<first.remainingReads {
-            guard await waitForDisplayConfirmation(), await shouldRead() else { break }
-            reads += 1
-            guard let current = await AsyncWorkScope.performBlocking(on: .global(qos: .utility), operation: { read() }) ?? nil else {
-                return .init(sample: nil, unavailable: true, followUpReads: reads)
-            }
-            if current.display == first.source {
-                return .init(sample: current, unavailable: false, followUpReads: reads)
-            }
-            if let crossing {
-                let agrees = crossing.display == current.display && WindowFrameMatchPolicy.areClose(crossing.bounds, current.bounds)
-                return .init(sample: agrees ? current : nil, unavailable: false, followUpReads: reads)
-            }
-            crossing = current
-        }
-        return .init(sample: nil, unavailable: false, followUpReads: reads)
-    }
-
-    private nonisolated static func waitForDisplayConfirmation() async -> Bool {
+    private nonisolated static func waitForOverlapRetry() async -> Bool {
         do {
-            try await Task.sleep(for: displayConfirmationDelay)
+            try await Task.sleep(for: overlapRetryDelay)
             return true
         } catch {
             return false
-        }
-    }
-
-    private func isDisplayConfirmationCurrent(pid: pid_t, id: CGWindowID, request: PendingEventRead,
-                                              check: CGMoveCacheCheck, first: CGMoveCacheCheck.FirstSample) -> Bool {
-        guard let hint = request.intent.moves[id], displayTopologyRevision == check.topologyRevision,
-              hint.spaceRevision == moveSpaceRevision,
-              let app = apps[pid], !app.isHidden, app.processGeneration == hint.processGeneration,
-              processGeneration(processIdentity(pid: pid, bundleID: app.bundleIdentifier)) == hint.processGeneration,
-              let seat = app.windowsByID[id], !seat.isMinimized, seat.displayMoveAt == hint.observedAt,
-              first.sample.capturedAt.map({ $0 >= hint.observedAt }) == true else { return false }
-        return seat.displayUUID == first.source && seat.actionTarget == hint.target
-    }
-
-    private func cancelDisplayConfirmations(pid: pid_t, windowID: CGWindowID? = nil) {
-        if let windowID {
-            pendingDisplayConfirmations[pid]?.removeValue(forKey: windowID)?.task.cancel()
-            if pendingDisplayConfirmations[pid]?.isEmpty == true { pendingDisplayConfirmations[pid] = nil }
-        } else {
-            let pending = pendingDisplayConfirmations.removeValue(forKey: pid) ?? [:]
-            for confirmation in pending.values { confirmation.task.cancel() }
         }
     }
 
