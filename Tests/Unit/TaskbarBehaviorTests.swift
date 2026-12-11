@@ -60,6 +60,8 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
         var unreadSettableAttributes = Set<String>()
         var afterAttributeWrite: (@Sendable (CGWindowID, String) -> Void)?
         var rejectMinimizedAttribute = false
+        var lostMinimizeReply = false
+        var delayedMinimizeReads = 0
         var transientMinimizeReads = 0
         var malformedMinimizeButton = false
         var minimizeButtonReads = 0
@@ -251,7 +253,13 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
             case kAXParentAttribute as String:
                 return (.success, value.topLevelWindows.contains(id) ? applications[window.pid] : self.element(for: id))
             case kAXTitleAttribute as String: return (.success, window.title as CFString)
-            case kAXMinimizedAttribute as String: return (.success, window.status == .minimized ? kCFBooleanTrue : kCFBooleanFalse)
+            case kAXMinimizedAttribute as String:
+                if window.status == .minimized, state.withLock({ state in
+                    guard state.delayedMinimizeReads > 0 else { return false }
+                    state.delayedMinimizeReads -= 1
+                    return true
+                }) { return (.success, kCFBooleanFalse) }
+                return (.success, window.status == .minimized ? kCFBooleanTrue : kCFBooleanFalse)
             case "AXFullScreen":
                 if value.missingFullscreenFlag.contains(id) { return (.attributeUnsupported, nil) }
                 return (.success, value.fullscreenWindows.contains(id) ? kCFBooleanTrue : kCFBooleanFalse)
@@ -351,6 +359,7 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
                     value.windows[id]?.status = .minimized
                     if value.focused == id { value.focused = nil }
                     value.writes.append("\(id):press-minimize")
+                    if value.lostMinimizeReply { return .cannotComplete }
                 } else { return .actionUnsupported }
             }
             return .success
@@ -1783,6 +1792,25 @@ final class TaskbarBehaviorTests: XCTestCase {
         }
     }
 
+    func testLateMinimizeConfirmationDoesNotRepeatThePress() throws {
+        for hiddenFinder in [false, true] {
+            let desktop = BehaviorDesktop(editorBundleIdentifier: hiddenFinder ? FinderWindowRules.bundleIdentifier : "test.Editor")
+            desktop.state.withLock {
+                $0.rejectMinimizedAttribute = true
+                $0.lostMinimizeReply = true
+                $0.delayedMinimizeReads = 1
+                if hiddenFinder { $0.hiddenApplications.insert(-41000) }
+            }
+            let target = try XCTUnwrap(desktop.state.withLock { $0.windows[1001] })
+            let executor = PlatformActionExecutor(switches: .init(axElementCacheEnabled: false),
+                reader: AXWindowReader(accessibility: desktop), system: desktop, focusBackend: desktop)
+            XCTAssertTrue(executor.execute(.init(kind: .minimizeWindow, windowID: target.id),
+                snapshot: desktop.values.value, forcedMinimizedPrior: false, cancellation: OperationCancellation(),
+                onHandoffTarget: nil))
+            XCTAssertEqual(desktop.state.withLock { $0.writes.filter { $0 == "1001:press-minimize" } }.count, 1)
+        }
+    }
+
     func testMinimizeHandoffDoesNotActivateAnAppAfterItsCandidateWindowDisappears() throws {
         let desktop = BehaviorDesktop()
         desktop.state.withLock { state in
@@ -1972,7 +2000,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         let result = executor.minimize(handle)
         XCTAssertFalse(result.success)
         XCTAssertEqual(desktop.state.withLock { $0.minimizeButtonReads }, 1)
-        XCTAssertEqual(result.verifiedMinimized, false)
+        XCTAssertEqual(result, .buttonUnavailable)
         XCTAssertTrue(desktop.state.withLock { $0.writes.isEmpty })
     }
 

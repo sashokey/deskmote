@@ -36,6 +36,7 @@ private final class ButtonTimeoutAccessibility: AccessibilityOperations {
 
     var missingTimeouts: [String] { state.withLock { $0.pressedWithoutTimeout } }
     var pressCount: Int { state.withLock { $0.pressCount } }
+    var minimized: Bool { state.withLock { $0.minimized } }
 
     func isTrusted() -> Bool { true }
     func application(_ pid: pid_t) -> AXUIElement { window.e }
@@ -136,7 +137,7 @@ final class ButtonTimeoutRegressionTests: XCTestCase {
         let (accessibility, executor, handle) = fixture()
         let result = executor.minimize(handle)
         XCTAssertTrue(result.success)
-        XCTAssertEqual(result.verifiedMinimized, true)
+        XCTAssertTrue(accessibility.minimized)
         XCTAssertEqual(accessibility.pressCount, 1)
         XCTAssertTrue(accessibility.missingTimeouts.isEmpty, "AXPressAction used an element with no explicit messaging timeout: \(accessibility.missingTimeouts)")
     }
@@ -144,7 +145,7 @@ final class ButtonTimeoutRegressionTests: XCTestCase {
     func testObservedMinimizationConfirmsATimedOutPress() {
         let (access, executor, handle) = fixture(accessibility: .init(pressReply: .cannotComplete))
         let result = executor.minimize(handle)
-        XCTAssertEqual(result.verifiedMinimized, true)
+        XCTAssertTrue(access.minimized)
         XCTAssertTrue(result.success)
         XCTAssertEqual(access.pressCount, 1)
     }
