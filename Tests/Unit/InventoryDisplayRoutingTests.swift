@@ -28,7 +28,7 @@ final class AppTrackerDisplayAttributionTests: XCTestCase {
         let fullCaptures = Mutex(0)
         let fixture = ObservationFixture()
         let callback = Mutex<(@Sendable (AXElementKey, String) -> Void)?>(nil)
-        let observer = AppWindowObserver(pid: pid, makeSession: { _, receive in
+        let observer = AppWindowObserver(pid: pid, observesGeometry: true, makeSession: { _, receive in
             callback.withLock { $0 = receive }
             return fixture
         })
@@ -260,7 +260,7 @@ final class AppTrackerDisplayAttributionTests: XCTestCase {
         let reader = DisplayMovementReader(pid: pid, windowID: cgWindow, bounds: frameOnA)
         let fixture = ObservationFixture()
         let callback = Mutex<(@Sendable (AXElementKey, String) -> Void)?>(nil)
-        let observer = AppWindowObserver(pid: pid, makeSession: { _, receive in
+        let observer = AppWindowObserver(pid: pid, observesGeometry: true, makeSession: { _, receive in
             callback.withLock { $0 = receive }
             return fixture
         })
@@ -324,7 +324,7 @@ final class AppTrackerDisplayAttributionTests: XCTestCase {
         let timeouts = Mutex(0)
         let fixture = ObservationFixture()
         let callback = Mutex<(@Sendable (AXElementKey, String) -> Void)?>(nil)
-        let observer = AppWindowObserver(pid: pid, makeSession: { _, receive in
+        let observer = AppWindowObserver(pid: pid, observesGeometry: true, makeSession: { _, receive in
             callback.withLock { $0 = receive }
             return fixture
         })
@@ -693,7 +693,7 @@ final class AppTrackerDisplayAttributionTests: XCTestCase {
         let allIDs = Set([cgWindow] + (priorTabID.map { [$0] } ?? []))
         let session = ObservationFixture()
         let callback = Mutex<(@Sendable (AXElementKey, String) -> Void)?>(nil)
-        let observer = AppWindowObserver(pid: pid, makeSession: { _, receive in
+        let observer = AppWindowObserver(pid: pid, observesGeometry: true, makeSession: { _, receive in
             callback.withLock { $0 = receive }
             return session
         })
@@ -874,6 +874,25 @@ final class AppTrackerDisplayAttributionTests: XCTestCase {
         ))
         XCTAssertEqual(tracker.fixtureAppForTesting(pid: pid)?.windowsByID[cgWindow]?.displayUUID, "B")
         XCTAssertEqual(tracker.fixtureAppForTesting(pid: pid)?.windowsByID[cgWindow]?.bounds, frameOnA)
+    }
+
+    func testOnScreenPollPublishesTheNewMonitorWithoutAnAccessibilityNotification() throws {
+        let tracker = makeTracker()
+        defer { tracker.stop() }
+        let id = WindowID(rawValue: "cgw-\(cgWindow)")
+        tracker.installFixtureForTesting(makeApp(displayUUID: "A"))
+        tracker.rebuildSnapshotForTesting(onScreenCGIDs: [cgWindow])
+        let windows = OnScreenWindowSnapshot(windows: [
+            OnScreenWindow(windowID: cgWindow, pid: pid, layer: 0, bounds: frameOnB)
+        ])
+        let start = ContinuousClock.now
+
+        for elapsed in [200, 400] {
+            let time = start + .milliseconds(elapsed)
+            let snapshot = windows.inventory(capturedAt: time, parents: { _ in [cgWindow: 0] })
+            tracker.acceptOnScreenInventory(snapshot, capturedAt: time)
+            XCTAssertEqual(tracker.snapshot.windows[id]?.displayUUID, elapsed == 200 ? "A" : "B")
+        }
     }
 
     func testPeriodicWoWFullscreenEvidenceChangesOnTheSameDisplay() throws {

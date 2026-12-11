@@ -2449,6 +2449,48 @@ final class InventoryLifecycleTests: XCTestCase {
         try await assertWindowCreatedPublishesBackgroundWindow(inventory: .omittedWindow)
     }
 
+    func testBackgroundWindowIsRetriedWhenItsNumberStaysOnScreen() async throws {
+        let pid: pid_t = 515124
+        let numbers = Mutex<Set<CGWindowID>>([1001])
+        let capture: @Sendable () -> AppTrackerCGWindowSnapshot = {
+            let ids = numbers.withLock { $0 }
+            return AppTrackerCGWindowSnapshot(allWindowIDs: ids, onScreenWindowIDs: ids,
+                windowIDsByPID: [pid: ids], alphaByWindowID: [:],
+                boundsByWindowID: Dictionary(uniqueKeysWithValues: ids.map {
+                    ($0, CGRect(x: 120, y: 120, width: 900, height: 640))
+                }), parentWindowIDs: Dictionary(uniqueKeysWithValues: ids.map { ($0, 0) }))
+        }
+        let fixture = LaunchInventoryFixture(initialWindows: [1001], editorPID: pid, cgSnapshotOverride: capture)
+
+        func tick() async throws {
+            let snapshot = AppTrackerCGWindowSnapshot.timedCapture(capture)
+            fixture.tracker.acceptOnScreenInventory(snapshot, capturedAt: try XCTUnwrap(snapshot.capturedAt))
+            await drainInventory(fixture.tracker)
+        }
+
+        try await withDetachedLaunchTaskbar(fixture) { buttonIDs in
+            fixture.post(NSWorkspace.didLaunchApplicationNotification)
+            try await waitForLaunch { buttonIDs() == ["cgw-1001"] }
+            await drainInventory(fixture.tracker)
+
+            numbers.withLock { _ = $0.insert(1002) }
+            for _ in 0..<3 {
+                fixture.uptime += 0.2
+                try await tick()
+            }
+            XCTAssertEqual(buttonIDs(), ["cgw-1001"])
+
+            fixture.desktop.state.withLock { $0.enumeratedWindows[pid] = [1001, 1002] }
+            fixture.uptime += 0.6
+            try await tick()
+
+            let id = WindowID(rawValue: "cgw-1002")
+            XCTAssertEqual(try XCTUnwrap(fixture.tracker.snapshot.windows[id]).status, .inactive)
+            try await waitForLaunch { buttonIDs() == ["cgw-1001", "cgw-1002"] }
+            XCTAssertTrue(fixture.desktop.state.withLock { $0.activationAttempts.isEmpty })
+        }
+    }
+
     func testWindowCreatedPublishesBackgroundWindowWhenInventoryIsUnreadable() async throws {
         try await assertWindowCreatedPublishesBackgroundWindow(inventory: .unreadable)
     }

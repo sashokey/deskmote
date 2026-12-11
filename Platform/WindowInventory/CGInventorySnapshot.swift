@@ -1,5 +1,118 @@
 import CoreGraphics
 import Foundation
+import Synchronization
+
+struct OnScreenWindow: Equatable, Sendable {
+    let windowID: CGWindowID
+    let pid: pid_t
+    let layer: Int?
+    let bounds: CGRect?
+    var alpha: Double? = nil
+}
+
+struct OnScreenWindowSnapshot: Sendable {
+    let windows: [OnScreenWindow]
+
+    static func capture() -> Self? {
+        parse(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+    }
+
+    static func parse(_ raw: CFArray?) -> Self? {
+        guard let raw else { return nil }
+        var windows: [OnScreenWindow] = []
+        for entry in raw as NSArray {
+            guard let info = entry as? [String: Any] else { return nil }
+            guard let id = nativeWindowNumber(in: info), id != 0,
+                  let owner = info[kCGWindowOwnerPID as String] as? Int,
+                  let pid = pid_t(exactly: owner), pid > 0 else { continue }
+            let bounds = (info[kCGWindowBounds as String] as? NSDictionary).flatMap(CGRect.init(dictionaryRepresentation:))
+            windows.append(OnScreenWindow(windowID: id, pid: pid, layer: info[kCGWindowLayer as String] as? Int,
+                                          bounds: bounds, alpha: (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue))
+        }
+        return Self(windows: windows)
+    }
+
+    func inventory(capturedAt: ContinuousClock.Instant,
+                   parents: (Set<CGWindowID>) -> [CGWindowID: CGWindowID]) -> AppTrackerCGWindowSnapshot {
+        var ids: Set<CGWindowID> = []
+        var idsByPID: [pid_t: Set<CGWindowID>] = [:]
+        var bounds: [CGWindowID: CGRect] = [:]
+        var alpha: [CGWindowID: Double] = [:]
+        for window in windows where window.layer == 0 {
+            ids.insert(window.windowID)
+            idsByPID[window.pid, default: []].insert(window.windowID)
+            bounds[window.windowID] = window.bounds
+            alpha[window.windowID] = window.alpha
+        }
+        return AppTrackerCGWindowSnapshot(allWindowIDs: ids, onScreenWindowIDs: ids, windowIDsByPID: idsByPID,
+            alphaByWindowID: alpha, boundsByWindowID: bounds, parentWindowIDs: parents(ids), capturedAt: capturedAt)
+    }
+}
+
+@MainActor
+final class OnScreenWindowPoller {
+    typealias Schedule = @Sendable (DispatchQueue, @escaping @Sendable () -> Void) -> @Sendable () -> Void
+
+    struct Sample: Sendable {
+        let capturedAt: ContinuousClock.Instant
+        let windows: OnScreenWindowSnapshot?
+        let inventory: AppTrackerCGWindowSnapshot
+    }
+
+    private final class Run: Sendable {
+        let isActive = Mutex(true)
+    }
+
+    private let queue = DispatchQueue(label: "io.github.sashokey.deskmote.window-snapshot", qos: .utility)
+    private let capture: @Sendable () -> OnScreenWindowSnapshot?
+    private let parents: @Sendable (Set<CGWindowID>) -> [CGWindowID: CGWindowID]
+    private let shouldCapture: @Sendable () -> Bool
+    private let schedule: Schedule
+    private var run: Run?
+    private var cancel: (@Sendable () -> Void)?
+
+    init(capture: @escaping @Sendable () -> OnScreenWindowSnapshot? = OnScreenWindowSnapshot.capture,
+         parents: @escaping @Sendable (Set<CGWindowID>) -> [CGWindowID: CGWindowID] = NativeWindowParentReader.parents,
+         shouldCapture: @escaping @Sendable () -> Bool = { true },
+         schedule: @escaping Schedule = OnScreenWindowPoller.scheduleTicks) {
+        self.capture = capture
+        self.parents = parents
+        self.shouldCapture = shouldCapture
+        self.schedule = schedule
+    }
+
+    func start(receive: @escaping @Sendable (Sample) -> Void) {
+        guard cancel == nil else { return }
+        let run = Run()
+        self.run = run
+        cancel = schedule(queue) { [capture, parents, shouldCapture] in
+            guard run.isActive.withLock({ $0 }), shouldCapture() else { return }
+            let capturedAt = ContinuousClock.now
+            let windows = capture()
+            let inventory = windows?.inventory(capturedAt: capturedAt, parents: parents) ?? .failed
+            guard run.isActive.withLock({ $0 }) else { return }
+            receive(Sample(capturedAt: capturedAt, windows: windows, inventory: inventory))
+        }
+    }
+
+    func stop() {
+        run?.isActive.withLock { $0 = false }
+        run = nil
+        cancel?()
+        cancel = nil
+    }
+
+    isolated deinit { stop() }
+
+    nonisolated private static func scheduleTicks(queue: DispatchQueue, tick: @escaping @Sendable () -> Void) -> @Sendable () -> Void {
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        let interval = DispatchTimeInterval.milliseconds(200)
+        timer.schedule(deadline: .now() + interval, repeating: interval)
+        timer.setEventHandler(handler: tick)
+        timer.resume()
+        return { timer.cancel() }
+    }
+}
 
 struct AppTrackerCGWindowSnapshot: Equatable {
     let allWindowIDs: Set<CGWindowID>
@@ -21,7 +134,8 @@ struct AppTrackerCGWindowSnapshot: Equatable {
         boundsByWindowID: [CGWindowID: CGRect] = [:],
         belowNormalLayerWindowIDs: Set<CGWindowID> = [],
         captureFailed: Bool = false,
-        parentWindowIDs: [CGWindowID: CGWindowID] = [:]
+        parentWindowIDs: [CGWindowID: CGWindowID] = [:],
+        capturedAt: ContinuousClock.Instant? = nil
     ) {
         self.allWindowIDs = allWindowIDs
         self.onScreenWindowIDs = onScreenWindowIDs
@@ -40,6 +154,7 @@ struct AppTrackerCGWindowSnapshot: Equatable {
         self.belowNormalLayerWindowIDs = belowNormalLayerWindowIDs
         self.captureFailed = captureFailed
         self.parentWindowIDs = parentWindowIDs
+        self.capturedAt = capturedAt
     }
 
     static var failed: AppTrackerCGWindowSnapshot {
@@ -97,35 +212,6 @@ struct AppTrackerCGWindowSnapshot: Equatable {
             return snapshot
         }
         return current
-    }
-
-    static func heightScanMatches(context: WindowHeightFallbackContext, ownPID: pid_t) -> [WindowHeightScanMatch]? {
-        let raw = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-        return heightScanMatches(in: raw, context: context, ownPID: ownPID)
-    }
-
-    static func heightScanMatches(in raw: CFArray?, context: WindowHeightFallbackContext, ownPID: pid_t) -> [WindowHeightScanMatch]? {
-        guard let raw else { return nil }
-        var matches: [WindowHeightScanMatch] = []
-        for entry in raw as NSArray {
-            guard let info = entry as? NSDictionary else { return nil }
-            let keys = info.keyEnumerator()
-            while let key = keys.nextObject() {
-                guard key is String else { return nil }
-            }
-            guard let id = nativeWindowNumber(from: info.object(forKey: kCGWindowNumber)), id != 0,
-                  let owner = info.object(forKey: kCGWindowOwnerPID) as? Int,
-                  let pid = pid_t(exactly: owner), pid > 0, pid != ownPID,
-                  (info.object(forKey: kCGWindowAlpha) as? NSNumber)?.doubleValue != 0 else { continue }
-            let layer = info.object(forKey: kCGWindowLayer) as? Int
-            guard (layer ?? 0) >= 0,
-                  let bounds = info.object(forKey: kCGWindowBounds) as? NSDictionary,
-                  let frame = CGRect(dictionaryRepresentation: bounds),
-                  let display = context.heightScanDisplay(for: frame) else { continue }
-            let row = WindowHeightScanRow(windowID: id, pid: pid, layer: layer, bounds: frame)
-            matches.append((row, display))
-        }
-        return matches
     }
 
     static func captureOnScreenWindowIDs() -> Set<CGWindowID>? {

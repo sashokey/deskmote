@@ -94,7 +94,7 @@ final class ObservationFixture: WindowObservationSession, Sendable {
 final class WindowObservationLifecycleTests: XCTestCase {
     func testApplicationObserverSubscribesToWindowMovementAndResize() async {
         let fixture = ObservationFixture()
-        let observer = AppWindowObserver(pid: 42, makeSession: { _, _ in fixture })
+        let observer = AppWindowObserver(pid: 42, observesGeometry: true, makeSession: { _, _ in fixture })
         defer { observer.stop() }
         observer.start()
         for task in observer.pendingWorkForTesting { await task.value }
@@ -103,11 +103,22 @@ final class WindowObservationLifecycleTests: XCTestCase {
         XCTAssertTrue(fixture.applicationNotifications.withLock { $0.contains(kAXWindowResizedNotification) })
     }
 
+    func testDefaultObserverUsesOnlyWindowCreationAndFocusNotificationsAtApplicationLevel() async {
+        let fixture = ObservationFixture()
+        let observer = AppWindowObserver(pid: 42, makeSession: { _, _ in fixture })
+        defer { observer.stop() }
+        observer.start()
+        for task in observer.pendingWorkForTesting { await task.value }
+        XCTAssertEqual(Set(fixture.applicationCalls.withLock { $0 }), [
+            kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification
+        ])
+    }
+
     func testBlockedMovementRegistrationLeavesRequiredObserverReadyAndAttached() async {
         let fixture = ObservationFixture()
         let callback = Mutex<(@Sendable (AXElementKey, String) -> Void)?>(nil)
         fixture.blockedApplicationNotification.withLock { $0 = kAXWindowMovedNotification }
-        let observer = AppWindowObserver(pid: 42, makeSession: { _, receive in
+        let observer = AppWindowObserver(pid: 42, observesGeometry: true, makeSession: { _, receive in
             callback.withLock { $0 = receive }
             return fixture
         })
@@ -140,7 +151,7 @@ final class WindowObservationLifecycleTests: XCTestCase {
                 completedAtMovement.withLock { $0 = required }
             }
         }
-        let observer = AppWindowObserver(pid: 42, makeSession: { _, _ in fixture })
+        let observer = AppWindowObserver(pid: 42, observesGeometry: true, makeSession: { _, _ in fixture })
         observer.onSubscriptionAttempt = { id, covered in
             if covered { _ = completed.withLock { $0.insert(id) } }
         }
@@ -160,7 +171,7 @@ final class WindowObservationLifecycleTests: XCTestCase {
         let fixture = ObservationFixture()
         fixture.applicationResults.withLock { $0[kAXWindowMovedNotification] = [.notificationUnsupported] }
         let now = Mutex<TimeInterval>(100)
-        let observer = AppWindowObserver(pid: 42, clock: { now.withLock { $0 } }, makeSession: { _, _ in fixture })
+        let observer = AppWindowObserver(pid: 42, clock: { now.withLock { $0 } }, observesGeometry: true, makeSession: { _, _ in fixture })
         defer { observer.stop() }
         observer.start()
         for task in observer.pendingWorkForTesting { await task.value }
@@ -178,7 +189,7 @@ final class WindowObservationLifecycleTests: XCTestCase {
         let fixture = ObservationFixture()
         fixture.applicationResults.withLock { $0[kAXWindowMovedNotification] = Array(repeating: .cannotComplete, count: 10) }
         let now = Mutex<TimeInterval>(100)
-        let observer = AppWindowObserver(pid: 42, clock: { now.withLock { $0 } }, makeSession: { _, _ in fixture })
+        let observer = AppWindowObserver(pid: 42, clock: { now.withLock { $0 } }, observesGeometry: true, makeSession: { _, _ in fixture })
         defer { observer.stop() }
         observer.start()
         for task in observer.pendingWorkForTesting { await task.value }
@@ -246,7 +257,7 @@ final class WindowObservationLifecycleTests: XCTestCase {
         let fixture = ObservationFixture()
         let attempts = Mutex(0)
         let now = Mutex<TimeInterval>(100)
-        let observer = AppWindowObserver(pid: 42, clock: { now.withLock { $0 } }, makeSession: { _, _ in
+        let observer = AppWindowObserver(pid: 42, clock: { now.withLock { $0 } }, observesGeometry: true, makeSession: { _, _ in
             let attempt = attempts.withLock { $0 += 1; return $0 }
             return attempt == 1 ? nil : fixture
         })
@@ -297,7 +308,7 @@ final class WindowObservationLifecycleTests: XCTestCase {
         fixture.applicationResults.withLock { $0[kAXWindowCreatedNotification] = [.cannotComplete, .success] }
         let now = Mutex<TimeInterval>(100)
         let callback = Mutex<(@Sendable (AXElementKey, String) -> Void)?>(nil)
-        let observer = AppWindowObserver(pid: 42, clock: { now.withLock { $0 } }, makeSession: { _, receive in
+        let observer = AppWindowObserver(pid: 42, clock: { now.withLock { $0 } }, observesGeometry: true, makeSession: { _, receive in
             callback.withLock { $0 = receive }
             return fixture
         })
@@ -346,7 +357,7 @@ final class WindowObservationLifecycleTests: XCTestCase {
             for task in observer.pendingWorkForTesting { await task.value }
         }
         XCTAssertFalse(observer.isActive)
-        XCTAssertEqual(fixture.applicationCalls.withLock { $0.count }, 5)
+        XCTAssertEqual(fixture.applicationCalls.withLock { $0.count }, 3)
         XCTAssertEqual(fixture.attachments, 1)
         observer.stop()
     }
@@ -411,7 +422,7 @@ final class WindowObservationLifecycleTests: XCTestCase {
         fixture.blockedApplicationNotification.withLock { $0 = kAXWindowCreatedNotification }
         now.withLock { $0 = 101 }
         observer.start()
-        await waitUntil { fixture.applicationCalls.withLock { $0.count } == 6 }
+        await waitUntil { fixture.applicationCalls.withLock { $0.count } == 4 }
         let pending = observer.pendingWorkForTesting
         observer.stop()
         fixture.gate.signal()
@@ -419,7 +430,7 @@ final class WindowObservationLifecycleTests: XCTestCase {
         XCTAssertFalse(observer.isActive)
         XCTAssertEqual(fixture.attachments, 1)
         XCTAssertEqual(fixture.detachments, 1)
-        XCTAssertEqual(fixture.applicationCalls.withLock { $0.count }, 6)
+        XCTAssertEqual(fixture.applicationCalls.withLock { $0.count }, 4)
     }
 
     private func waitUntil(_ predicate: () -> Bool) async {
@@ -436,8 +447,8 @@ final class WindowObservationLifecycleTests: XCTestCase {
         await waitUntil { observer.isCovered(cgWindowID: 1) }
         for task in observer.pendingWorkForTesting { await task.value }
         XCTAssertEqual(fixture.windowCalls.withLock { $0 }, 4)
-        XCTAssertEqual(fixture.applicationCalls.withLock { $0.count }, 5)
-        XCTAssertEqual(fixture.calls.withLock { $0.count }, 9)
+        XCTAssertEqual(fixture.applicationCalls.withLock { $0.count }, 3)
+        XCTAssertEqual(fixture.calls.withLock { $0.count }, 7)
         XCTAssertFalse(fixture.calls.withLock { $0.contains(true) })
         observer.stop()
         XCTAssertEqual(fixture.detachments, 1)

@@ -271,6 +271,12 @@ final class AppRuntime: ObservableObject {
     var windowSpaceInvalidations: AnyPublisher<CGWindowID, Never> { tracker.windowSpaceInvalidations }
     func refreshFrontmostWindow() { tracker.refreshFrontmostWindow() }
 
+    func acceptOnScreenInventory(_ snapshot: AppTrackerCGWindowSnapshot, capturedAt: ContinuousClock.Instant) {
+        tracker.acceptOnScreenInventory(snapshot, capturedAt: capturedAt)
+    }
+
+    func resetOnScreenInventory() { tracker.resetOnScreenInventory() }
+
     func registerUtilityWindow(_ window: NSWindow) { utilityWindows.register(window) }
 
     var hasRegisteredUtilityWindows: Bool { utilityWindows.hasLiveWindows }

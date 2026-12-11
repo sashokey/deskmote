@@ -21,14 +21,7 @@ enum HeightWriteAction: Equatable, Sendable {
     case position(CGPoint)
 }
 
-struct WindowHeightScanRow: Equatable, Sendable {
-    let windowID: CGWindowID
-    let pid: pid_t
-    let layer: Int?
-    let bounds: CGRect?
-}
-
-typealias WindowHeightScanMatch = (row: WindowHeightScanRow, display: WindowAdjustmentDisplay)
+typealias WindowHeightScanMatch = (row: OnScreenWindow, display: WindowAdjustmentDisplay)
 
 struct WindowHeightFallbackContext: Sendable {
     let epoch: UInt64
@@ -62,6 +55,14 @@ enum HeightFallbackResolution: Sendable {
 }
 
 extension WindowHeightFallbackContext {
+    func heightScanMatches(in snapshot: OnScreenWindowSnapshot, ownPID: pid_t) -> [WindowHeightScanMatch] {
+        snapshot.windows.compactMap { window in
+            guard window.windowID != 0, window.pid != 0, window.pid != ownPID, (window.layer ?? 0) >= 0, window.alpha != 0,
+                  let frame = window.bounds, let display = heightScanDisplay(for: frame) else { return nil }
+            return (window, display)
+        }
+    }
+
     func display(for frame: CGRect) -> WindowAdjustmentDisplay? {
         guard let index = WindowDisplayAttribution.owningDisplayIndex(for: frame, screenCGFrames: displays.lazy.map(\.frame))
         else { return nil }
@@ -96,21 +97,18 @@ private func pollAdjustment(for frame: CGRect, on display: WindowAdjustmentDispl
 }
 
 final class WindowHeightFallback: Sendable {
-    typealias Capture = @Sendable (WindowHeightFallbackContext, pid_t) -> [WindowHeightScanMatch]?
-    typealias Schedule = @Sendable (DispatchQueue, @escaping @Sendable () -> Void) -> @Sendable () -> Void
-
     private struct Key: Hashable, Sendable {
         let id: CGWindowID
         let pid: pid_t
 
-        init(_ row: WindowHeightScanRow) {
+        init(_ row: OnScreenWindow) {
             id = row.windowID
             pid = row.pid
         }
     }
 
     private struct Candidate: Sendable {
-        let row: WindowHeightScanRow
+        let row: OnScreenWindow
         let display: WindowAdjustmentDisplay
         let continuity: UInt64
     }
@@ -135,7 +133,7 @@ final class WindowHeightFallback: Sendable {
         var eligibilityRevision: UInt64 = 0
         var running = false
         var draining = false
-        var cancel: (@Sendable () -> Void)?
+        var acceptsSamplesFrom = ContinuousClock.now
         var snapshot: Snapshot?
         var pass: UInt64?
         var consumed: Set<Key> = []
@@ -195,37 +193,31 @@ final class WindowHeightFallback: Sendable {
 
     private let readFrame: @Sendable (AXElementKey) -> CGRect?
     private let write: @Sendable (HeightWriteAction, AXElementKey) -> AXError
-    private let capture: Capture
     private let context: @Sendable () -> WindowHeightFallbackContext?
     private let finalContext: @Sendable () -> WindowHeightFallbackContext?
-    private let resolve: @Sendable (WindowHeightScanRow, WindowHeightFallbackContext) -> HeightFallbackResolution
+    private let resolve: @Sendable (OnScreenWindow, WindowHeightFallbackContext) -> HeightFallbackResolution
     private let isCurrent: @Sendable (HeightFallbackProof) -> Bool
     private let isCurrentPosition: @Sendable (HeightFallbackProof) -> Bool
     private let membership: @Sendable (HeightFallbackProof, String, Int) -> HeightFallbackMembership
     private let readNativeDesktop: @Sendable (HeightFallbackProof, Int) -> Bool?
     private let isLeftMouseButtonDown: @Sendable () -> Bool
-    private let schedule: Schedule
     private let state = Mutex(State())
-    private let scans = DispatchQueue(label: "io.github.sashokey.deskmote.height-fallback.scan", qos: .utility)
     private let checks = DispatchQueue(label: "io.github.sashokey.deskmote.height-fallback.ax", qos: .utility)
 
     init(readFrame: @escaping @Sendable (AXElementKey) -> CGRect?,
          write: @escaping @Sendable (HeightWriteAction, AXElementKey) -> AXError,
-         capture: @escaping Capture,
          context: @escaping @Sendable () -> WindowHeightFallbackContext?,
          finalContext: (@Sendable () -> WindowHeightFallbackContext?)? = nil,
-         resolve: @escaping @Sendable (WindowHeightScanRow, WindowHeightFallbackContext) -> HeightFallbackResolution,
+         resolve: @escaping @Sendable (OnScreenWindow, WindowHeightFallbackContext) -> HeightFallbackResolution,
          isCurrent: @escaping @Sendable (HeightFallbackProof) -> Bool,
          isCurrentPosition: @escaping @Sendable (HeightFallbackProof) -> Bool,
          membership: @escaping @Sendable (HeightFallbackProof, String, Int) -> HeightFallbackMembership,
-         readNativeDesktop: @escaping @Sendable (HeightFallbackProof, Int) -> Bool?,
          isLeftMouseButtonDown: @escaping @Sendable () -> Bool = {
              CGEventSource.buttonState(.combinedSessionState, button: .left)
          },
-         schedule: @escaping Schedule = WindowHeightFallback.scheduleTicks) {
+         readNativeDesktop: @escaping @Sendable (HeightFallbackProof, Int) -> Bool?) {
         self.readFrame = readFrame
         self.write = write
-        self.capture = capture
         self.context = context
         self.finalContext = finalContext ?? context
         self.resolve = resolve
@@ -234,71 +226,53 @@ final class WindowHeightFallback: Sendable {
         self.membership = membership
         self.readNativeDesktop = readNativeDesktop
         self.isLeftMouseButtonDown = isLeftMouseButtonDown
-        self.schedule = schedule
     }
 
-    private static func scheduleTicks(queue: DispatchQueue, tick: @escaping @Sendable () -> Void) -> @Sendable () -> Void {
-        let timer = DispatchSource.makeTimerSource(queue: queue)
-        let interval = DispatchTimeInterval.milliseconds(200)
-        timer.schedule(deadline: .now() + interval, repeating: interval)
-        timer.setEventHandler(handler: tick)
-        timer.resume()
-        return { timer.cancel() }
-    }
+    func permitsWindowSampling() -> Bool { !isLeftMouseButtonDown() }
 
     func start() {
-        let run = state.withLock { state -> UInt64? in
-            guard !state.running else { return nil }
+        state.withLock { state in
+            guard !state.running else { return }
             state.run &+= 1
             state.running = true
             state.tick = 0
+            state.acceptsSamplesFrom = .now
             state.discard()
-            return state.run
         }
-        guard let run else { return }
-        let cancel = schedule(scans) { [weak self] in self?.scan(run: run) }
-        let installed = state.withLock { state in
-            guard state.running, state.run == run else { return false }
-            state.cancel = cancel
-            return true
-        }
-        if !installed { cancel() }
     }
 
     func stop() {
-        let cancel = state.withLock { state -> (@Sendable () -> Void)? in
+        state.withLock { state in
             state.running = false
             state.discard()
-            defer { state.cancel = nil }
-            return state.cancel
         }
-        cancel?()
     }
 
     func invalidatePendingWork() {
         state.withLock {
             $0.eligibilityRevision &+= 1
+            $0.acceptsSamplesFrom = .now
             $0.discard()
         }
     }
 
-    private func scan(run: UInt64) {
-        let admission = state.withLock { state -> (tick: UInt64, revision: UInt64)? in
-            guard state.running, state.run == run else { return nil }
+    func accept(_ sample: OnScreenWindowPoller.Sample) {
+        let reservation = state.withLock { state -> (run: UInt64, tick: UInt64, revision: UInt64)? in
+            guard state.running, sample.capturedAt >= state.acceptsSamplesFrom else { return nil }
             state.tick &+= 1
-            return (state.tick, state.eligibilityRevision)
+            return (state.run, state.tick, state.eligibilityRevision)
         }
-        guard let admission, !isLeftMouseButtonDown() else { return }
-        guard let current = context(), current.displays.contains(where: current.permits),
-              let matching = capture(current, ProcessInfo.processInfo.processIdentifier) else {
+        guard let reservation else { return }
+        guard let current = context(), current.displays.contains(where: current.permits), let windows = sample.windows else {
             state.withLock {
-                if $0.acceptsScan(run: run, eligibilityRevision: admission.revision) { $0.discard() }
+                if $0.acceptsScan(run: reservation.run, eligibilityRevision: reservation.revision) { $0.discard() }
             }
             return
         }
+        let matching = current.heightScanMatches(in: windows, ownPID: ProcessInfo.processInfo.processIdentifier)
 
         let scheduleDrain = state.withLock { state in
-            guard state.acceptsScan(run: run, eligibilityRevision: admission.revision) else { return false }
+            guard state.acceptsScan(run: reservation.run, eligibilityRevision: reservation.revision) else { return false }
             let previous = state.snapshot.flatMap { snapshot in
                 snapshot.context.epoch == current.epoch && snapshot.context.desktopIDs == current.desktopIDs
                     ? snapshot.candidates : nil
@@ -309,11 +283,11 @@ final class WindowHeightFallback: Sendable {
                 let key = Key(row)
                 guard candidates[key] == nil else { continue }
                 let old = previous?[key]
-                let continuity = old?.display == display ? old?.continuity ?? admission.tick : admission.tick
+                let continuity = old?.display == display ? old?.continuity ?? reservation.tick : reservation.tick
                 candidates[key] = Candidate(row: row, display: display, continuity: continuity)
                 order.append(key)
             }
-            state.snapshot = Snapshot(id: admission.tick, context: current, candidates: candidates, order: order)
+            state.snapshot = Snapshot(id: reservation.tick, context: current, candidates: candidates, order: order)
             guard !state.draining, !order.isEmpty else { return false }
             state.draining = true
             return true
@@ -353,7 +327,7 @@ final class WindowHeightFallback: Sendable {
     #if DESKMOTE_TEST
     func drainForTesting() async {
         await withCheckedContinuation { continuation in
-            scans.async { [checks] in checks.async { continuation.resume() } }
+            checks.async { continuation.resume() }
         }
     }
     #endif
@@ -402,7 +376,7 @@ struct NativeHeightFallbackResolver: Sendable {
         self.spaceIDs = spaceIDs
     }
 
-    func resolve(_ row: WindowHeightScanRow, context: WindowHeightFallbackContext) -> HeightFallbackResolution {
+    func resolve(_ row: OnScreenWindow, context: WindowHeightFallbackContext) -> HeightFallbackResolution {
         guard let app = system.app(row.pid), !app.isTerminated else { return .unknown }
         guard !app.isHidden, !ApplicationIdentity.isDeskMote(app.bundleIdentifier) else { return .excluded }
         guard let generation = system.generation(row.pid) else { return .unknown }

@@ -45,12 +45,12 @@ final class WindowHeightFallbackTests: XCTestCase {
 
     private struct Inputs: Sendable {
         var context: WindowHeightFallbackContext?
-        var rows: [WindowHeightScanRow]? = []
+        var rows: [OnScreenWindow]? = []
         var snapshots = 0
         var leftMouseButtonDown = false
         var leftMouseButtonReads = 0
         var frameReads = 0
-        var resolutions: [WindowHeightScanRow] = []
+        var resolutions: [OnScreenWindow] = []
         var nextCapture: (@Sendable () -> Void)?
         var nextRead: (@Sendable () -> Void)?
         var reuseFirst = false
@@ -75,6 +75,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         let inputs: InputStore
         let clock = Clock()
         let controller: WindowHeightFallback
+        let poller: OnScreenWindowPoller
 
         init(desktop: BehaviorDesktop = BehaviorDesktop(),
              readOverride: (@Sendable (AXElementKey) -> CGRect?)? = nil,
@@ -107,20 +108,22 @@ final class WindowHeightFallbackTests: XCTestCase {
                 case .position(let point): reader.writeWindowPosition(point, to: element.e)
                 }
             }
-            controller = WindowHeightFallback(readFrame: read, write: write, capture: { context, ownPID in
+            let mouseDown: @Sendable () -> Bool = {
+                inputs.withLock { state in
+                    state.leftMouseButtonReads += 1
+                    return state.leftMouseButtonDown
+                }
+            }
+            poller = OnScreenWindowPoller(capture: {
                 let (rows, hook) = inputs.withLock { state in
                     state.snapshots += 1
                     defer { state.nextCapture = nil }
                     return (state.rows, state.nextCapture)
                 }
                 hook?()
-                return rows?.compactMap { row in
-                    guard row.windowID != 0, row.pid != 0, row.pid != ownPID, (row.layer ?? 0) >= 0,
-                          let frame = row.bounds, let display = context.heightScanDisplay(for: frame)
-                    else { return nil }
-                    return (row, display)
-                }
-            }, context: {
+                return rows.map(OnScreenWindowSnapshot.init(windows:))
+            }, parents: { _ in [:] }, shouldCapture: { !mouseDown() }, schedule: clock.install)
+            controller = WindowHeightFallback(readFrame: read, write: write, context: {
                 inputs.withLock { $0.context }
             }, finalContext: finalContext, resolve: { row, context in
                 let replaced = inputs.withLock { state in
@@ -155,13 +158,18 @@ final class WindowHeightFallbackTests: XCTestCase {
                     }
                     return HeightFallbackMembership(confirmed: confirmed, revision: state.membershipRevision)
                 }
-            }, readNativeDesktop: readNativeDesktop, isLeftMouseButtonDown: {
-                inputs.withLock { state in
-                    state.leftMouseButtonReads += 1
-                    return state.leftMouseButtonDown
-                }
-            }, schedule: clock.install)
-            if startImmediately { controller.start() }
+            }, isLeftMouseButtonDown: mouseDown, readNativeDesktop: readNativeDesktop)
+            if startImmediately { start() }
+        }
+
+        func start() {
+            controller.start()
+            poller.start(receive: controller.accept)
+        }
+
+        func stop() {
+            poller.stop()
+            controller.stop()
         }
 
         func frames(_ entries: [(CGWindowID, CGRect, CGRect)]) {
@@ -170,7 +178,7 @@ final class WindowHeightFallbackTests: XCTestCase {
             }
             inputs.withLock {
                 $0.rows = entries.map { id, cg, _ in
-                    WindowHeightScanRow(windowID: id, pid: -41000, layer: 0, bounds: cg)
+                    OnScreenWindow(windowID: id, pid: -41000, layer: 0, bounds: cg)
                 }
             }
         }
@@ -188,7 +196,7 @@ final class WindowHeightFallbackTests: XCTestCase {
 
     func testPollGeometry() async {
         let fixture = Fixture()
-        defer { fixture.controller.stop() }
+        defer { fixture.stop() }
         let shifted = CGRect(x: 80, y: 71, width: 700, height: 1110)
         fixture.frames([(1001, shifted, shifted)])
         await fixture.tick()
@@ -211,7 +219,7 @@ final class WindowHeightFallbackTests: XCTestCase {
 
     func testPollSkipsWhileLeftMouseButtonIsDownAndResumesOnRelease() async {
         let fixture = Fixture()
-        defer { fixture.controller.stop() }
+        defer { fixture.stop() }
         fixture.frames([(1001, Self.full, Self.full)])
         fixture.inputs.withLock { $0.leftMouseButtonDown = true }
 
@@ -230,7 +238,7 @@ final class WindowHeightFallbackTests: XCTestCase {
 
     func testPressDuringCaptureSkipsQueuedAdjustmentsUntilNextPoll() async {
         let fixture = Fixture()
-        defer { fixture.controller.stop() }
+        defer { fixture.stop() }
         let inputs = fixture.inputs
         fixture.frames([(1001, Self.full, Self.full), (1002, Self.full, Self.full)])
         inputs.withLock {
@@ -250,7 +258,7 @@ final class WindowHeightFallbackTests: XCTestCase {
 
     func testPressDuringAXReadPreventsWriteAndLaterAdjustment() async {
         let fixture = Fixture()
-        defer { fixture.controller.stop() }
+        defer { fixture.stop() }
         let inputs = fixture.inputs
         fixture.frames([(1001, Self.full, Self.full), (1002, Self.full, Self.full)])
         inputs.withLock {
@@ -265,7 +273,7 @@ final class WindowHeightFallbackTests: XCTestCase {
 
     func testPollRechecksOnEveryTick() async {
         let fixture = Fixture()
-        defer { fixture.controller.stop() }
+        defer { fixture.stop() }
         fixture.desktop.state.withLock { $0.rejectSizeAsUnsupported = true }
         let both: [(CGWindowID, CGRect, CGRect)] = [(1001, Self.full, Self.full), (1002, Self.full, Self.full)]
         fixture.frames(both)
@@ -282,7 +290,7 @@ final class WindowHeightFallbackTests: XCTestCase {
 
     func testPollUsesLatestProof() async {
         let fixture = Fixture()
-        defer { fixture.controller.stop() }
+        defer { fixture.stop() }
         let entered = expectation(description: "First AX read held")
         let release = DispatchSemaphore(value: 0)
         defer { release.signal() }
@@ -321,7 +329,7 @@ final class WindowHeightFallbackTests: XCTestCase {
             }
             return .cannotComplete
         })
-        defer { release.signal(); fixture.controller.stop() }
+        defer { release.signal(); fixture.stop() }
         fixture.frames([(1001, Self.full, Self.full), (1002, Self.full, Self.full)])
         await fixture.clock.tick()
         await fulfillment(of: [entered], timeout: 1)
@@ -335,7 +343,7 @@ final class WindowHeightFallbackTests: XCTestCase {
     func testMovingWindowOffDesktopDuringAXReadRefusesTheWrite() async {
         let membership = Mutex<Bool?>(true)
         let fixture = Fixture(membership: { _, _, _ in membership.withLock { $0 } })
-        defer { fixture.controller.stop() }
+        defer { fixture.stop() }
         fixture.frames([(1001, Self.full, Self.full)])
         fixture.inputs.withLock { $0.nextRead = { membership.withLock { $0 = false } } }
         await fixture.tick()
@@ -351,7 +359,7 @@ final class WindowHeightFallbackTests: XCTestCase {
             lookups.withLock { $0 += 1 }
             return true
         })
-        defer { fixture.controller.stop() }
+        defer { fixture.stop() }
         fixture.frames([(1001, Self.full, Self.full)])
         let inputs = fixture.inputs
         inputs.withLock { $0.nextRead = { inputs.withLock { $0.membershipRevision = 2 } } }
@@ -382,7 +390,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         })
         let context = WindowHeightFallbackContext(epoch: 1, displays: [Self.display], desktopIDs: ["left": 1])
         guard case .ready(let proof) = resolver.resolve(
-            WindowHeightScanRow(windowID: 1001, pid: -41000, layer: 0, bounds: Self.full), context: context
+            OnScreenWindow(windowID: 1001, pid: -41000, layer: 0, bounds: Self.full), context: context
         ) else { return XCTFail("The injected native owner and exact inventory element should be admitted") }
         XCTAssertFalse(resolver.membership(proof, display: "left", desktop: 1)
             .permits(using: { resolver.readNativeDesktop(proof, desktop: 1) }))
@@ -409,7 +417,7 @@ final class WindowHeightFallbackTests: XCTestCase {
                     contentRect: TaskbarMetrics.panelFrame(on: screen.frame),
                     styleMask: .borderless, backing: .buffered, defer: true)
                 return true
-            }, makeHeightPoller: { _ in fixture.controller })
+            }, windowPoller: fixture.poller, makeHeightFallback: { _ in fixture.controller })
     }
 
     private static func flushPanelChanges() async {
@@ -642,7 +650,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         let fixture = Fixture()
         let entered = expectation(description: "AX read held")
         let release = DispatchSemaphore(value: 0)
-        defer { release.signal(); fixture.controller.stop() }
+        defer { release.signal(); fixture.stop() }
         fixture.inputs.withLock {
             $0.nextRead = {
                 entered.fulfill()
@@ -664,7 +672,7 @@ final class WindowHeightFallbackTests: XCTestCase {
 
     func testPanelRestoredAfterStaleAdmissionIsRecheckedOnNextTick() async {
         let fixture = Fixture()
-        defer { fixture.controller.stop() }
+        defer { fixture.stop() }
         fixture.frames([(1001, Self.full, Self.full)])
         let missingPanel = WindowAdjustmentDisplay(
             frame: Self.display.frame, visibleFrame: Self.display.visibleFrame, panelFrame: nil, displayUUID: "left"
@@ -682,7 +690,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         let fixture = Fixture()
         let entered = expectation(description: "AX read held")
         let release = DispatchSemaphore(value: 0)
-        defer { release.signal(); fixture.controller.stop() }
+        defer { release.signal(); fixture.stop() }
         fixture.frames([(1001, Self.full, Self.full)])
         fixture.inputs.withLock { $0.nextRead = { entered.fulfill(); _ = release.wait(timeout: .now() + 3) } }
         await fixture.clock.tick()
@@ -704,14 +712,14 @@ final class WindowHeightFallbackTests: XCTestCase {
         let fixture = Fixture()
         let entered = expectation(description: "old AX read held")
         let release = DispatchSemaphore(value: 0)
-        defer { release.signal(); fixture.controller.stop() }
+        defer { release.signal(); fixture.stop() }
         fixture.frames([(1001, Self.full, Self.full)])
         fixture.inputs.withLock { $0.nextRead = { entered.fulfill(); _ = release.wait(timeout: .now() + 3) } }
         await fixture.clock.tick()
         await fulfillment(of: [entered], timeout: 1)
 
-        fixture.controller.stop()
-        fixture.controller.start()
+        fixture.stop()
+        fixture.start()
         fixture.frames([(1002, Self.full, Self.full)])
         await fixture.clock.tick()
         release.signal()
@@ -724,7 +732,7 @@ final class WindowHeightFallbackTests: XCTestCase {
 
     func testDuplicateQualifyingKeyResolvesOnlyTheFirstMatch() async {
         let fixture = Fixture()
-        defer { fixture.controller.stop() }
+        defer { fixture.stop() }
         fixture.frames([(1001, Self.shifted, Self.full), (1001, Self.full, Self.full)])
 
         await fixture.tick()
@@ -741,7 +749,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         for (display, cg) in [(Self.display, Self.shifted),
                               (largerPanel, CGRect(x: 80, y: 103, width: 700, height: 1066))] {
             let fixture = Fixture(displays: [display])
-            defer { fixture.controller.stop() }
+            defer { fixture.stop() }
             let ax = CGRect(x: 120, y: cg.minY, width: 600, height: cg.height)
             fixture.frames([(1001, cg, ax)])
             await fixture.tick()
@@ -762,7 +770,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         let near = Self.shifted.offsetBy(dx: 0, dy: 1)
         for scenario in [0, 1, 3, 4] {
             let fixture = Fixture(displays: [Self.display, right])
-            defer { fixture.controller.stop() }
+            defer { fixture.stop() }
             let cg = scenario == 0 ? near : Self.shifted
             let ax: CGRect
             switch scenario {
@@ -783,7 +791,7 @@ final class WindowHeightFallbackTests: XCTestCase {
 
     func testSizeUnsupportedDoesNotBlockFallbackPosition() async {
         let fixture = Fixture()
-        defer { fixture.controller.stop() }
+        defer { fixture.stop() }
         fixture.desktop.state.withLock { $0.rejectSizeAsUnsupported = true }
         fixture.frames([(1001, Self.full, Self.full)])
         await fixture.tick()
@@ -795,7 +803,7 @@ final class WindowHeightFallbackTests: XCTestCase {
 
     func testFallbackPositionRejectsKnownReplacementWithSameCGID() async {
         let fixture = Fixture()
-        defer { fixture.controller.stop() }
+        defer { fixture.stop() }
         let replacement = AXElementKey(e: AXUIElementCreateApplication(-40999))
         let inputs = fixture.inputs
         inputs.withLock { $0.nextRead = { inputs.withLock { $0.knownPositionElement = replacement } } }
@@ -807,7 +815,7 @@ final class WindowHeightFallbackTests: XCTestCase {
 
     func testFallbackPositionRejectsReplacementDuringFinalIdentityCheck() async {
         let fixture = Fixture()
-        defer { fixture.controller.stop() }
+        defer { fixture.stop() }
         let replacement = AXElementKey(e: AXUIElementCreateApplication(-40999))
         let inputs = fixture.inputs
         inputs.withLock {
@@ -854,9 +862,9 @@ final class WindowHeightFallbackTests: XCTestCase {
 
     func testIdlePassUsesOneSnapshotAndZeroAX() async {
         let fixture = Fixture()
-        defer { fixture.controller.stop() }
+        defer { fixture.stop() }
         fixture.inputs.withLock {
-            $0.rows = [WindowHeightScanRow(windowID: 0, pid: -41000, layer: 0, bounds: Self.full)]
+            $0.rows = [OnScreenWindow(windowID: 0, pid: -41000, layer: 0, bounds: Self.full)]
         }
         await fixture.tick()
         XCTAssertEqual(fixture.inputs.withLock { $0.snapshots }, 1)
@@ -864,14 +872,14 @@ final class WindowHeightFallbackTests: XCTestCase {
         XCTAssertEqual(fixture.inputs.withLock { $0.frameReads }, 0)
         fixture.inputs.withLock { $0.context = nil }
         await fixture.tick()
-        XCTAssertEqual(fixture.inputs.withLock { $0.snapshots }, 1)
+        XCTAssertEqual(fixture.inputs.withLock { $0.snapshots }, 2)
         XCTAssertEqual(fixture.inputs.withLock { $0.resolutions }, [])
     }
 
     func testNativeOverwriteAfterSuccessIsRediscovered() async {
         for sampledClear in [false, true] {
             let fixture = Fixture()
-            defer { fixture.controller.stop() }
+            defer { fixture.stop() }
             fixture.frames([(1001, Self.full, Self.full)])
             await fixture.tick()
             XCTAssertEqual(fixture.sizes, [Self.clear.size])
@@ -893,7 +901,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         let cached = WindowHeightFallbackContext(epoch: 1, displays: [cachedDisplay], desktopIDs: desktops)
         let native = WindowHeightFallbackContext(epoch: 1, displays: [nativeDisplay], desktopIDs: desktops)
         let fixture = Fixture(finalContext: { native })
-        defer { fixture.controller.stop() }
+        defer { fixture.stop() }
         fixture.inputs.withLock { $0.context = cached }
         fixture.frames([(1001, Self.full, Self.full)])
 
@@ -911,7 +919,7 @@ final class WindowHeightFallbackTests: XCTestCase {
     func testStaleScopeDoesNotWrite() async {
         for change in 0..<6 {
             let fixture = Fixture()
-            defer { fixture.controller.stop() }
+            defer { fixture.stop() }
             let entered = expectation(description: "AX frame read")
             let release = DispatchSemaphore(value: 0)
             fixture.frames([(1001, Self.full, Self.full)])
@@ -933,7 +941,7 @@ final class WindowHeightFallbackTests: XCTestCase {
             case 4:
                 fixture.inputs.withLock { $0.reuseFirst = true }
             default:
-                fixture.controller.stop()
+                fixture.stop()
             }
             release.signal()
             await fixture.controller.drainForTesting()

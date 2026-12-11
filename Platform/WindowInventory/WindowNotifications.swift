@@ -46,6 +46,11 @@ final class AppWindowObserver {
     private var subscriptions = WindowSubscriptionLedger<AXElementKey>(instanceIDs: AppWindowObserver.instanceIDs)
     private static let instanceIDs = WindowSubscriptionInstanceIDs()
     private let clock: @Sendable () -> TimeInterval
+    #if DESKMOTE_TEST
+    private var observesGeometry = false
+    #else
+    private let observesGeometry = false
+    #endif
 
     var isActive: Bool {
         session != nil && Self.applicationNotifications.allSatisfy { applicationItems[$0] == .done }
@@ -85,6 +90,14 @@ final class AppWindowObserver {
         self.makeSession = makeSession
     }
 
+    #if DESKMOTE_TEST
+    convenience init(pid: pid_t, clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+                     observesGeometry: Bool, makeSession: @escaping Factory) {
+        self.init(pid: pid, clock: clock, makeSession: makeSession)
+        self.observesGeometry = observesGeometry
+    }
+    #endif
+
     isolated deinit { stop() }
 
     private struct ApplicationAttemptResult: Sendable {
@@ -94,7 +107,7 @@ final class AppWindowObserver {
 
     private var pendingApplicationNotifications: [String] {
         var names = Self.applicationNotifications
-        if movementAttempts < 3 { names.append(contentsOf: Self.geometryNotifications) }
+        if observesGeometry, movementAttempts < 3 { names.append(contentsOf: Self.geometryNotifications) }
         return names.filter { applicationItems[$0] != .done && applicationItems[$0] != .unsupported }
     }
 
@@ -399,7 +412,7 @@ final class AppWindowObserver {
             if let cgID = subscriptions.cgWindowID(forElement: AXElementKey(e: element)) {
                 onTitleChanged?(pid, cgID)
             }
-        } else if Self.geometryNotifications.contains(notifStr) {
+        } else if observesGeometry, Self.geometryNotifications.contains(notifStr) {
             let key = AXElementKey(e: element)
             if let cgID = subscriptions.cgWindowID(forElement: key) {
                 onWindowMoved?(pid, cgID, key)

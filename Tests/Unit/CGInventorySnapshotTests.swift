@@ -26,7 +26,7 @@ final class CGWindowSnapshotTests: XCTestCase {
             heightRow(1002, frame: aligned, alpha: nil, layer: nil)
         ]
 
-        let matches = AppTrackerCGWindowSnapshot.heightScanMatches(in: sample as CFArray, context: context, ownPID: 500)
+        let matches = OnScreenWindowSnapshot.parse(sample as CFArray).map { context.heightScanMatches(in: $0, ownPID: 500) }
 
         XCTAssertEqual(matches?.map { $0.row.windowID }, [1001, UInt32.max, 1002])
         XCTAssertEqual(matches?.map { $0.row.bounds }, [shifted, aligned, aligned])
@@ -44,9 +44,9 @@ final class CGWindowSnapshotTests: XCTestCase {
         invalid[NSNumber(value: 1)] = "unexpected key"
 
         for sample in [nil, [valid, "invalid"] as [Any] as CFArray, [valid, invalid] as [Any] as CFArray] {
-            XCTAssertNil(AppTrackerCGWindowSnapshot.heightScanMatches(in: sample, context: context, ownPID: 500))
+            XCTAssertNil(OnScreenWindowSnapshot.parse(sample))
         }
-        XCTAssertEqual(AppTrackerCGWindowSnapshot.heightScanMatches(in: [] as CFArray, context: context, ownPID: 500)?.count, 0)
+        XCTAssertEqual(OnScreenWindowSnapshot.parse([] as CFArray)?.windows.count, 0)
     }
 
     func testHeightCaptureRejectsDominantUnconfirmedDisplay() {
@@ -57,8 +57,8 @@ final class CGWindowSnapshotTests: XCTestCase {
         let eligible = WindowHeightFallbackContext(epoch: 1, displays: [left, right], desktopIDs: ["left": 1, "right": 2])
         let unconfirmed = WindowHeightFallbackContext(epoch: 1, displays: [left, right], desktopIDs: ["left": 1])
 
-        XCTAssertEqual(AppTrackerCGWindowSnapshot.heightScanMatches(in: sample, context: eligible, ownPID: 500)?.first?.display, right)
-        XCTAssertEqual(AppTrackerCGWindowSnapshot.heightScanMatches(in: sample, context: unconfirmed, ownPID: 500)?.count, 0)
+        XCTAssertEqual(OnScreenWindowSnapshot.parse(sample).flatMap { eligible.heightScanMatches(in: $0, ownPID: 500).first?.display }, right)
+        XCTAssertEqual(OnScreenWindowSnapshot.parse(sample).map { unconfirmed.heightScanMatches(in: $0, ownPID: 500).count }, 0)
     }
 
     private func heightDisplay(x: CGFloat, uuid: String) -> WindowAdjustmentDisplay {

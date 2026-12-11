@@ -48,7 +48,9 @@ final class TaskbarScreenOrchestrator: NSObject {
     private var isSuspended = false
     private var topologyRefreshController: DisplayTopologyRefreshController?
     var windowAdjustmentAllowed: () -> Bool = { true }
+    private var windowPoller: OnScreenWindowPoller?
     private var windowHeightFallback: WindowHeightFallback?
+    private var windowPollingStartedAt: ContinuousClock.Instant?
     private var windowHeightPollingStopped = false
     private var heightPollingReconciliationScheduled = false
     private let windowAdjustmentDisplays: (() -> [WindowAdjustmentDisplay])?
@@ -78,7 +80,8 @@ final class TaskbarScreenOrchestrator: NSObject {
         windowAdjustmentAccessibility: any AccessibilityOperations = NativeAccessibilityOperations(),
         windowAdjustmentDisplays: (() -> [WindowAdjustmentDisplay])? = nil,
         windowAdjustmentEnabled: Bool = true,
-        makeHeightPoller: ((@escaping @Sendable () -> WindowHeightFallbackContext?) -> WindowHeightFallback)? = nil
+        windowPoller: OnScreenWindowPoller? = nil,
+        makeHeightFallback: ((@escaping @Sendable () -> WindowHeightFallbackContext?) -> WindowHeightFallback)? = nil
     ) {
         self.runtime = runtime
         self.stripOrderStore = stripOrderStore
@@ -88,13 +91,14 @@ final class TaskbarScreenOrchestrator: NSObject {
         self.topologyRetryScheduler = topologyRetryScheduler
         self.startCoordinator = startCoordinator
         self.windowAdjustmentDisplays = windowAdjustmentDisplays
+        self.windowPoller = windowPoller
         super.init()
         if windowAdjustmentEnabled {
             let context: @Sendable () -> WindowHeightFallbackContext? = { [weak self] in
                 DispatchQueue.main.sync { self?.heightFallbackContext(identity: .appliedTopology) }
             }
-            if let makeHeightPoller {
-                windowHeightFallback = makeHeightPoller(context)
+            if let makeHeightFallback {
+                windowHeightFallback = makeHeightFallback(context)
             } else {
                 let system = NativeWindowSystem()
                 let reader = AXWindowReader(accessibility: windowAdjustmentAccessibility)
@@ -115,7 +119,6 @@ final class TaskbarScreenOrchestrator: NSObject {
                         case .position(let point): reader.writeWindowPosition(point, to: element.e)
                         }
                     },
-                    capture: AppTrackerCGWindowSnapshot.heightScanMatches(context:ownPID:),
                     context: context,
                     finalContext: { [weak self] in
                         DispatchQueue.main.sync { self?.heightFallbackContext(identity: .native) }
@@ -123,6 +126,9 @@ final class TaskbarScreenOrchestrator: NSObject {
                     resolve: resolver.resolve, isCurrent: resolver.isCurrent,
                     isCurrentPosition: resolver.isCurrentPosition, membership: resolver.membership,
                     readNativeDesktop: resolver.readNativeDesktop)
+            }
+            if self.windowPoller == nil, let windowHeightFallback {
+                self.windowPoller = OnScreenWindowPoller(shouldCapture: windowHeightFallback.permitsWindowSampling)
             }
         }
     }
@@ -266,6 +272,7 @@ final class TaskbarScreenOrchestrator: NSObject {
     }
 
     private func applyTopologySnapshot(_ snapshot: ScreenTopologySnapshot) {
+        windowHeightFallback?.invalidatePendingWork()
         spaceStore.updateTopology(snapshot)
         displayTopologyStore.apply(snapshot)
         runtime.updateDisplayTopology(snapshot)
@@ -360,20 +367,20 @@ final class TaskbarScreenOrchestrator: NSObject {
     func stopWindowHeightPolling() {
         guard !windowHeightPollingStopped else { return }
         windowHeightPollingStopped = true
-        windowHeightFallback?.stop()
+        stopWindowPolling()
     }
 
     private func panelPresentationChanged() {
-        guard !windowHeightPollingStopped, let windowHeightFallback else { return }
+        guard !windowHeightPollingStopped else { return }
         if !units.contains(where: { $0.coordinator.panelsAreVisible }) {
-            windowHeightFallback.invalidatePendingWork()
+            windowHeightFallback?.invalidatePendingWork()
         }
         scheduleWindowHeightPollingReconciliation()
     }
 
     private func scheduleWindowHeightPollingReconciliation() {
         guard !windowHeightPollingStopped, !heightPollingReconciliationScheduled,
-              windowHeightFallback != nil else { return }
+              windowPoller != nil else { return }
         heightPollingReconciliationScheduled = true
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -383,12 +390,32 @@ final class TaskbarScreenOrchestrator: NSObject {
     }
 
     private func reconcileWindowHeightPolling() {
-        guard started, !isSuspended, !windowHeightPollingStopped, let windowHeightFallback else { return }
+        guard started, !isSuspended, !windowHeightPollingStopped, let windowPoller else { return }
         if units.contains(where: { $0.coordinator.panelsAreVisible }) {
-            windowHeightFallback.start()
+            guard windowPollingStartedAt == nil else { return }
+            windowHeightFallback?.start()
+            windowPollingStartedAt = .now
+            windowPoller.start { [weak self, windowHeightFallback] sample in
+                DispatchQueue.main.sync { self?.acceptWindowSample(sample) }
+                windowHeightFallback?.accept(sample)
+            }
         } else if !units.contains(where: { $0.coordinator.hasPendingPanelShow }) {
-            windowHeightFallback.stop()
+            stopWindowPolling()
         }
+    }
+
+    private func acceptWindowSample(_ sample: OnScreenWindowPoller.Sample) {
+        guard let startedAt = windowPollingStartedAt, sample.capturedAt >= startedAt,
+              units.contains(where: { $0.coordinator.panelsAreVisible }) else { return }
+        runtime.acceptOnScreenInventory(sample.inventory, capturedAt: sample.capturedAt)
+    }
+
+    private func stopWindowPolling() {
+        guard windowPollingStartedAt != nil else { return }
+        windowPollingStartedAt = nil
+        windowPoller?.stop()
+        windowHeightFallback?.stop()
+        runtime.resetOnScreenInventory()
     }
 
     private func startSpaceObservation() {
@@ -405,6 +432,7 @@ final class TaskbarScreenOrchestrator: NSObject {
         }.store(in: &spaceSubscriptions)
         spaceStore.activeSpaceChanges.sink { [weak self] _ in
             guard let self else { return }
+            self.windowHeightFallback?.invalidatePendingWork()
             self.units.forEach { $0.coordinator.spaceWillChange() }
         }.store(in: &spaceSubscriptions)
         spaceStore.desktopReturns.sink { [weak self] _ in
