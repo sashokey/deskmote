@@ -5,6 +5,7 @@
   "steps": [
     {
       "label": "finder-window-alpha",
+      "native": {"axElement": 1},
       "observations": [
         {
           "kind": "appeared",
@@ -27,6 +28,7 @@
     },
     {
       "label": "finder-tab-title-change",
+      "native": {"axElement": 1},
       "observations": [
         {
           "kind": "titleChanged",

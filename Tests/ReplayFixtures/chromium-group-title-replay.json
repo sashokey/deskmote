@@ -5,6 +5,7 @@
   "steps": [
     {
       "label": "baseline-cg",
+      "native": {"axElement": 1},
       "observations": [
         {
           "kind": "appeared",
@@ -22,6 +23,7 @@
     },
     {
       "label": "minimized-ax",
+      "native": {"axElement": 1, "windowID": 9901},
       "observations": [
         {
           "kind": "minimized",

@@ -68,7 +68,88 @@ struct AnalyzedObservation {
 }
 
 enum WindowLabInputError: Error {
-    case invalidGeometry, duplicateWindowID
+    case invalidGeometry, duplicateWindowID, invalidNativeSample
+}
+
+@MainActor
+final class ReplayWindowInventory {
+    struct Sample: Decodable {
+        let axElement: Int32
+        let windowID: CGWindowID?
+        let unreadableAXNumber: Bool?
+        let siblings: [CGWindowID]?
+    }
+
+    struct Input {
+        let number: CGWindowID
+        let ax: AXWindowSnapshot
+        let hidden: Bool
+
+        var status: WindowStatus {
+            if hidden { return .hidden }
+            if ax.isMinimized { return .minimized }
+            return ax.isFocusedWindow ? .active : .inactive
+        }
+    }
+
+    private struct Processes: AppTrackerProcessProviding {
+        func isAlive(pid: pid_t) -> Bool { true }
+        func identity(pid: pid_t, bundleID: String?) -> ScanAdmissionDecision.ProcessIdentity {
+            .init(pid: pid, startTimeSec: Int64(pid), startTimeUsec: 0, bundleID: bundleID)
+        }
+    }
+
+    let tracker = AppTracker(processProvider: Processes(), cgSnapshotProvider: { .failed },
+        onScreenWindowIDsProvider: { nil }, frontmostPIDProvider: { nil }, workspaceNotifications: NotificationCenter())
+    private var elements: [Int32: AXUIElement] = [:]
+    private var prior: [CGWindowID: Input] = [:]
+
+    private func window(_ row: SystemObservation, sample: Sample) throws -> Input {
+        guard let number = row.cgWindowID ?? sample.windowID, number != 0, sample.axElement > 0 else {
+            throw WindowLabInputError.invalidNativeSample
+        }
+        let element = elements[sample.axElement] ?? AXUIElementCreateApplication(-sample.axElement)
+        elements[sample.axElement] = element
+        let ax = AXWindowSnapshot(pid: row.pid, cgWindowID: sample.unreadableAXNumber == true ? nil : number,
+            titleRead: row.title.map(AXWindowTitleRead.value) ?? .empty, bounds: row.bounds,
+            role: kAXWindowRole, subrole: kAXStandardWindowSubrole,
+            isMinimized: row.isMinimized, isFocusedWindow: row.isFocusedWindow, element: element,
+            isMinimizedRead: row.isMinimized)
+        return Input(number: number, ax: ax, hidden: row.kind == .hidden)
+    }
+
+    func submit(_ row: SystemObservation, sample: Sample) throws -> [Input] {
+        let primary = try window(row, sample: sample)
+        var inputs = [primary]
+        for id in sample.siblings ?? [] {
+            guard let sibling = prior[id], sibling.ax.pid == row.pid else { throw WindowLabInputError.invalidNativeSample }
+            inputs.append(sibling)
+        }
+        let ids = Set(inputs.map(\.number))
+        guard ids.count == inputs.count else { throw WindowLabInputError.duplicateWindowID }
+        prior = Dictionary(uniqueKeysWithValues: inputs.map { ($0.number, $0) })
+        let visible = Set(inputs.filter { !$0.hidden && !$0.ax.isMinimized }.map(\.number))
+        let cg = AppTrackerCGWindowSnapshot(allWindowIDs: ids, onScreenWindowIDs: visible,
+            windowIDsByPID: [row.pid: ids], alphaByWindowID: [:],
+            boundsByWindowID: prior.compactMapValues { $0.ax.bounds },
+            parentWindowIDs: prior.mapValues { _ in 0 })
+        prepareApplication(row, hidden: primary.hidden)
+        tracker.setFrontmostPIDForTesting(row.pid)
+        tracker.reconcileFixtureForTesting(pid: row.pid, cgSnapshot: cg, now: row.timestamp,
+            eligible: inputs.map(\.ax), readOutcome: .success, rawAXCgIDs: Set(inputs.compactMap(\.ax.cgWindowID)))
+        tracker.rebuildSnapshotForTesting(onScreenCGIDs: visible)
+        return inputs
+    }
+
+    private func prepareApplication(_ row: SystemObservation, hidden: Bool) {
+        let current = tracker.fixtureAppForTesting(pid: row.pid)
+        guard current?.isHidden != hidden else { return }
+        var app = current ?? AppEntry(pid: row.pid, bundleIdentifier: row.bundleIdentifier,
+            appName: row.appName ?? "Fixture", activationPolicy: .regular, executablePath: nil,
+            windowsByID: [:], windowOrder: [], isHidden: hidden)
+        app.isHidden = hidden
+        tracker.installFixtureForTesting(app)
+    }
 }
 
 enum WindowLabInput {

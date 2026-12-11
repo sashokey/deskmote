@@ -5,6 +5,7 @@
   "steps": [
     {
       "label": "first-owner",
+      "native": {"axElement": 1},
       "observations": [
         {
           "kind": "appeared",
@@ -20,6 +21,7 @@
     },
     {
       "label": "ownership-change",
+      "native": {"axElement": 2},
       "observations": [
         {
           "kind": "disappeared",
@@ -47,6 +49,7 @@
     },
     {
       "label": "same-new-owner",
+      "native": {"axElement": 2},
       "observations": [
         {
           "kind": "titleChanged",

@@ -5,6 +5,7 @@
   "steps": [
     {
       "label": "baseline",
+      "native": {"axElement": 1},
       "observations": [
         {
           "kind": "appeared",
@@ -21,6 +22,7 @@
     },
     {
       "label": "hidden",
+      "native": {"axElement": 1, "windowID": 7101},
       "observations": [
         {
           "kind": "hidden",
@@ -37,6 +39,7 @@
     },
     {
       "label": "unhidden",
+      "native": {"axElement": 1},
       "observations": [
         {
           "kind": "unhidden",

@@ -4,8 +4,77 @@ import XCTest
 
 @MainActor
 final class WindowReplayTests: XCTestCase {
+    private func verifyNativeIdentity(_ scenario: ReplayScenario) throws {
+        let inventory = ReplayWindowInventory()
+        defer { inventory.tracker.stop() }
+        var bindings: [AXElementKey: WindowActionIdentity] = [:]
+        var tracked: [WindowActionIdentity] = []
+        for step in scenario.steps {
+            let context = "\(scenario.name) / \(step.label)"
+            let sample = try XCTUnwrap(step.native, context)
+            let rows = try step.observations.map(WindowReplay.observation)
+            let live = rows.filter { $0.kind != .disappeared }
+            XCTAssertEqual(live.count, 1, context)
+            let observation = try XCTUnwrap(live.first, context)
+            let inputs = try inventory.submit(observation, sample: sample)
+            let snapshot = inventory.tracker.snapshot
+            XCTAssertEqual(snapshot.windows.count, inputs.count, context)
+            XCTAssertEqual(snapshot.orderedWindowIDs.count, inputs.count, context)
+            XCTAssertEqual(Set(snapshot.orderedWindowIDs), Set(snapshot.windows.keys), context)
+            for departed in rows where departed.kind == .disappeared {
+                let id = try XCTUnwrap(departed.cgWindowID, context)
+                XCTAssertNil(inventory.tracker.fixtureAppForTesting(pid: departed.pid)?.windowsByID[id], context)
+            }
+            for input in inputs {
+                let window = try XCTUnwrap(snapshot.windows[WindowID(rawValue: "cgw-\(input.number)")], context)
+                try verifyBinding(window, input: input, bindings: &bindings, context: context)
+                if step.trackedObservation != nil, input.number == inputs.first?.number {
+                    tracked.append(window.actionIdentity)
+                }
+            }
+        }
+        XCTAssertGreaterThan(tracked.count, 1, scenario.name)
+        let before = try XCTUnwrap(tracked.first, scenario.name)
+        let after = try XCTUnwrap(tracked.last, scenario.name)
+        XCTAssertEqual(before.groupID == after.groupID, scenario.expectedStableIdentity, scenario.name)
+        XCTAssertEqual(before.targetID == after.targetID, scenario.expectedStableIdentity, scenario.name)
+    }
+
+    private func verifyBinding(_ window: WindowRecord, input: ReplayWindowInventory.Input,
+                               bindings: inout [AXElementKey: WindowActionIdentity], context: String) throws {
+        let target = try XCTUnwrap(window.actionTarget, context)
+        XCTAssertEqual(window.pid, input.ax.pid, context)
+        XCTAssertEqual(window.cgWindowID, input.number, context)
+        XCTAssertEqual(window.title, input.ax.title, context)
+        XCTAssertEqual(window.bounds, input.ax.bounds, context)
+        XCTAssertEqual(window.status, input.status, context)
+        XCTAssertEqual(target.element, AXElementKey(e: input.ax.element), context)
+        if let previous = bindings[target.element] {
+            XCTAssertEqual(window.groupID, previous.groupID, context)
+            XCTAssertEqual(target.id, previous.targetID, context)
+        } else {
+            XCTAssertFalse(bindings.values.contains { $0.groupID == window.groupID || $0.targetID == target.id }, context)
+            bindings[target.element] = window.actionIdentity
+        }
+    }
+
+    func testSignatureExpiryAloneCannotReplaceAConfirmedNativeWindow() throws {
+        let path = try fixtureDirectory().appendingPathComponent("stale-ax-signature-replay.json")
+        let scenario = try JSONDecoder().decode(ReplayScenario.self, from: Data(contentsOf: path))
+        let inventory = ReplayWindowInventory()
+        defer { inventory.tracker.stop() }
+        let sameWindow = try XCTUnwrap(scenario.steps.first?.native)
+        var identities: [WindowActionIdentity] = []
+        for step in scenario.steps {
+            let observation = try WindowReplay.observation(XCTUnwrap(step.trackedObservation))
+            _ = try inventory.submit(observation, sample: sameWindow)
+            identities.append(try XCTUnwrap(inventory.tracker.snapshot.windows.values.first?.actionIdentity))
+        }
+        XCTAssertEqual(identities.count, 2)
+        XCTAssertEqual(identities.first, identities.last)
+    }
+
     func testAllCommittedReplays() throws {
-        let directory = try fixtureDirectory()
         let expected: Set<String> = [
             "accessibility-streak-replay", "cg-window-number-reuse-replay", "chromium-group-title-replay",
             "close-timeout-replay", "coarse-conflict-replay", "finder-title-tab-replay", "focused-active-replay",
@@ -13,14 +82,22 @@ final class WindowReplayTests: XCTestCase {
             "placement-close-release-replay", "placement-permanent-hold-replay", "stale-ax-signature-replay",
             "title-change-replay",
         ]
-        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let files = try FileManager.default.contentsOfDirectory(at: fixtureDirectory(), includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "json" && $0.lastPathComponent != "controls.json" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
         XCTAssertEqual(Set(files.map { $0.deletingPathExtension().lastPathComponent }), expected)
-        for path in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+        let decoder = JSONDecoder()
+        var inventoryReplays = 0
+        for path in files {
             let data = try Data(contentsOf: path)
-            let mode = try JSONDecoder().decode(ReplayHeader.self, from: data).mode
+            let mode = try decoder.decode(ReplayHeader.self, from: data).mode
+            if mode == .replay {
+                try verifyNativeIdentity(decoder.decode(ReplayScenario.self, from: data))
+                inventoryReplays += 1
+            }
             XCTAssertGreaterThan(try WindowReplay.evaluate(mode, data).assertions, 0, path.lastPathComponent)
         }
+        XCTAssertEqual(inventoryReplays, 11)
     }
 
     func testInvalidAndCompetingObservationControls() throws {
@@ -91,13 +168,13 @@ private enum WindowReplay {
     static func evaluate(_ mode: ReplayMode, _ data: Data) throws -> Evidence {
         let decoder = JSONDecoder()
         switch mode {
-        case .replay: return try verifyIdentity(decoder.decode(ReplayScenario.self, from: data))
+        case .replay: return try verifySignatureModel(decoder.decode(ReplayScenario.self, from: data))
         case .placementReplay: return try verifyPlacement(decoder.decode(PlacementReplayScenario.self, from: data))
         case .transitionReplay: return try verifyTransition(decoder.decode(TransitionReplayScenario.self, from: data))
         }
     }
 
-    private static func observation(_ replay: ReplayScenario.ReplayObservation) throws -> SystemObservation {
+    static func observation(_ replay: ReplayScenario.ReplayObservation) throws -> SystemObservation {
         guard let kind = SystemObservation.ObservationKind(rawValue: replay.kind),
               let source = SystemObservation.ObservationSource(rawValue: replay.source),
               (replay.atSeconds ?? 0).isFinite, replay.cgWindowID != kCGNullWindowID else {
@@ -109,7 +186,7 @@ private enum WindowReplay {
             isMinimized: replay.isMinimized, isFocusedWindow: replay.isFocusedWindow ?? false)
     }
 
-    private static func verifyIdentity(_ scenario: ReplayScenario) throws -> Evidence {
+    private static func verifySignatureModel(_ scenario: ReplayScenario) throws -> Evidence {
         guard let first = scenario.steps.first, let last = scenario.steps.last,
               let tracked = first.trackedObservation, last.trackedObservation != nil else {
             throw ReplayFailure("replay scenario requires tracked endpoints")
@@ -223,6 +300,7 @@ private struct ReplayScenario: Decodable {
     struct Step: Decodable {
         let label: String
         let observations: [ReplayObservation]
+        let native: ReplayWindowInventory.Sample?
 
         func tracks(_ observation: ReplayObservation) -> Bool {
             observation.track ?? (observations.count == 1)

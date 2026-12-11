@@ -5,6 +5,7 @@
   "steps": [
     {
       "label": "baseline-a",
+      "native": {"axElement": 1, "windowID": 80001},
       "observations": [
         {
           "kind": "unchanged",
@@ -24,6 +25,7 @@
     },
     {
       "label": "conflicting-b",
+      "native": {"axElement": 2, "windowID": 80002, "siblings": [80001]},
       "observations": [
         {
           "kind": "unchanged",
@@ -44,6 +46,7 @@
     },
     {
       "label": "revisit-a",
+      "native": {"axElement": 1, "windowID": 80001, "siblings": [80002], "unreadableAXNumber": true},
       "observations": [
         {
           "kind": "unchanged",

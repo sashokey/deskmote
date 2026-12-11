@@ -5,6 +5,7 @@
   "steps": [
     {
       "label": "baseline",
+      "native": {"axElement": 1},
       "observations": [
         {
           "kind": "appeared",
@@ -20,6 +21,7 @@
     },
     {
       "label": "minimized",
+      "native": {"axElement": 1, "windowID": 5001},
       "observations": [
         {
           "kind": "minimized",
@@ -35,6 +37,7 @@
     },
     {
       "label": "restored",
+      "native": {"axElement": 1},
       "observations": [
         {
           "kind": "restored",

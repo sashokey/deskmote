@@ -5,6 +5,7 @@
   "steps": [
     {
       "label": "baseline-ax",
+      "native": {"axElement": 1, "windowID": 70001},
       "observations": [
         {
           "kind": "unchanged",
@@ -24,6 +25,7 @@
     },
     {
       "label": "stale-ax",
+      "native": {"axElement": 2, "windowID": 70002},
       "observations": [
         {
           "kind": "unchanged",
