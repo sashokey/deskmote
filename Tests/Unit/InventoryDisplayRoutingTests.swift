@@ -22,6 +22,40 @@ final class AppTrackerDisplayAttributionTests: XCTestCase {
         primaryUUID: "A"
     )
 
+    func testSameElementMovesOnlyWhenTheSourceHasLeftTheScreen() {
+        var app = makeApp(displayUUID: "A")
+        let changed = makeSnapshot(bounds: frameOnB, isMinimized: false, cgWindowID: 92)
+        app.windowsByID[cgWindow]?.actionTarget = WindowActionTarget(element: AXElementKey(e: changed.element))
+        let batch = WindowObservationBatch(app: app, eligible: [changed], rawWindows: [changed])
+        for visible: Set<CGWindowID> in [[91, 92], [92]] {
+            let capture = AppTrackerCGWindowSnapshot(allWindowIDs: [91, 92], onScreenWindowIDs: visible,
+                windowIDsByPID: [pid: [91, 92]], alphaByWindowID: [:], parentWindowIDs: [91: 0, 92: 0])
+            let result = WindowBindingResolver.resolve(app: app, batch: batch, capture: capture)
+            let waiting = visible.contains(91)
+            XCTAssertEqual(result.rebindings, waiting ? [:] : [91: 92])
+            XCTAssertEqual(result.pendingSources, waiting ? [91] : [])
+            XCTAssertEqual(result.ordered.compactMap(\.cgWindowID), waiting ? [] : [92])
+            XCTAssertEqual(app.windowOrder, [91])
+        }
+    }
+
+    func testStaleRebindingProtectsSourceAndSuppressesDestination() {
+        var app = makeApp(displayUUID: "A")
+        let changed = makeSnapshot(bounds: frameOnB, isMinimized: false, cgWindowID: 92)
+        app.windowsByID[cgWindow]?.actionTarget = WindowActionTarget(element: AXElementKey(e: changed.element))
+        let now = ContinuousClock.now
+        app.windowsByID[cgWindow]?.lastExactCGFrame = ExactWindowFrame(bounds: frameOnA, capturedAt: now,
+            topologyRevision: 1, display: "A")
+        let batch = WindowObservationBatch(app: app, eligible: [changed], rawWindows: [changed],
+                                           startedAt: now - .seconds(1))
+        let capture = AppTrackerCGWindowSnapshot(allWindowIDs: [92], onScreenWindowIDs: [92],
+            windowIDsByPID: [pid: [92]], alphaByWindowID: [:], parentWindowIDs: [92: 0], capturedAt: now)
+        let result = WindowBindingResolver.resolve(app: app, batch: batch, capture: capture)
+        XCTAssertTrue(result.rebindings.isEmpty)
+        XCTAssertTrue(result.ordered.isEmpty)
+        XCTAssertEqual(result.protectedIDs, [91])
+    }
+
     func testPollingMovesTheButtonWhileATitleReadIsBlocked() async throws {
         let gate = DisplayCaptureGate()
         let fixture = try await makePollingFixture(bulkGate: gate)

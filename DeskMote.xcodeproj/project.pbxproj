@@ -116,7 +116,9 @@
 		A00000000000000000001042   = {isa = PBXBuildFile; fileRef = A00000000000000000000068  ; };
 		A00000000000000000001043   = {isa = PBXBuildFile; fileRef = A00000000000000000000069  ; };
 		A00000000000000000009610   = {isa = PBXBuildFile; fileRef = A00000000000000000009600  ; };
+		CC1000000000000000010001   = {isa = PBXBuildFile; fileRef = CC1000000000000000010000  ; };
 		A00000000000000000009611   = {isa = PBXBuildFile; fileRef = A00000000000000000009600  ; };
+		CC1000000000000000010002   = {isa = PBXBuildFile; fileRef = CC1000000000000000010000  ; };
 		A00000000000000000009751   = {isa = PBXBuildFile; fileRef = A00000000000000000009750  ; };
 		A00000000000000000009752   = {isa = PBXBuildFile; fileRef = A00000000000000000009750  ; };
 		A00000000000000000000C01   = {isa = PBXBuildFile; fileRef = A00000000000000000000C00  ; };
@@ -337,6 +339,7 @@
 		A00000000000000000000068   = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowNotifications.swift; sourceTree = "<group>"; };
 		A00000000000000000000069   = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowInventory.swift; sourceTree = "<group>"; };
 		A00000000000000000009600   = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeTabOwnership.swift; sourceTree = "<group>"; };
+		CC1000000000000000010000   = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowBindingResolver.swift; sourceTree = "<group>"; };
 		A00000000000000000009601   = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeTabTests.swift; sourceTree = "<group>"; };
 		A00000000000000000009E01   = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InventoryPhantomOwnerTests.swift; sourceTree = "<group>"; };
 		A00000000000000000009E02   = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AXWindowAccessTests.swift; sourceTree = "<group>"; };
@@ -771,6 +774,7 @@
 				A00000000000000000000069  ,
 				A00000000000000000009800  ,
 				A00000000000000000009600  ,
+				CC1000000000000000010000  ,
 				A00000000000000000009E03  ,
 				FFBC0020056131EF4AB9521B,
 				A00000000000000000009E05  ,
@@ -1166,6 +1170,7 @@
 				A00000000000000000001043  ,
 				A00000000000000000009810  ,
 				A00000000000000000009610  ,
+				CC1000000000000000010001  ,
 				A00000000000000000009E16  ,
 				3DA15EC82FD1CD2589DA69C9,
 				A00000000000000000009E19  ,
@@ -1302,6 +1307,7 @@
 					A00000000000000000001025  ,
 					A00000000000000000001026  ,
 					A00000000000000000009611  ,
+					CC1000000000000000010002  ,
 					A00000000000000000009612  ,
 					A00000000000000000009E12  ,
 					A00000000000000000009E13  ,
