@@ -342,18 +342,16 @@ struct AccessibilityWindowActionExecutor: Sendable {
             )
         }
 
-        guard canAct(on: handle), prepare(button), canAct(on: handle),
-              reader.accessibility.perform(button, kAXPressAction as CFString) == .success else {
-            return ActionExecution(
-                success: false,
-                mechanism: "press-minimize-button-failed",
-                verifiedMinimized: reader.boolAttribute(kAXMinimizedAttribute as CFString, from: handle.element)
-            )
+        guard canAct(on: handle), prepare(button), canAct(on: handle) else {
+            return ActionExecution(success: false, mechanism: "stale-target", verifiedMinimized: nil)
         }
-
+        let reply = reader.accessibility.perform(button, kAXPressAction as CFString)
+        guard isCurrent, budget?.canContinue != false else {
+            return ActionExecution(success: false, mechanism: "press-minimize-button-failed", verifiedMinimized: nil)
+        }
         let verified = reader.boolAttribute(kAXMinimizedAttribute as CFString, from: handle.element)
         return ActionExecution(
-            success: verified == true,
+            success: (reply == .success || reply == .cannotComplete) && verified == true && isCurrent,
             mechanism: "press-minimize-button",
             verifiedMinimized: verified
         )
@@ -1041,7 +1039,7 @@ struct PlatformActionExecutor: WindowActionExecuting {
                 usleep(100_000)
                 if let h = windowExecutor.captureHandle(for: target, attempts: 2, retryIntervalMicroseconds: 100_000) {
                     let retryExec = windowExecutor.minimize(h)
-                    return retryExec.success
+                    return retryExec.success && finishSuccessfulMinimize()
                 }
             }
             if minExec.verifiedMinimized != true {

@@ -141,6 +141,14 @@ final class ButtonTimeoutRegressionTests: XCTestCase {
         XCTAssertTrue(accessibility.missingTimeouts.isEmpty, "AXPressAction used an element with no explicit messaging timeout: \(accessibility.missingTimeouts)")
     }
 
+    func testObservedMinimizationConfirmsATimedOutPress() {
+        let (access, executor, handle) = fixture(accessibility: .init(pressReply: .cannotComplete))
+        let result = executor.minimize(handle)
+        XCTAssertEqual(result.verifiedMinimized, true)
+        XCTAssertTrue(result.success)
+        XCTAssertEqual(access.pressCount, 1)
+    }
+
     func testFailedButtonTimeoutSetupPreventsBothPressActions() {
         for close in [true, false] {
             let (accessibility, executor, handle) = fixture(accessibility: ButtonTimeoutAccessibility(failButtonTimeout: true))
