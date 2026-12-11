@@ -243,21 +243,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        startupTask?.cancel()
-        startupTask = nil
-        permissionCoordinator?.terminationRequested()
-        stopModules()
-        panelCoordinator?.stopWindowHeightPolling()
-        if hasStartedApp { runtime.stop() }
+        stopApplication()
         return .terminateNow
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        stopApplication()
+    }
+
+    private func stopApplication() {
         startupTask?.cancel()
         startupTask = nil
         permissionCoordinator?.terminationRequested()
         stopModules()
-        panelCoordinator?.stopWindowHeightPolling()
+        panelCoordinator?.stop()
+        panelCoordinator = nil
         if hasStartedApp { runtime.stop() }
     }
 

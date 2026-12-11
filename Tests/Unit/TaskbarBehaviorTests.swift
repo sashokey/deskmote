@@ -1194,7 +1194,7 @@ final class TaskbarBehaviorTests: XCTestCase {
                                 delay: { _ in completedDelays += 1 })
                 }
             })
-        defer { orchestrator.suspendAndRelease() }
+        defer { orchestrator.stop() }
         orchestrator.start()
         await wait { spaces.activeLayouts.count == 2 }
         await drainTaskbarUpdates()

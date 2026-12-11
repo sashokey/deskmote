@@ -60,15 +60,14 @@ final class TaskbarScreenOrchestrator: NSObject {
         didSet { units.forEach { $0.coordinator.onRequestTaskbarMenu = onRequestTaskbarMenu } }
     }
 
-    private var started = false
-    private var isSuspended = false
+    private enum Lifecycle { case idle, running, stopped }
+    private var lifecycle = Lifecycle.idle
     private var topologyRefreshController: DisplayTopologyRefreshController?
     var windowAdjustmentAllowed: () -> Bool = { true }
     private let windowPoller: OnScreenWindowPoller?
     private var windowHeightFallback: WindowHeightFallback?
     private var windowPolling: (mode: PollingMode, startedAt: ContinuousClock.Instant)?
     private var borderlessWatch: BorderlessWindow?
-    private var windowHeightPollingStopped = false
     private var heightPollingReconciliationScheduled = false
     private let windowAdjustmentDisplays: (() -> [WindowAdjustmentDisplay])?
     private var spaceSubscriptions = Set<AnyCancellable>()
@@ -147,16 +146,10 @@ final class TaskbarScreenOrchestrator: NSObject {
         }
     }
 
-    isolated deinit {
-        stopWindowHeightPolling()
-        stopSpaceObservation()
-        spaceStore.stop()
-        topologyRefreshController?.cancel()
-        NotificationCenter.default.removeObserver(self)
-    }
+    isolated deinit { stop() }
 
     func bindTaskbarTransparency(to settings: SettingsCoordinator) {
-        guard !isSuspended, transparencySettings !== settings else { return }
+        guard lifecycle != .stopped, transparencySettings !== settings else { return }
         transparencySubscription?.cancel()
         transparencySettings = settings
         transparencySubscription = settings.$isTaskbarTransparent.sink { [weak self] value in
@@ -167,8 +160,8 @@ final class TaskbarScreenOrchestrator: NSObject {
     }
 
     func start() {
-        guard !started, !isSuspended else { return }
-        started = true
+        guard lifecycle == .idle else { return }
+        lifecycle = .running
         let seedController = makeTopologyRefreshController()
         topologyRefreshController = seedController
         let snapshot = seedController.prepareForTopologyChange()
@@ -191,17 +184,17 @@ final class TaskbarScreenOrchestrator: NSObject {
         )
     }
 
-    func suspendAndRelease() {
-        guard !isSuspended else { return }
-        isSuspended = true
+    func stop() {
+        guard lifecycle != .stopped else { return }
+        lifecycle = .stopped
         transparencySubscription?.cancel()
         transparencySubscription = nil
         transparencySettings = nil
-        stopWindowHeightPolling()
-        stopSpaceObservation()
+        stopWindowPolling()
+        spaceSubscriptions.removeAll()
         spaceStore.stop()
         for unit in units {
-            unit.coordinator.tearDown(source: "runtime-suspended")
+            unit.coordinator.tearDown(source: "runtime-stopped")
         }
         units = []
         topologyRefreshController?.cancel()
@@ -210,7 +203,7 @@ final class TaskbarScreenOrchestrator: NSObject {
     }
 
     private func rebuildUnits(reason: String, snapshot: ScreenTopologySnapshot) {
-        guard started, !isSuspended else { return }
+        guard lifecycle == .running else { return }
         let desired = TaskbarDisplaySet.desiredUnitKeys(
             connectedKeys: snapshot.identifiedDisplayUUIDs, physicalDisplayCount: snapshot.physicalDisplayCount,
             hasIdentifiedPrimary: snapshot.attributionTable.primaryUUID != nil
@@ -308,7 +301,7 @@ final class TaskbarScreenOrchestrator: NSObject {
     }
 
     private func heightFallbackContext(identity: HeightIdentitySource) -> WindowHeightFallbackContext? {
-        guard started, !isSuspended, !windowHeightPollingStopped, windowAdjustmentAllowed(),
+        guard lifecycle == .running, windowAdjustmentAllowed(),
               let revision = spaceStore.heightFallbackLayoutEpoch else { return nil }
         let displays = currentAdjustmentDisplays(identity: identity)
         var desktops: [String: Int] = [:]
@@ -378,14 +371,8 @@ final class TaskbarScreenOrchestrator: NSObject {
         return displays
     }
 
-    func stopWindowHeightPolling() {
-        guard !windowHeightPollingStopped else { return }
-        windowHeightPollingStopped = true
-        stopWindowPolling()
-    }
-
     private func panelPresentationChanged() {
-        guard !windowHeightPollingStopped else { return }
+        guard lifecycle == .running else { return }
         if !units.contains(where: { $0.coordinator.panelsAreVisible }) {
             windowHeightFallback?.invalidatePendingWork()
         }
@@ -393,7 +380,7 @@ final class TaskbarScreenOrchestrator: NSObject {
     }
 
     private func scheduleWindowHeightPollingReconciliation() {
-        guard !windowHeightPollingStopped, !heightPollingReconciliationScheduled,
+        guard lifecycle == .running, !heightPollingReconciliationScheduled,
               windowPoller != nil else { return }
         heightPollingReconciliationScheduled = true
         DispatchQueue.main.async { [weak self] in
@@ -404,7 +391,7 @@ final class TaskbarScreenOrchestrator: NSObject {
     }
 
     private func reconcileWindowHeightPolling() {
-        guard started, !isSuspended, !windowHeightPollingStopped, let windowPoller else { return }
+        guard lifecycle == .running, let windowPoller else { return }
         if units.contains(where: { $0.coordinator.panelsAreVisible }) {
             guard windowPolling?.mode != .visible else { return }
             stopWindowPolling()
@@ -474,7 +461,7 @@ final class TaskbarScreenOrchestrator: NSObject {
     }
 
     private func applySpaceLayouts(_ layouts: TaskbarSpaceStore.Layouts, displays: PanelDisplayState) {
-        guard started, !isSuspended else { return }
+        guard lifecycle == .running else { return }
         var watch: BorderlessWindow?
         for unit in units {
             let key = unit.key ?? displays.primary
@@ -495,9 +482,5 @@ final class TaskbarScreenOrchestrator: NSObject {
             borderlessWatch = watch
             scheduleWindowHeightPollingReconciliation()
         }
-    }
-
-    private func stopSpaceObservation() {
-        spaceSubscriptions.removeAll()
     }
 }

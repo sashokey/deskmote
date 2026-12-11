@@ -659,7 +659,7 @@ final class AppTrackerDisplayAttributionTests: XCTestCase {
                 retryCallbacks.append(action)
                 return DispatchWorkItem(block: action)
             })
-        defer { orchestrator.suspendAndRelease() }
+        defer { orchestrator.stop() }
         orchestrator.start()
         XCTAssertNil(tracker.snapshot.windows[windowID]?.displayUUID)
 

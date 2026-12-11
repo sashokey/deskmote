@@ -109,7 +109,7 @@ final class PanelLifecycleTests: XCTestCase {
             topologySnapshotProvider: { topology }, startCoordinator: { _ in true }
         )
         defer {
-            orchestrator.suspendAndRelease()
+            orchestrator.stop()
             runtime.stop()
         }
         runtime.start()
@@ -187,7 +187,7 @@ final class PanelLifecycleTests: XCTestCase {
         defer {
             shouldBlock.withLock { $0 = false }
             release.signal()
-            orchestrator.suspendAndRelease()
+            orchestrator.stop()
             runtime.stop()
         }
         runtime.start()
@@ -261,7 +261,7 @@ final class PanelLifecycleTests: XCTestCase {
             }, windowAdjustmentEnabled: false)
         defer {
             release.signal()
-            orchestrator.suspendAndRelease()
+            orchestrator.stop()
             runtime.stop()
         }
         runtime.start()
@@ -404,7 +404,7 @@ final class PanelLifecycleTests: XCTestCase {
                 }, windowAdjustmentEnabled: false)
             defer {
                 release.signal()
-                orchestrator.suspendAndRelease()
+                orchestrator.stop()
                 runtime.stop()
             }
             runtime.start()
@@ -456,7 +456,7 @@ final class PanelLifecycleTests: XCTestCase {
         let orchestrator = TaskbarScreenOrchestrator(runtime: runtime, stripOrderStore: order,
             displayTopologyStore: DisplayTopologyStore(initialSnapshot: topology), spaceStore: store,
             topologySnapshotProvider: { topology }, windowAdjustmentEnabled: false)
-        defer { orchestrator.suspendAndRelease(); runtime.stop() }
+        defer { orchestrator.stop(); runtime.stop() }
         runtime.start()
         orchestrator.start()
         await waitUntil { order.liveOrder == ["a", "b"] }
@@ -795,7 +795,7 @@ final class PanelLifecycleTests: XCTestCase {
                 coordinator.presentInitialPanels()
                 return true
             }, windowAdjustmentEnabled: false)
-        defer { orchestrator.suspendAndRelease(); runtime.stop() }
+        defer { orchestrator.stop(); runtime.stop() }
         runtime.start()
         orchestrator.bindTaskbarTransparency(to: settings)
         orchestrator.start()
@@ -853,7 +853,7 @@ final class PanelLifecycleTests: XCTestCase {
         snapshot = ScreenTopologySnapshot(physicalDisplayCount: 0, identifiedDisplayUUIDs: [], attributionTable: .empty)
         NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
         XCTAssertTrue(orchestrator.units.isEmpty)
-        orchestrator.suspendAndRelease()
+        orchestrator.stop()
     }
 
     private func coordinator(placement: TaskbarUnitPlacement = .primary,

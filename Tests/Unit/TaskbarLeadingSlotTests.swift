@@ -41,7 +41,7 @@ final class TaskbarLeadingSlotTests: XCTestCase {
                                   update: { _, _ in }, dismiss: { _ in })
             }
         }
-        defer { orchestrator.suspendAndRelease() }
+        defer { orchestrator.stop() }
         orchestrator.start()
         let content = try XCTUnwrap(orchestrator.units.first?.coordinator.taskbarView?.taskbarContent)
         XCTAssertFalse(called)
@@ -63,7 +63,7 @@ final class TaskbarLeadingSlotTests: XCTestCase {
         orchestrator.leadingSlotFactory = DeskMoteModuleRegistry.makeLeadingSlotFactory {
             makeFullLeadingSlotFactory(module: module)
         }
-        defer { orchestrator.suspendAndRelease() }
+        defer { orchestrator.stop() }
         orchestrator.start()
         XCTAssertTrue(orchestrator.units.isEmpty)
 

@@ -522,7 +522,7 @@ final class WindowHeightFallbackTests: XCTestCase {
                     styleMask: .borderless, backing: .buffered, defer: true)
                 return true
             }, windowPoller: poller, makeHeightFallback: { _ in fixture.controller })
-        defer { orchestrator.suspendAndRelease(); runtime.stop() }
+        defer { orchestrator.stop(); runtime.stop() }
         runtime.start()
         orchestrator.start()
         let panel = try XCTUnwrap(orchestrator.units.first?.coordinator)
@@ -559,7 +559,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         await fixture.tick()
         XCTAssertEqual(captures.withLock { $0 }, 3)
         XCTAssertEqual(probes.withLock { $0 }.count, 3)
-        orchestrator.stopWindowHeightPolling()
+        orchestrator.stop()
         await fixture.tick()
         XCTAssertEqual(captures.withLock { $0 }, 3)
     }
@@ -600,7 +600,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         let runtime = AppRuntime(tracker: BehaviorInventory(fixture.desktop))
         let orchestrator = Self.makeOrchestrator(runtime: runtime, screen: screen, displayID: displayID,
                                                  fixture: fixture, primaryFallback: true)
-        defer { orchestrator.suspendAndRelease(); runtime.stop() }
+        defer { orchestrator.stop(); runtime.stop() }
         runtime.start()
         orchestrator.start()
         let left = try XCTUnwrap(orchestrator.units.first { $0.key == nil }?.coordinator)
@@ -645,7 +645,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         right.applySpaceFullscreen(false, source: "right-desktop-again")
         await Self.flushPanelChanges()
         XCTAssertEqual(fixture.clock.installs.withLock { $0 }, 2)
-        orchestrator.stopWindowHeightPolling()
+        orchestrator.stop()
         right.applySpaceFullscreen(true, source: "terminal-hide")
         right.applySpaceFullscreen(false, source: "terminal-show")
         await Self.flushPanelChanges()
@@ -660,7 +660,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         let fixture = Fixture(startImmediately: false)
         let runtime = AppRuntime(tracker: BehaviorInventory(fixture.desktop))
         let orchestrator = Self.makeOrchestrator(runtime: runtime, screen: screen, displayID: displayID, fixture: fixture)
-        defer { orchestrator.suspendAndRelease(); runtime.stop() }
+        defer { orchestrator.stop(); runtime.stop() }
         runtime.start()
         orchestrator.start()
         let panel = try XCTUnwrap(orchestrator.units.first?.coordinator)
@@ -719,7 +719,7 @@ final class WindowHeightFallbackTests: XCTestCase {
                                                        backing: .buffered, defer: true)
             })
         })
-        defer { orchestrator.suspendAndRelease(); runtime.stop() }
+        defer { orchestrator.stop(); runtime.stop() }
         runtime.start()
         orchestrator.start()
         let unit = try XCTUnwrap(orchestrator.units.first?.coordinator)
@@ -748,7 +748,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         let fixture = Fixture(startImmediately: false)
         let runtime = AppRuntime(tracker: BehaviorInventory(fixture.desktop))
         let orchestrator = Self.makeOrchestrator(runtime: runtime, screen: screen, displayID: displayID, fixture: fixture)
-        defer { orchestrator.suspendAndRelease(); runtime.stop() }
+        defer { orchestrator.stop(); runtime.stop() }
         fixture.frames([(1001, Self.full, Self.full)])
         runtime.start()
         orchestrator.start()
@@ -763,7 +763,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         XCTAssertTrue(fixture.sizes.isEmpty)
         await fixture.tick()
         XCTAssertEqual(fixture.sizes, [Self.clear.size])
-        orchestrator.stopWindowHeightPolling()
+        orchestrator.stop()
         fixture.frames([(1001, Self.full, Self.full)])
         await fixture.tick()
         XCTAssertEqual(fixture.sizes.count, 1)
@@ -801,6 +801,10 @@ final class WindowHeightFallbackTests: XCTestCase {
         await height.tick()
         XCTAssertEqual(height.sizes, [CGSize(width: 700, height: 1018)])
         XCTAssertEqual(fixture.delegate.applicationShouldTerminate(NSApplication.shared), NSApplication.TerminateReply.terminateNow)
+        XCTAssertTrue(orchestrator?.units.isEmpty == true)
+        XCTAssertFalse(panel.panelsAreVisible)
+        XCTAssertNil(panel.dockPanel)
+        XCTAssertEqual(height.clock.cancellations.withLock { $0 }, 1)
         await height.tick()
         XCTAssertEqual(height.sizes, [CGSize(width: 700, height: 1018)])
         XCTAssertEqual(height.desktop.state.withLock { $0.windows[1001]?.bounds },
