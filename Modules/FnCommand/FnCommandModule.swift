@@ -3,7 +3,7 @@ import CoreGraphics
 
 @MainActor
 public final class FnCommandModule {
-    public enum StartResult { case running, permissionRequired, unavailable }
+    public enum StartResult: Sendable { case running, permissionRequired, unavailable }
 
     public var onInterruption: ((StartResult) -> Void)?
     private let notifications: NotificationCenter
@@ -12,7 +12,8 @@ public final class FnCommandModule {
     private let makeTap: () -> any FnCommandTapSession
     private var observers: [NSObjectProtocol] = []
     private var active: (id: UUID, tap: any FnCommandTapSession)?
-    private var starting = false
+    private var startupID: UUID?
+    private var resumption: Task<Void, Never>?
     private var sleeping = false
     private var sessionInactive = false
     private var suspended: Bool { sleeping || sessionInactive }
@@ -31,32 +32,33 @@ public final class FnCommandModule {
         self.makeTap = makeTap
     }
 
-    public func start(requestPermission: Bool) -> StartResult {
-        guard !suspended, !starting else { return .unavailable }
+    public func start(requestPermission: Bool) async -> StartResult {
+        guard !Task.isCancelled, !suspended, startupID == nil, resumption == nil else { return .unavailable }
         if active != nil { return .running }
+        let id = UUID()
+        startupID = id
         observeWorkspace()
-        let result = activate(requestPermission: requestPermission)
+        let result = await activate(requestPermission: requestPermission)
+        guard startupID == id else { return .unavailable }
+        startupID = nil
         if result != .running { stop() }
         return result
     }
 
-    private func activate(requestPermission: Bool) -> StartResult {
-        starting = true
-        defer { starting = false }
+    private func activate(requestPermission: Bool) async -> StartResult {
         guard hasPermission() || (requestPermission && self.requestPermission()) else { return .permissionRequired }
-        guard !suspended, !observers.isEmpty else { return .unavailable }
+        guard !Task.isCancelled, !suspended, !observers.isEmpty else { return .unavailable }
 
         let id = UUID()
         let tap = makeTap()
         active = (id, tap)
-        guard tap.start(onFailure: { [weak self] in self?.tapFailed(id) }), active?.id == id else {
-            if active?.id == id { retireTap() } else { tap.stop() }
-            return .unavailable
-        }
+        let started = await tap.start(onFailure: { [weak self] in self?.tapFailed(id) })
+        guard active?.id == id, started, !Task.isCancelled else { return .unavailable }
         return .running
     }
 
     public func stop() {
+        startupID = nil
         retireTap()
         observers.forEach(notifications.removeObserver)
         observers.removeAll()
@@ -67,6 +69,8 @@ public final class FnCommandModule {
     isolated deinit { stop() }
 
     private func retireTap() {
+        resumption?.cancel()
+        resumption = nil
         let tap = active?.tap
         active = nil
         tap?.stop()
@@ -101,11 +105,16 @@ public final class FnCommandModule {
         }
         if suspended {
             retireTap()
-        } else if wasSuspended, !starting {
-            let result = activate(requestPermission: false)
-            if result != .running, !suspended {
-                stop()
-                onInterruption?(result)
+        } else if wasSuspended, startupID == nil {
+            resumption = Task { [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                let result = await activate(requestPermission: false)
+                guard !Task.isCancelled else { return }
+                resumption = nil
+                if result != .running, !suspended {
+                    stop()
+                    onInterruption?(result)
+                }
             }
         }
     }

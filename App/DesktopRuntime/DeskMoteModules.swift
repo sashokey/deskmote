@@ -22,26 +22,39 @@ final class DeskMoteModuleToggle {
         case unavailable
     }
 
+    enum StartAction {
+        case immediate((Bool) -> StartResult)
+        case deferred(@MainActor (Bool) async -> StartResult)
+    }
+
     let title: String
     @Published private(set) var isRunning = false
     private let key: String
     private let defaults: UserDefaults
     private let requiresAccessibility: Bool
     private let requiresActiveSession: Bool
-    private let startAction: (Bool) -> StartResult
+    private let startAction: StartAction
+    private var startup: Task<Void, Never>?
     private let stopAction: () -> Void
     private var waitingForPermission = false
     private var waitingForActiveSession = false
     var mayStartWithAccessibility: () -> Bool = { true }
 
+    convenience init(id: String, title: String, defaults: UserDefaults, requiresAccessibility: Bool = false,
+                     requiresActiveSession: Bool = false, start: @escaping (Bool) -> StartResult,
+                     stop: @escaping () -> Void) {
+        self.init(id: id, title: title, defaults: defaults, requiresAccessibility: requiresAccessibility,
+                  requiresActiveSession: requiresActiveSession, startAction: .immediate(start), stop: stop)
+    }
+
     init(id: String, title: String, defaults: UserDefaults, requiresAccessibility: Bool = false,
-         requiresActiveSession: Bool = false, start: @escaping (Bool) -> StartResult, stop: @escaping () -> Void) {
+         requiresActiveSession: Bool = false, startAction: StartAction, stop: @escaping () -> Void) {
         key = "deskmote.module.\(id)"
         self.title = title
         self.defaults = defaults
         self.requiresAccessibility = requiresAccessibility
         self.requiresActiveSession = requiresActiveSession
-        startAction = start
+        self.startAction = startAction
         stopAction = stop
     }
 
@@ -50,7 +63,7 @@ final class DeskMoteModuleToggle {
     }
 
     func choose() {
-        if isRunning || waitingForPermission {
+        if isRunning || waitingForPermission || startup != nil {
             stop()
             defaults.set(false, forKey: key)
         } else {
@@ -63,7 +76,10 @@ final class DeskMoteModuleToggle {
     }
 
     func stop() {
-        if isRunning { stopAction() }
+        let pending = startup
+        startup = nil
+        pending?.cancel()
+        if isRunning || pending != nil { stopAction() }
         isRunning = false
         waitingForPermission = false
         waitingForActiveSession = false
@@ -84,19 +100,42 @@ final class DeskMoteModuleToggle {
         }
     }
 
-    private func activate(prompt: Bool) {
-        guard !isRunning else { return }
+    private func canActivate(prompt: Bool) -> Bool {
         if requiresActiveSession, !mayStartWithAccessibility() {
             if !prompt { waitingForActiveSession = true }
-            return
+            return false
         }
         waitingForActiveSession = false
         if requiresAccessibility, !mayStartWithAccessibility() {
             waitingForPermission = true
             if prompt { defaults.set(true, forKey: key) }
-            return
+            return false
         }
-        switch startAction(prompt) {
+        return true
+    }
+
+    private func activate(prompt: Bool) {
+        guard !isRunning, startup == nil, canActivate(prompt: prompt) else { return }
+        switch startAction {
+        case let .immediate(start):
+            finishStartup(start(prompt))
+        case let .deferred(start):
+            startup = Task { [weak self] in
+                guard !Task.isCancelled else { return }
+                guard self?.canActivate(prompt: prompt) == true else {
+                    self?.startup = nil
+                    return
+                }
+                let result = await start(prompt)
+                guard !Task.isCancelled, let self else { return }
+                self.startup = nil
+                self.finishStartup(result)
+            }
+        }
+    }
+
+    private func finishStartup(_ result: StartResult) {
+        switch result {
         case .running:
             isRunning = true
             waitingForPermission = false
@@ -107,6 +146,8 @@ final class DeskMoteModuleToggle {
             waitingForPermission = false
         }
     }
+
+    isolated deinit { startup?.cancel() }
 }
 
 @MainActor
@@ -167,8 +208,8 @@ enum DeskMoteModuleRegistry {
         let toggle = DeskMoteModuleToggle(
             id: "fn-command", title: String(localized: "Use Fn as Command"), defaults: .standard,
             requiresActiveSession: true,
-            start: { prompt in
-                switch service.start(requestPermission: prompt) {
+            startAction: .deferred { prompt in
+                switch await service.start(requestPermission: prompt) {
                 case .running: .running
                 case .permissionRequired, .unavailable: .unavailable
                 }

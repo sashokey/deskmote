@@ -4,7 +4,7 @@ import Synchronization
 
 @MainActor
 protocol FnCommandTapSession: AnyObject {
-    func start(onFailure: @escaping @MainActor @Sendable () -> Void) -> Bool
+    func start(onFailure: @escaping @MainActor @Sendable () -> Void) async -> Bool
     func stop()
 }
 
@@ -113,24 +113,24 @@ final class FnCommandTapPair {
 final class FnCommandTap: FnCommandTapSession {
     private let policy: FnCommandPolicy
     private let makeResource: FnCommandTapPair.ResourceFactory
-    private let waitForStartup: (DispatchSemaphore) -> Bool
+    private let startupTimeout: DispatchTimeInterval
     private var worker: Worker?
 
     init(policy: FnCommandPolicy = .init(), makeResource: @escaping FnCommandTapPair.ResourceFactory = Worker.makeQuartzResource,
-         waitForStartup: @escaping (DispatchSemaphore) -> Bool = { $0.wait(timeout: .now() + .seconds(2)) == .success }) {
+         startupTimeout: DispatchTimeInterval = .seconds(2)) {
         self.policy = policy
         self.makeResource = makeResource
-        self.waitForStartup = waitForStartup
+        self.startupTimeout = startupTimeout
     }
 
-    func start(onFailure: @escaping @MainActor @Sendable () -> Void) -> Bool {
+    func start(onFailure: @escaping @MainActor @Sendable () -> Void) async -> Bool {
+        guard !Task.isCancelled else { return false }
         stop()
         let worker = Worker(policy: policy, makeResource: makeResource, onFailure: onFailure)
         self.worker = worker
-        let thread = Thread { worker.run() }
-        thread.qualityOfService = .userInteractive
-        thread.start()
-        guard worker.waitUntilReady(waitForStartup) else {
+        let started = await worker.start(timeout: startupTimeout)
+        guard self.worker === worker else { return false }
+        guard started, worker.isRunning, !Task.isCancelled else {
             stop()
             return false
         }
@@ -150,19 +150,19 @@ private final class Worker: @unchecked Sendable {
 
     private struct Lifetime: @unchecked Sendable {
         var loop: CFRunLoop?
+        var startup: CheckedContinuation<Bool, Never>?
         var phase = Phase.preparing
         var cancelled = false
     }
 
     private let lifetime = Mutex(Lifetime())
-    private let startup = DispatchSemaphore(value: 0)
     private let pair = FnCommandTapPair()
     private var policy: FnCommandPolicy
     private let makeResource: FnCommandTapPair.ResourceFactory
     private let onFailure: @MainActor @Sendable () -> Void
     private var disableObservedDuringActivation = false
     private var isCancelled: Bool { lifetime.withLock { $0.cancelled } }
-    private var isRunning: Bool { lifetime.withLock { $0.phase == .running && !$0.cancelled } }
+    var isRunning: Bool { lifetime.withLock { $0.phase == .running && !$0.cancelled } }
 
     init(policy: FnCommandPolicy, makeResource: @escaping FnCommandTapPair.ResourceFactory,
          onFailure: @escaping @MainActor @Sendable () -> Void) {
@@ -171,25 +171,45 @@ private final class Worker: @unchecked Sendable {
         self.onFailure = onFailure
     }
 
-    func waitUntilReady(_ wait: (DispatchSemaphore) -> Bool) -> Bool {
-        wait(startup) && isRunning
+    func start(timeout: DispatchTimeInterval) async -> Bool {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let accepted = lifetime.withLock { state in
+                    guard !state.cancelled else { return false }
+                    state.startup = continuation
+                    return true
+                }
+                guard accepted else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + timeout) { [weak self] in
+                    _ = self?.cancelRunLoop(onlyDuringStartup: true)
+                }
+                let thread = Thread { self.run() }
+                thread.qualityOfService = .userInteractive
+                thread.start()
+            }
+        } onCancel: { cancel() }
     }
 
-    func run() {
+    private func run() {
         let loop = CFRunLoopGetCurrent()!
         let mayStart = lifetime.withLock { state in
             guard !state.cancelled else { return false }
             state.loop = loop
             return true
         }
-        if !mayStart {
-            startup.signal()
-            return
-        }
+        guard mayStart else { return }
         defer {
             pair.stop()
             policy.reset()
-            lifetime.withLock { $0.loop = nil }
+            let pending = lifetime.withLock { state in
+                state.loop = nil
+                defer { state.startup = nil }
+                return state.startup
+            }
+            pending?.resume(returning: false)
         }
         guard let activation = pair.prepare(create: { registration in
             guard !isCancelled else { return nil }
@@ -199,16 +219,10 @@ private final class Worker: @unchecked Sendable {
                 onInvalidation: { [weak self] in self?.interrupt() }
             )
             return makeResource(registration, loop, callbacks)
-        }) else {
-            startup.signal()
-            return
-        }
+        }) else { return }
         var context = CFRunLoopSourceContext()
         context.perform = { _ in }
-        guard let control = CFRunLoopSourceCreate(nil, 0, &context) else {
-            startup.signal()
-            return
-        }
+        guard let control = CFRunLoopSourceCreate(nil, 0, &context) else { return }
         CFRunLoopAddSource(loop, control, .defaultMode)
         defer { CFRunLoopSourceInvalidate(control) }
         CFRunLoopPerformBlock(loop, CFRunLoopMode.defaultMode.rawValue) { self.beginActivation(activation) }
@@ -222,10 +236,7 @@ private final class Worker: @unchecked Sendable {
             state.phase = .activating
             return true
         }
-        guard canActivate else {
-            startup.signal()
-            return
-        }
+        guard canActivate else { return }
         performActivation({ activation.enable { !self.isCancelled } && activation.verify() }, verify: activation.verify)
     }
 
@@ -248,13 +259,14 @@ private final class Worker: @unchecked Sendable {
             performActivation(verify, verify: verify)
             return
         }
-        let ready = lifetime.withLock { state in
+        let (ready, pending) = lifetime.withLock { state in
             let ready = succeeded && !state.cancelled
             state.phase = ready ? .running : .preparing
-            return ready
+            defer { state.startup = nil }
+            return (ready, state.startup)
         }
         if !ready { retireAndStopRunLoop() }
-        startup.signal()
+        pending?.resume(returning: ready)
     }
 
     func cancel() {
@@ -265,10 +277,13 @@ private final class Worker: @unchecked Sendable {
         if cancelRunLoop() { Task { @MainActor in onFailure() } }
     }
 
-    private func cancelRunLoop() -> Bool {
-        lifetime.withLock { state in
-            guard !state.cancelled else { return false }
+    private func cancelRunLoop(onlyDuringStartup: Bool = false) -> Bool {
+        var pending: CheckedContinuation<Bool, Never>?
+        let interrupted = lifetime.withLock { state in
+            guard !state.cancelled, !onlyDuringStartup || state.startup != nil else { return false }
             state.cancelled = true
+            pending = state.startup
+            state.startup = nil
             if state.phase != .activating, let loop = state.loop {
                 CFRunLoopPerformBlock(loop, CFRunLoopMode.defaultMode.rawValue) { [weak self] in
                     self?.retireAndStopRunLoop()
@@ -277,6 +292,8 @@ private final class Worker: @unchecked Sendable {
             }
             return state.phase == .running
         }
+        pending?.resume(returning: false)
+        return interrupted
     }
 
     private func retireAndStopRunLoop() {

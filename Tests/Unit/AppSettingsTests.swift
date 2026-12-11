@@ -402,6 +402,71 @@ final class StatusMenuControllerTests: XCTestCase {
         XCTAssertEqual(attempts, [true, false, false])
     }
 
+    func testDeferredRestoreChecksSessionWhenItsTaskStarts() async throws {
+        let suite = "DeskMote.DeferredSession.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "deskmote.module.fn-command")
+        var active = true
+        var starts = 0
+        let toggle = DeskMoteModuleToggle(id: "fn-command", title: "Test", defaults: defaults,
+            requiresActiveSession: true, startAction: .deferred { _ in
+                starts += 1
+                return .running
+            }, stop: {})
+        toggle.mayStartWithAccessibility = { active }
+        toggle.restore()
+        active = false
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        XCTAssertFalse(toggle.isRunning)
+        XCTAssertEqual(starts, 0)
+        active = true
+        toggle.retryWaiting()
+        let deadline = ContinuousClock.now + .seconds(1)
+        while !toggle.isRunning && .now < deadline { await Task.yield() }
+        XCTAssertTrue(toggle.isRunning)
+        XCTAssertEqual(starts, 1)
+        toggle.stop()
+    }
+
+    func testCancellingDeferredStartupInvalidatesOnlyTheOldAttempt() async throws {
+        let suite = "DeskMote.DeferredStartup.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var completions: [CheckedContinuation<DeskMoteModuleToggle.StartResult, Never>] = []
+        var stops = 0
+        let key = "deskmote.module.fn-command"
+        let toggle = DeskMoteModuleToggle(id: "fn-command", title: "Test", defaults: defaults,
+            requiresActiveSession: true, startAction: .deferred { _ in
+                await withCheckedContinuation { completions.append($0) }
+            }, stop: { stops += 1 })
+        toggle.choose()
+        let deadline = ContinuousClock.now + .seconds(2)
+        while completions.isEmpty && .now < deadline { await Task.yield() }
+        XCTAssertFalse(toggle.isRunning)
+        XCTAssertFalse(defaults.bool(forKey: key))
+        toggle.choose()
+        XCTAssertEqual(stops, 1)
+        toggle.choose()
+        while completions.count < 2 && .now < deadline { await Task.yield() }
+        guard completions.count == 2 else {
+            completions.forEach { $0.resume(returning: .unavailable) }
+            return XCTFail("Second activation did not start")
+        }
+        completions[0].resume(returning: .running)
+        await Task.yield()
+        XCTAssertFalse(toggle.isRunning)
+        XCTAssertFalse(defaults.bool(forKey: key))
+        completions[1].resume(returning: .running)
+        while !toggle.isRunning && .now < deadline { await Task.yield() }
+        XCTAssertTrue(toggle.isRunning)
+        XCTAssertTrue(defaults.bool(forKey: key))
+        toggle.stop()
+        XCTAssertEqual(stops, 2)
+    }
+
     func testFnCommandRestoresSilentlyOnceTheAppIsReady() {
         let suite = "DeskMote.FnCommandRestoreTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!

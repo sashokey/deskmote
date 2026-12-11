@@ -7,19 +7,22 @@ import XCTest
 
 final class FnCommandModuleTests: XCTestCase {
     @MainActor
-    func testPermissionDenialAndExplicitRetry() {
+    func testPermissionDenialAndExplicitRetry() async {
         let system = TapSystem(authorized: false)
         let module = system.makeModule()
-        XCTAssertEqual(module.start(requestPermission: false), .permissionRequired)
+        let noPrompt = await module.start(requestPermission: false)
+        XCTAssertEqual(noPrompt, .permissionRequired)
         XCTAssertEqual(system.requests, 0)
         XCTAssertTrue(system.sessions.isEmpty)
 
-        XCTAssertEqual(module.start(requestPermission: true), .permissionRequired)
+        let refusal = await module.start(requestPermission: true)
+        XCTAssertEqual(refusal, .permissionRequired)
         XCTAssertEqual(system.requests, 1)
         XCTAssertTrue(system.sessions.isEmpty)
 
         system.grantOnRequest = true
-        XCTAssertEqual(module.start(requestPermission: true), .running)
+        let granted = await module.start(requestPermission: true)
+        XCTAssertEqual(granted, .running)
         XCTAssertEqual(system.requests, 2)
         XCTAssertEqual(system.sessions.count, 1)
         XCTAssertTrue(system.sessions.first?.running == true)
@@ -126,15 +129,44 @@ final class FnCommandModuleTests: XCTestCase {
     }
 
     @MainActor
-    func testTimedOutActivationKeepsTheWorkerResponsiveUntilBothTapsRetire() {
+    func testMainQueueCanDeliverInputWhileActivationIsPending() async {
         let system = BlockingTapActivation()
-        let tap = FnCommandTap(makeResource: system.makeResource, waitForStartup: { _ in
-            XCTAssertEqual(system.keyboardActivationStarted.wait(timeout: .now() + .seconds(2)), .success)
-            return false
-        })
+        let tap = FnCommandTap(makeResource: system.makeResource)
+        defer { tap.stop() }
+        DispatchQueue.main.async { system.allowKeyboardActivationToFinish.signal() }
+        let started = await tap.start(onFailure: { XCTFail("Unexpected interruption during startup") })
+        XCTAssertTrue(started)
+    }
+
+    @MainActor
+    func testCancelledActivationDoesNotPublishSuccess() async {
+        for stopDirectly in [false, true] {
+            let system = BlockingTapActivation()
+            let tap = FnCommandTap(makeResource: system.makeResource)
+            let startup = Task {
+                await tap.start(onFailure: { XCTFail("Cancelled startup reported an interruption") })
+            }
+            let deadline = ContinuousClock.now + .seconds(1)
+            while !system.activationStarted && .now < deadline { await Task.yield() }
+            XCTAssertTrue(system.activationStarted)
+            if stopDirectly { tap.stop() } else { startup.cancel() }
+            let started = await startup.value
+            XCTAssertFalse(started)
+            XCTAssertLessThan(ContinuousClock.now, deadline + .milliseconds(500))
+            system.allowKeyboardActivationToFinish.signal()
+            XCTAssertEqual(system.allRetired.wait(timeout: .now() + .seconds(2)), .success)
+        }
+    }
+
+    @MainActor
+    func testTimedOutActivationKeepsTheWorkerResponsiveUntilBothTapsRetire() async {
+        let system = BlockingTapActivation()
+        let tap = FnCommandTap(makeResource: system.makeResource, startupTimeout: .milliseconds(300))
         defer { system.allowKeyboardActivationToFinish.signal() }
 
-        XCTAssertFalse(tap.start(onFailure: { XCTFail("Cancelled startup reported a runtime interruption") }))
+        let started = await tap.start(onFailure: { XCTFail("Cancelled startup reported a runtime interruption") })
+        XCTAssertFalse(started)
+        XCTAssertTrue(system.activationStarted)
         let probe = DispatchSemaphore(value: 0)
         system.performOnWorker {
             let fn = system.deliverKeyboard(.flagsChanged, keyCode: kVK_Function, flags: .maskSecondaryFn)
@@ -152,25 +184,27 @@ final class FnCommandModuleTests: XCTestCase {
     }
 
     @MainActor
-    func testActiveTapsRetireBeforeWorkerRunLoopExits() {
+    func testActiveTapsRetireBeforeWorkerRunLoopExits() async {
         let system = BlockingTapActivation()
         system.allowKeyboardActivationToFinish.signal()
         let tap = FnCommandTap(makeResource: system.makeResource)
 
-        XCTAssertTrue(tap.start(onFailure: { XCTFail("Explicit stop reported an interruption") }))
+        let started = await tap.start(onFailure: { XCTFail("Explicit stop reported an interruption") })
+        XCTAssertTrue(started)
         tap.stop()
         XCTAssertEqual(system.allRetired.wait(timeout: .now() + .seconds(2)), .success)
         XCTAssertTrue(system.retiredWhileRunLoopWasActive)
     }
 
     @MainActor
-    func testActivationRechecksDisableNotificationsBeforeReportingReady() {
+    func testActivationRechecksDisableNotificationsBeforeReportingReady() async {
         for remainsEnabled in [true, false] {
             let system = BlockingTapActivation(remainsEnabledAfterNotification: remainsEnabled)
             system.allowKeyboardActivationToFinish.signal()
             let tap = FnCommandTap(makeResource: system.makeResource)
 
-            XCTAssertEqual(tap.start(onFailure: { XCTFail("Startup reported a runtime interruption") }), remainsEnabled)
+            let started = await tap.start(onFailure: { XCTFail("Startup reported a runtime interruption") })
+            XCTAssertEqual(started, remainsEnabled)
             XCTAssertEqual(system.keyboardVerificationCount, 2)
             tap.stop()
             XCTAssertEqual(system.allRetired.wait(timeout: .now() + .seconds(2)), .success)
@@ -178,18 +212,20 @@ final class FnCommandModuleTests: XCTestCase {
     }
 
     @MainActor
-    func testSuspensionDuringStartupRetiresTheIncompleteSession() {
+    func testSuspensionDuringStartupRetiresTheIncompleteSession() async {
         let prompting = TapSystem(authorized: false)
         let promptingModule = prompting.makeModule()
         prompting.grantOnRequest = true
         prompting.onRequest = { [weak prompting] in prompting?.notify(NSWorkspace.sessionDidResignActiveNotification) }
-        XCTAssertEqual(promptingModule.start(requestPermission: true), .unavailable)
+        let promptResult = await promptingModule.start(requestPermission: true)
+        XCTAssertEqual(promptResult, .unavailable)
         XCTAssertTrue(prompting.sessions.isEmpty)
 
         let registering = TapSystem(authorized: true)
         let registeringModule = registering.makeModule()
         registering.onStart = { [weak registering] in registering?.notify(NSWorkspace.willSleepNotification) }
-        XCTAssertEqual(registeringModule.start(requestPermission: false), .unavailable)
+        let registrationResult = await registeringModule.start(requestPermission: false)
+        XCTAssertEqual(registrationResult, .unavailable)
         XCTAssertEqual(registering.sessions.count, 1)
         XCTAssertTrue(registering.sessions.first?.running == false)
         registering.notify(NSWorkspace.didWakeNotification)
@@ -197,12 +233,34 @@ final class FnCommandModuleTests: XCTestCase {
     }
 
     @MainActor
-    func testSessionRetirementAndRecovery() {
+    func testAStoppedModuleCannotRetireTheNewSessionAfterLateCompletion() async {
+        let system = TapSystem(authorized: true)
+        let module = system.makeModule()
+        var pending: CheckedContinuation<Bool, Never>?
+        system.activation = { await withCheckedContinuation { pending = $0 } }
+        let first = Task { await module.start(requestPermission: false) }
+        let deadline = ContinuousClock.now + .seconds(1)
+        while pending == nil && .now < deadline { await Task.yield() }
+        guard let pending else { return XCTFail("No pending activation") }
+        module.stop()
+        system.activation = nil
+        let result = await module.start(requestPermission: true)
+        XCTAssertEqual(result, .running)
+        pending.resume(returning: true)
+        let initialResult = await first.value
+        XCTAssertEqual(initialResult, .unavailable)
+        XCTAssertTrue(system.sessions.last?.running == true)
+        module.stop()
+    }
+
+    @MainActor
+    func testSessionRetirementAndRecovery() async {
         let system = TapSystem(authorized: true)
         let module = system.makeModule()
         var interruptions: [FnCommandModule.StartResult] = []
         module.onInterruption = { interruptions.append($0) }
-        XCTAssertEqual(module.start(requestPermission: false), .running)
+        let initial = await module.start(requestPermission: false)
+        XCTAssertEqual(initial, .running)
         guard let first = system.sessions.first else { return }
 
         system.notify(NSWorkspace.sessionDidResignActiveNotification)
@@ -212,6 +270,8 @@ final class FnCommandModuleTests: XCTestCase {
         XCTAssertEqual(system.sessions.count, 1)
         system.notify(NSWorkspace.didWakeNotification)
         system.notify(NSWorkspace.didWakeNotification)
+        let activeDeadline = ContinuousClock.now + .seconds(1)
+        while system.sessions.count < 2 && .now < activeDeadline { await Task.yield() }
         XCTAssertEqual(system.sessions.count, 2)
         XCTAssertEqual(system.requests, 0)
         guard let second = system.sessions.last else { return }
@@ -229,22 +289,27 @@ final class FnCommandModuleTests: XCTestCase {
         XCTAssertEqual(system.sessions.count, 2)
 
         system.authorized = true
-        XCTAssertEqual(module.start(requestPermission: false), .running)
+        let retry = await module.start(requestPermission: false)
+        XCTAssertEqual(retry, .running)
         guard let third = system.sessions.last else { return }
         third.deliverFailure()
         XCTAssertFalse(third.running)
         XCTAssertEqual(interruptions, [.permissionRequired, .unavailable])
 
         system.canCreate = false
-        XCTAssertEqual(module.start(requestPermission: false), .unavailable)
+        let unavailable = await module.start(requestPermission: false)
+        XCTAssertEqual(unavailable, .unavailable)
         XCTAssertTrue(system.sessions.last?.running == false)
         system.canCreate = true
-        XCTAssertEqual(module.start(requestPermission: false), .running)
+        let restored = await module.start(requestPermission: false)
+        XCTAssertEqual(restored, .running)
         guard let last = system.sessions.last else { return }
         system.notify(NSWorkspace.willSleepNotification)
         system.authorized = false
         system.notify(NSWorkspace.didWakeNotification)
         system.notify(NSWorkspace.didWakeNotification)
+        let permissionDeadline = ContinuousClock.now + .seconds(1)
+        while interruptions.count < 3 && .now < permissionDeadline { await Task.yield() }
         XCTAssertFalse(last.running)
         XCTAssertEqual(interruptions, [.permissionRequired, .unavailable, .permissionRequired])
         XCTAssertEqual(system.requests, 0)
@@ -265,6 +330,7 @@ private final class TapSystem {
     var canCreate = true
     var onRequest: (() -> Void)?
     var onStart: (() -> Void)?
+    var activation: (@MainActor () async -> Bool)?
     private(set) var requests = 0
     private(set) var sessions: [TestSession] = []
 
@@ -278,6 +344,7 @@ private final class TapSystem {
             return self.authorized
         }, makeTap: {
             let session = TestSession(canStart: self.canCreate, onStart: self.onStart)
+            session.activation = self.activation
             self.sessions.append(session)
             return session
         })
@@ -292,6 +359,7 @@ private final class TapSystem {
 private final class TestSession: FnCommandTapSession {
     let canStart: Bool
     private let onStart: (() -> Void)?
+    var activation: (@MainActor () async -> Bool)?
     private(set) var running = false
     private var failure: (@MainActor @Sendable () -> Void)?
 
@@ -300,10 +368,11 @@ private final class TestSession: FnCommandTapSession {
         self.onStart = onStart
     }
 
-    func start(onFailure: @escaping @MainActor @Sendable () -> Void) -> Bool {
+    func start(onFailure: @escaping @MainActor @Sendable () -> Void) async -> Bool {
         failure = onFailure
         running = canStart
         onStart?()
+        if let activation { return await activation() }
         return running
     }
 
@@ -364,13 +433,14 @@ private final class BlockingTapActivation: Sendable {
         var loop: CFRunLoop?
         var keyboardCallbacks: FnCommandTapPair.Callbacks?
         var keyboardVerificationCount = 0
+        var activationStarted = false
         var keyboardEnabled = false
         var pointerEnabled = false
         var retiredCount = 0
         var retiredWhileRunLoopWasActive = true
     }
 
-    let keyboardActivationStarted = DispatchSemaphore(value: 0)
+    var activationStarted: Bool { state.withLock { $0.activationStarted } }
     let allowKeyboardActivationToFinish = DispatchSemaphore(value: 0)
     let allRetired = DispatchSemaphore(value: 0)
     private let state = Mutex(State())
@@ -393,7 +463,7 @@ private final class BlockingTapActivation: Sendable {
         }
         return .init(installedMask: registration.mask, enable: {
             if keyboard {
-                self.keyboardActivationStarted.signal()
+                self.state.withLock { $0.activationStarted = true }
                 guard self.allowKeyboardActivationToFinish.wait(timeout: .now() + .seconds(5)) == .success else {
                     return false
                 }
