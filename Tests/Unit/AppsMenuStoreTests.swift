@@ -4,6 +4,50 @@ import XCTest
 
 @MainActor
 final class AppsMenuStoreTests: XCTestCase {
+    func testIconQueueKeepsFIFOAndCombinesDuplicateRequestsDuringRefill() async throws {
+        @MainActor
+        final class Gate {
+            private var released = false
+            private(set) var waiting: [CheckedContinuation<Void, Never>] = []
+
+            func wait() async {
+                if !released { await withCheckedContinuation { waiting.append($0) } }
+            }
+
+            func release() {
+                released = true
+                waiting.forEach { $0.resume() }
+            }
+        }
+        let gate = Gate()
+        defer { gate.release() }
+        let held = ["A", "B", "C"].map { application($0).url }
+        let queued = ["D", "E", "F", "G"].map { application($0).url }
+        let image = NSImage(size: .init(width: 64, height: 64))
+        var reads: [URL] = []
+        var completions: [URL] = []
+        let store = makeAppsFixtureStore(readIcon: { url in
+            if held.contains(url) { await gate.wait() }
+            else { reads.append(url) }
+            return image
+        })
+        for url in held { store.requestIcon(at: url) { _ in } }
+        store.requestIcon(at: queued[0]) { _ in
+            completions.append(queued[0])
+            store.requestIcon(at: queued[3]) { _ in completions.append(queued[3]) }
+        }
+        for url in [queued[1], queued[2], queued[1]] {
+            store.requestIcon(at: url) { _ in completions.append(url) }
+        }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while (gate.waiting.count < held.count || completions.count < 5), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(gate.waiting.count, held.count)
+        XCTAssertEqual(reads, queued)
+        XCTAssertEqual(completions, [queued[0], queued[1], queued[1], queued[2], queued[3]])
+    }
+
     func testAppOpenIntentSetsWorkspaceActivation() {
         XCTAssertFalse(AppsMenuStore.openConfiguration(for: .background).activates)
         XCTAssertTrue(AppsMenuStore.openConfiguration(for: .foreground).activates)

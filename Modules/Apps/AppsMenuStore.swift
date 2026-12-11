@@ -76,7 +76,7 @@ final class AppsMenuStore {
     private let catalogNow: () -> ContinuousClock.Instant
     private let applicationIcons = NSCache<NSURL, NSImage>()
     private var iconCompletions: [URL: [(NSImage) -> Void]] = [:]
-    private var queuedIconURLs: [URL] = []
+    private var queuedIconURLs: ArraySlice<URL> = []
     private var activeIconReads = 0
     private var catalogRead: Task<AppsMenuCatalog, Never>?
     private var lastCatalogRefresh: ContinuousClock.Instant?
@@ -423,8 +423,10 @@ final class AppsMenuStore {
     }
 
     private func startNextIconRead() {
-        guard activeIconReads < Self.concurrentIconReads, !queuedIconURLs.isEmpty else { return }
-        let url = queuedIconURLs.removeFirst()
+        guard activeIconReads < Self.concurrentIconReads, let url = queuedIconURLs.popFirst() else { return }
+        if queuedIconURLs.startIndex >= queuedIconURLs.count {
+            queuedIconURLs = Array(queuedIconURLs)[...]
+        }
         activeIconReads += 1
         let readIcon = self.readIcon
         Task { [weak self] in
