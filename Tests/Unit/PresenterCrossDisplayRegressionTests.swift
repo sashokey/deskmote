@@ -55,7 +55,7 @@ final class PresenterCrossDisplayRegressionTests: XCTestCase {
         let inventory = CrossDisplayInventory(snapshot(title: "Initial taskbar document"))
         let runtime = AppRuntime(tracker: inventory)
         let ordering = StripOrderStore(defaults: TaskbarMemoryDefaults())
-        let spaces = TaskbarSpaceStore(read: { _ in nil }, notifications: NotificationCenter(), pollInterval: 0)
+        let spaces = TaskbarSpaceStore(read: { _ in nil }, notifications: NotificationCenter())
         let view = TaskbarView(frame: CGRect(x: 0, y: 0, width: 800, height: 32),
                                popup: CrossDisplayPopup(), contextMenu: CrossDisplayContextMenu())
         let icons = AppIconResolver(notifications: NotificationCenter())
@@ -118,7 +118,7 @@ final class PresenterCrossDisplayRegressionTests: XCTestCase {
                 .init(uuid: "fixture", cgFrame: CGRect(x: 0, y: 0, width: 1920, height: 1080)),
                 .init(uuid: "remote", cgFrame: CGRect(x: 1920, y: 0, width: 1920, height: 1080))
             ], primaryUUID: "fixture")))
-        let spaces = TaskbarSpaceStore(read: { _ in nil }, notifications: NotificationCenter(), pollInterval: 0)
+        let spaces = TaskbarSpaceStore(read: { _ in nil }, notifications: NotificationCenter())
         let view = TaskbarView(frame: CGRect(x: 0, y: 0, width: 1920, height: 32),
             popup: CrossDisplayPopup(), contextMenu: CrossDisplayContextMenu())
         let icons = AppIconResolver(notifications: NotificationCenter(), applicationURL: { _ in nil },

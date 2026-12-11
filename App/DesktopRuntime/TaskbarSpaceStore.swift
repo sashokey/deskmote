@@ -123,7 +123,7 @@ final class TaskbarSpaceStore: ObservableObject {
 
     init(read: (@Sendable ([WindowSpaceRequest]) -> WindowSpaceSnapshot?)? = nil,
          notifications: NotificationCenter = NSWorkspace.shared.notificationCenter,
-         pollInterval _: TimeInterval = 0, readLayouts: LayoutRead? = nil, readMemberships: MembershipRead? = nil) {
+         readLayouts: LayoutRead? = nil, readMemberships: MembershipRead? = nil) {
         readSnapshot = read
         if let readLayouts { self.readLayouts = readLayouts }
         else if read == nil { self.readLayouts = { ManagedSpaceLayoutReader.read() } }

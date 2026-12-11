@@ -193,7 +193,7 @@ final class AppRuntimeTests: XCTestCase {
             ], primaryUUID: "left")
             let topology = DisplayTopologyStore(initialSnapshot: .init(physicalDisplayCount: 2,
                 identifiedDisplayUUIDs: ["left", "right"], attributionTable: attribution))
-            let spaces = TaskbarSpaceStore(read: { _ in nil }, notifications: NotificationCenter(), pollInterval: 0)
+            let spaces = TaskbarSpaceStore(read: { _ in nil }, notifications: NotificationCenter())
             let ordering = StripOrderStore(defaults: defaults, bootTimeProvider: { 123 })
             let system = BehaviorDesktop()
             views = displays.map { _ in

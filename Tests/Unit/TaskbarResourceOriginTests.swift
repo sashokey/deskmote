@@ -59,7 +59,7 @@ final class TaskbarResourceOriginTests: XCTestCase {
             identifiedDisplayUUIDs: ["fixture"], attributionTable: .init(displays: [
                 .init(uuid: "fixture", cgFrame: CGRect(x: 0, y: 0, width: 1920, height: 1080))
             ], primaryUUID: "fixture")))
-        let spaces = TaskbarSpaceStore(read: { _ in nil }, notifications: NotificationCenter(), pollInterval: 0)
+        let spaces = TaskbarSpaceStore(read: { _ in nil }, notifications: NotificationCenter())
         let view = TaskbarView(frame: CGRect(x: 0, y: 0, width: 1920, height: 32),
             popup: OriginPopup(), contextMenu: OriginContextMenu())
         var renderedPaths: [String] = []

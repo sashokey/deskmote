@@ -495,7 +495,7 @@ final class TaskbarBehaviorTests: XCTestCase {
 
         init(width: CGFloat = 800, displayUUID: String? = nil, additionalWindows: Int = 0,
              spaces: TaskbarSpaceStore = TaskbarSpaceStore(
-            read: { _ in nil }, notifications: NotificationCenter(), pollInterval: 0
+            read: { _ in nil }, notifications: NotificationCenter()
         )) {
             desktop = BehaviorDesktop(additionalWindows: additionalWindows)
             self.spaces = spaces
@@ -687,7 +687,7 @@ final class TaskbarBehaviorTests: XCTestCase {
                 memberships: Dictionary(uniqueKeysWithValues: requests.map {
                     ($0.identity, Set([$0.identity.windowID == 2001 ? 2 : 1]))
                 }))
-        }, notifications: notifications, pollInterval: 0)
+        }, notifications: notifications)
         let fixture = Fixture(spaces: store)
         defer { gate.signal(); store.stop(); fixture.stop() }
         await ready(fixture)
@@ -727,7 +727,7 @@ final class TaskbarBehaviorTests: XCTestCase {
 
     func testSpaceChangesKeepButtonsUsableWithoutAnAvailableLayout() async throws {
         let notifications = NotificationCenter()
-        let store = TaskbarSpaceStore(read: { _ in nil }, notifications: notifications, pollInterval: 0)
+        let store = TaskbarSpaceStore(read: { _ in nil }, notifications: notifications)
         let fixture = Fixture(spaces: store)
         defer { store.stop(); fixture.stop() }
         await ready(fixture)
@@ -1009,7 +1009,7 @@ final class TaskbarBehaviorTests: XCTestCase {
                 memberships: Dictionary(uniqueKeysWithValues: requests.map {
                     ($0.identity, Set([$0.identity.windowID == 2001 ? 2 : 1]))
                 }))
-        }, notifications: notifications, pollInterval: 0)
+        }, notifications: notifications)
         let fixture = Fixture(displayUUID: "left", spaces: store)
         let gate = BehaviorReadGate(attribute: kAXCloseButtonAttribute as String)
         defer { gate.release.signal(); store.stop(); fixture.stop() }
@@ -1048,7 +1048,7 @@ final class TaskbarBehaviorTests: XCTestCase {
                 memberships: Dictionary(uniqueKeysWithValues: requests.map {
                     ($0.identity, Set([$0.identity.windowID == 2001 ? 2 : 1]))
                 }))
-        }, notifications: notifications, pollInterval: 0)
+        }, notifications: notifications)
         let fixture = Fixture(displayUUID: "left", spaces: store)
         let gate = BehaviorReadGate(attribute: kAXCloseButtonAttribute as String)
         defer { gate.release.signal(); store.stop(); fixture.stop() }
@@ -1131,7 +1131,7 @@ final class TaskbarBehaviorTests: XCTestCase {
                 memberships: Dictionary(uniqueKeysWithValues: requests.map {
                     ($0.identity, Set([$0.identity.windowID == 1002 ? space : 1]))
                 }))
-        }, notifications: NotificationCenter(), pollInterval: 0)
+        }, notifications: NotificationCenter())
         let fixture = Fixture(displayUUID: "left", spaces: store)
         defer { store.stop(); fixture.stop() }
         await ready(fixture)
@@ -1177,7 +1177,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         let desktop = SpaceLayoutSnapshot(orderedSpaceIDs: [1], fullscreenSpaceIDs: [], currentSpaceID: 1)
         let spaces = TaskbarSpaceStore(read: { _ in
             WindowSpaceSnapshot(layouts: ["left": desktop, "right": desktop], memberships: [:])
-        }, notifications: NotificationCenter(), pollInterval: 0)
+        }, notifications: NotificationCenter())
         let runtime = AppRuntime(tracker: BehaviorInventory(BehaviorDesktop()))
         let ordering = StripOrderStore(defaults: UserDefaults(suiteName: "DeskMote.Popup.\(UUID())")!,
                                       bootTimeProvider: { 1 })
@@ -2316,7 +2316,7 @@ final class ApplicationBehaviorTests: XCTestCase {
             environment.makePanels = { [effects] runtime, ordering, topology in
                 effects.panelCreations += 1
                 let panels = TaskbarScreenOrchestrator(runtime: runtime, stripOrderStore: ordering, displayTopologyStore: topology,
-                    spaceStore: TaskbarSpaceStore(read: { _ in nil }, notifications: NotificationCenter(), pollInterval: 0),
+                    spaceStore: TaskbarSpaceStore(read: { _ in nil }, notifications: NotificationCenter()),
                     topologySnapshotProvider: { .init(physicalDisplayCount: 0, identifiedDisplayUUIDs: [], attributionTable: .empty) })
                 effects.panels = panels
                 return panels

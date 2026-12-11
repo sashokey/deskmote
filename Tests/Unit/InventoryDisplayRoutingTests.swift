@@ -34,7 +34,7 @@ final class AppTrackerDisplayAttributionTests: XCTestCase {
             WindowSpaceSnapshot(layouts: layouts, memberships: Dictionary(uniqueKeysWithValues: requests.map {
                 ($0.identity, $0.displayUUID == "B" ? Set([10]) : Set([1]))
             }))
-        }, notifications: NotificationCenter(), pollInterval: 0)
+        }, notifications: NotificationCenter())
         let topology = DisplayTopologyStore(initialSnapshot: ScreenTopologySnapshot(
             physicalDisplayCount: 2, identifiedDisplayUUIDs: ["A", "B"], attributionTable: tableAB))
         let domain = "DeskMote.QueuedMovement.\(UUID().uuidString)"
@@ -653,7 +653,7 @@ final class AppTrackerDisplayAttributionTests: XCTestCase {
         var retryCallbacks: [() -> Void] = []
         let orchestrator = TaskbarScreenOrchestrator(runtime: AppRuntime(tracker: tracker),
             stripOrderStore: StripOrderStore(), displayTopologyStore: store,
-            spaceStore: TaskbarSpaceStore(read: { _ in nil }, pollInterval: 0),
+            spaceStore: TaskbarSpaceStore(read: { _ in nil }),
             topologySnapshotProvider: { snapshot }, startCoordinator: { _ in true },
             topologyRetryScheduler: { _, action in
                 retryCallbacks.append(action)

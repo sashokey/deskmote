@@ -442,7 +442,7 @@ final class WindowHeightFallbackTests: XCTestCase {
                 displays: [.init(uuid: displayID, cgFrame: screen.frame)], primaryUUID: primaryFallback ? nil : displayID))
         return TaskbarScreenOrchestrator(runtime: runtime, stripOrderStore: order,
             displayTopologyStore: topology ?? DisplayTopologyStore(initialSnapshot: snapshot),
-            spaceStore: TaskbarSpaceStore(read: { _ in nil }, notifications: NotificationCenter(), pollInterval: 0),
+            spaceStore: TaskbarSpaceStore(read: { _ in nil }, notifications: NotificationCenter()),
             topologySnapshotProvider: { snapshot }, startCoordinator: startCoordinator ?? { coordinator in
                 coordinator.dockPanel = PanelLifecycleTests.DetachedDockPanel(
                     contentRect: TaskbarMetrics.panelFrame(on: screen.frame),

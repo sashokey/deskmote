@@ -265,10 +265,9 @@ struct AccessibilityWindowActionExecutor: Sendable {
         case .success(let windows): liveWindows = windows
         case .unread: liveWindows = []
         }
-        let visibleWindows = liveWindows.filter { !$0.isMinimized }
-
-        if let window = visibleWindows.first, canAct(pid: pid, windowID: window.cgWindowID, element: window.element) {
-            raiseForActivation(visibleWindows[0].element, windowID: window.cgWindowID)
+        if let window = liveWindows.first(where: { !$0.isMinimized }),
+           canAct(pid: pid, windowID: window.cgWindowID, element: window.element) {
+            raiseForActivation(window.element)
             return activateApplication(pid: pid)
         }
 
@@ -440,7 +439,7 @@ struct AccessibilityWindowActionExecutor: Sendable {
                 if let focusedReboundWindow, focusedReboundWindow == handle.cgWindowID { return true }
                 return requestWindowFocusViaSkyLight(handle)
             },
-            raise: { if canAct(on: handle) { raiseForActivation(handle.element, windowID: handle.cgWindowID) } },
+            raise: { if canAct(on: handle) { raiseForActivation(handle.element) } },
             activateApplication: {
                 _ = activateApplication(pid: handle.pid, windowID: handle.cgWindowID, element: handle.element)
             },
@@ -457,9 +456,8 @@ struct AccessibilityWindowActionExecutor: Sendable {
         )
     }
 
-    private func raiseForActivation(_ element: AXUIElement, windowID: CGWindowID?) {
-        let result = reader.accessibility.perform(element, kAXRaiseAction as CFString)
-        _ = result
+    private func raiseForActivation(_ element: AXUIElement) {
+        _ = reader.accessibility.perform(element, kAXRaiseAction as CFString)
     }
 
     @discardableResult

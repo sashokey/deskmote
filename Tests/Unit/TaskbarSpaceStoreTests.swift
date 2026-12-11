@@ -360,7 +360,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
         let layoutReads = Mutex(0)
         let reads = Mutex<[[UInt32]]>([])
         let layout = SpaceLayoutSnapshot(orderedSpaceIDs: [1, 2], fullscreenSpaceIDs: [], currentSpaceID: 1)
-        let store = TaskbarSpaceStore(notifications: NotificationCenter(), pollInterval: 0.01, readLayouts: {
+        let store = TaskbarSpaceStore(notifications: NotificationCenter(), readLayouts: {
             layoutReads.withLock { $0 += 1 }
             return .success(["left": layout])
         }, readMemberships: { requests, _, _ in
@@ -488,7 +488,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
             return .init(layouts: ["left": .init(orderedSpaceIDs: [1, 2], fullscreenSpaceIDs: [2],
                                                  currentSpaceID: returned ? 1 : 2)],
                          memberships: Dictionary(uniqueKeysWithValues: requests.map { ($0.identity, [1]) }))
-        }, notifications: notifications, pollInterval: 0)
+        }, notifications: notifications)
         let domain = "DeskMote.DesktopReturn.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -623,7 +623,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
                 layouts: ["left": .init(orderedSpaceIDs: [1, 2], fullscreenSpaceIDs: [], currentSpaceID: current.withLock { $0 })],
                 memberships: Dictionary(uniqueKeysWithValues: requests.map { ($0.identity, membership.withLock { $0 }) })
             )
-        }, notifications: notifications, pollInterval: 0)
+        }, notifications: notifications)
         let domain = "DeskMote.UtilitySpaceTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -712,7 +712,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
         let store = TaskbarSpaceStore(read: { requests in
             .init(layouts: ["left": .init(orderedSpaceIDs: [1], fullscreenSpaceIDs: [], currentSpaceID: 1)],
                   memberships: Dictionary(uniqueKeysWithValues: requests.map { ($0.identity, Set([1])) }))
-        }, notifications: NotificationCenter(), pollInterval: 0)
+        }, notifications: NotificationCenter())
         let domain = "DeskMote.IconRecovery.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -765,7 +765,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
         let store = TaskbarSpaceStore(read: { requests in
             WindowSpaceSnapshot(layouts: ["left": SpaceLayoutSnapshot(orderedSpaceIDs: [1, 2], fullscreenSpaceIDs: [], currentSpaceID: current.withLock { $0 })],
                 memberships: Dictionary(uniqueKeysWithValues: requests.map { ($0.identity, Set([Int($0.identity.windowID)])) }))
-        }, notifications: center, pollInterval: 0)
+        }, notifications: center)
         let domain = "DeskMote.SpaceTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: domain)!
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -807,7 +807,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
         let store = TaskbarSpaceStore(read: { _ in
             reads.withLock { $0 += 1 }
             return response.withLock { $0 }
-        }, notifications: center, pollInterval: 0)
+        }, notifications: center)
         store.start(snapshots: Just(initial).eraseToAnyPublisher())
         defer { store.stop() }
         await waitUntil { reads.withLock { $0 > 0 } }
@@ -827,7 +827,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
         let right = SpaceLayoutSnapshot(orderedSpaceIDs: [10, 11], fullscreenSpaceIDs: [], currentSpaceID: 10)
         let response = Mutex(WindowSpaceSnapshot(layouts: ["left": left, "right": right], memberships: [identity: [11]]))
         let center = NotificationCenter()
-        let store = TaskbarSpaceStore(read: { _ in response.withLock { $0 } }, notifications: center, pollInterval: 0)
+        let store = TaskbarSpaceStore(read: { _ in response.withLock { $0 } }, notifications: center)
         store.start(snapshots: Just(initial).eraseToAnyPublisher())
         defer { store.stop() }
         await waitUntil { store.snapshot.memberships[identity] == [11] }
@@ -858,7 +858,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
         let store = TaskbarSpaceStore(read: { _ in
             reads.withLock { $0 += 1 }
             return layouts[index.withLock { $0 }]
-        }, notifications: center, pollInterval: 0)
+        }, notifications: center)
         store.start(snapshots: Just(DockSnapshot.empty).eraseToAnyPublisher())
         defer { store.stop() }
         await waitUntil { store.snapshot.layouts["left"]?.currentSpaceID == 1 }
@@ -888,7 +888,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
         let store = TaskbarSpaceStore(read: { requests in
             WindowSpaceSnapshot(layouts: ["left": .init(orderedSpaceIDs: [1, 2], fullscreenSpaceIDs: [], currentSpaceID: 1)],
                 memberships: Dictionary(uniqueKeysWithValues: requests.map { ($0.identity, [1]) }))
-        }, notifications: center, pollInterval: 0)
+        }, notifications: center)
         var cancellationAtVisibility: Bool?
         var projectionAtVisibility: Bool?
         var checkingNotification = false
@@ -927,7 +927,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
             }
             if call == 3 { _ = freshRead.wait(timeout: .now() + 3) }
             return .init(layouts: ["left": .init(orderedSpaceIDs: [1, 2], fullscreenSpaceIDs: [], currentSpaceID: call == 1 ? 1 : 2)])
-        }, notifications: NotificationCenter(), pollInterval: 0)
+        }, notifications: NotificationCenter())
         let source = Just(inventory()).eraseToAnyPublisher()
         defer { unread.signal(); freshRead.signal(); store.stop() }
         store.start(snapshots: source)
@@ -1003,7 +1003,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
                 if id == 2 || step == 0 { return [2] }
                 return step == 3 ? [3] : nil
             })
-        }, notifications: center, pollInterval: 0)
+        }, notifications: center)
         let domain = "DeskMote.PartialSpaceTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -1079,7 +1079,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
                     if request.identity.windowID == 2 || call == 1 { return (request.identity, Set([1])) }
                     return call == 3 ? (request.identity, Set([2])) : nil
                 }))
-        }, notifications: NotificationCenter(), pollInterval: 0)
+        }, notifications: NotificationCenter())
         store.start(snapshots: source.eraseToAnyPublisher())
         defer { store.stop() }
         await waitUntil { store.snapshot.memberships.count == 2 }
@@ -1107,7 +1107,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
             calls.withLock { $0.append(Thread.isMainThread) }
             _ = gate.wait(timeout: .now() + 2)
             return WindowSpaceSnapshot(layouts: ["left": SpaceLayoutSnapshot(orderedSpaceIDs: [1], fullscreenSpaceIDs: [], currentSpaceID: 1)])
-        }, notifications: NotificationCenter(), pollInterval: 0)
+        }, notifications: NotificationCenter())
         store.start(snapshots: Just(DockSnapshot.empty).eraseToAnyPublisher())
         await waitUntil { calls.withLock { $0.count } == 1 }
         for _ in 0..<20 { store.refresh() }
@@ -1128,7 +1128,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
         let response = Mutex<WindowSpaceSnapshot?>(WindowSpaceSnapshot(layouts: ["left": SpaceLayoutSnapshot(orderedSpaceIDs: [1, 2], fullscreenSpaceIDs: [], currentSpaceID: 1)]))
         let calls = Mutex(0)
         let store = TaskbarSpaceStore(read: { _ in calls.withLock { $0 += 1 }; return response.withLock { $0 } },
-                                     notifications: NotificationCenter(), pollInterval: 0)
+                                     notifications: NotificationCenter())
         store.start(snapshots: Just(DockSnapshot.empty).eraseToAnyPublisher())
         defer { store.stop() }
         await waitUntil { store.snapshot.layouts["left"]?.currentSpaceID == 1 }
@@ -1151,7 +1151,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
             if call == 1 { _ = gate.wait(timeout: .now() + 2) }
             return WindowSpaceSnapshot(layouts: ["left": SpaceLayoutSnapshot(orderedSpaceIDs: [1, 2], fullscreenSpaceIDs: [], currentSpaceID: call)],
                 memberships: Dictionary(uniqueKeysWithValues: requests.map { ($0.identity, Set([call])) }))
-        }, notifications: NotificationCenter(), pollInterval: 0)
+        }, notifications: NotificationCenter())
         let original = inventory()
         store.start(snapshots: Just(original).eraseToAnyPublisher())
         await waitUntil { calls.withLock { $0 } == 1 }
@@ -1212,7 +1212,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
             }
             return WindowSpaceSnapshot(layouts: layouts, memberships: Dictionary(uniqueKeysWithValues:
                 requests.map { ($0.identity, $0.identity.windowID == 1 ? space : Set([1])) }))
-        }, notifications: NotificationCenter(), pollInterval: 0)
+        }, notifications: NotificationCenter())
         let domain = "DeskMote.DisplayTransferTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: domain)!
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -1328,7 +1328,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
             return .init(layouts: layouts, memberships: Dictionary(uniqueKeysWithValues: requests.map {
                 ($0.identity, $0.displayUUID == "right" ? [11] : [1])
             }))
-        }, notifications: NotificationCenter(), pollInterval: 0)
+        }, notifications: NotificationCenter())
         store.start(snapshots: source.eraseToAnyPublisher())
         defer { store.stop() }
         await waitUntil { store.snapshot.memberships[identity] == [1] }
@@ -1359,7 +1359,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
             return .init(layouts: layouts, memberships: Dictionary(uniqueKeysWithValues: requests.map {
                 ($0.identity, $0.displayUUID == "right" ? [10] : [1])
             }))
-        }, notifications: NotificationCenter(), pollInterval: 0)
+        }, notifications: NotificationCenter())
         store.start(snapshots: source.eraseToAnyPublisher())
         defer { gate.signal(); store.stop() }
         await waitUntil { store.snapshot.memberships[identity] == [1] }
@@ -1541,7 +1541,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
                 memberships: Dictionary(uniqueKeysWithValues: requests.map {
                     ($0.identity, $0.displayUUID == "right" ? [10] : [1])
                 }))
-        }, notifications: NotificationCenter(), pollInterval: 0)
+        }, notifications: NotificationCenter())
         var staleSourcePublished = false
         let snapshots = store.$snapshot.sink { snapshot in
             if snapshot.memberships[moved] == [1] { staleSourcePublished = true }
@@ -1587,7 +1587,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
             return .init(layouts: layouts, memberships: Dictionary(uniqueKeysWithValues: requests.map {
                 ($0.identity, $0.displayUUID == "right" ? [10] : [1])
             }))
-        }, notifications: NotificationCenter(), pollInterval: 0)
+        }, notifications: NotificationCenter())
         store.start(snapshots: source.eraseToAnyPublisher())
         defer { initialRead.signal(); store.stop() }
         await waitUntil { initialReadEntered.withLock { $0 } }
@@ -1629,7 +1629,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
             if attempt == 1 { return .init(layouts: layouts, memberships: [first: [10]]) }
             if allowSecondMembership.wait(timeout: .now() + 8) == .timedOut { timeouts.withLock { $0 += 1 } }
             return .init(layouts: layouts, memberships: [second: [10]])
-        }, notifications: NotificationCenter(), pollInterval: 0)
+        }, notifications: NotificationCenter())
         store.start(snapshots: source.eraseToAnyPublisher(), windowInvalidations: invalidations.eraseToAnyPublisher())
         defer {
             store.stop()
@@ -1676,7 +1676,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
             return .init(layouts: layouts, memberships: Dictionary(uniqueKeysWithValues: requests.map {
                 ($0.identity, $0.identity.windowID == 1 && $0.displayUUID == "right" && available ? [10] : [1])
             }))
-        }, notifications: NotificationCenter(), pollInterval: 0)
+        }, notifications: NotificationCenter())
         let domain = "DeskMote.ParkedTransferTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -1732,7 +1732,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
             calls.withLock { $0 += 1 }
             return WindowSpaceSnapshot(layouts: layouts,
                 memberships: Dictionary(uniqueKeysWithValues: requests.map { ($0.identity, Set([1])) }))
-        }, notifications: NotificationCenter(), pollInterval: 0)
+        }, notifications: NotificationCenter())
         store.start(snapshots: source.eraseToAnyPublisher())
         defer { store.stop() }
         await waitUntil { store.snapshot.memberships.count == 2 }
@@ -1760,7 +1760,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
             let call = calls.withLock { $0 += 1; return $0 }
             return WindowSpaceSnapshot(layouts: layouts,
                 memberships: Dictionary(uniqueKeysWithValues: requests.map { ($0.identity, Set([call == 1 ? 1 : 10])) }))
-        }, notifications: NotificationCenter(), pollInterval: 0)
+        }, notifications: NotificationCenter())
         store.start(snapshots: source.eraseToAnyPublisher())
         defer { store.stop() }
         await waitUntil { store.snapshot.memberships.count == 2 }

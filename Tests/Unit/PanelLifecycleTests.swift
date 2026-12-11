@@ -451,7 +451,7 @@ final class PanelLifecycleTests: XCTestCase {
         var elapsed: TimeInterval = 1
         let order = StripOrderStore(defaults: TaskbarMemoryDefaults(), elapsed: { elapsed })
         let notifications = NotificationCenter()
-        let store = TaskbarSpaceStore(read: { _ in nil }, notifications: notifications, pollInterval: 0)
+        let store = TaskbarSpaceStore(read: { _ in nil }, notifications: notifications)
         let topology = ScreenTopologySnapshot(physicalDisplayCount: 0, identifiedDisplayUUIDs: [], attributionTable: .empty)
         let orchestrator = TaskbarScreenOrchestrator(runtime: runtime, stripOrderStore: order,
             displayTopologyStore: DisplayTopologyStore(initialSnapshot: topology), spaceStore: store,

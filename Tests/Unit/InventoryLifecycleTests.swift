@@ -812,7 +812,7 @@ final class InventoryLifecycleTests: XCTestCase {
             .init(layouts: ["left": .init(orderedSpaceIDs: [1], fullscreenSpaceIDs: [], currentSpaceID: 1),
                             "right": .init(orderedSpaceIDs: [2], fullscreenSpaceIDs: [], currentSpaceID: 2)],
                   memberships: Dictionary(uniqueKeysWithValues: requests.map { ($0.identity, Set([$0.identity.windowID == 1002 ? 2 : 1])) }))
-        }, notifications: NotificationCenter(), pollInterval: 0)
+        }, notifications: NotificationCenter())
         let domain = "DeskMote.FocusLatency.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -3454,7 +3454,7 @@ final class InventoryLifecycleTests: XCTestCase {
         let spaces = TaskbarSpaceStore(read: { requests in
             WindowSpaceSnapshot(layouts: ["left": .init(orderedSpaceIDs: [1], fullscreenSpaceIDs: [], currentSpaceID: 1)],
                 memberships: Dictionary(uniqueKeysWithValues: requests.map { ($0.identity, [1]) }))
-        }, notifications: NotificationCenter(), pollInterval: 0)
+        }, notifications: NotificationCenter())
         let topology = DisplayTopologyStore(initialSnapshot: ScreenTopologySnapshot(
             physicalDisplayCount: 1, identifiedDisplayUUIDs: ["left"], attributionTable: fixture.table))
         let domain = "DeskMote.LaunchInventory.\(UUID().uuidString)"
