@@ -480,33 +480,36 @@ struct AccessibilityWindowActionExecutor: Sendable {
         return false
     }
 
-    func close(_ handle: WindowHandle) -> Bool {
+    func close(_ handle: WindowHandle, recoverHandle: (() -> WindowHandle?)? = nil) -> Bool {
         let localBudget = budget?.limited(to: 0.6)
             ?? OperationReadBudget(maximumDuration: 0.6, cancellation: cancellation)
-        return withBudget(localBudget).closeWithinBudget(handle)
+        let attempt = withBudget(localBudget)
+        if let button = attempt.closeButton(for: handle) {
+            return attempt.pressCloseButton(button, for: handle)
+        }
+        guard isCurrent, budget?.canContinue != false, let replacement = recoverHandle?() else { return false }
+        return close(replacement)
     }
 
-    private func closeWithinBudget(_ handle: WindowHandle) -> Bool {
-        guard let budget else { return false }
-        var attempts = 0
+    private func closeButton(for handle: WindowHandle) -> AXUIElement? {
+        guard let budget else { return nil }
         repeat {
-            guard canAct(on: handle), prepare(handle.element) else { return false }
-            attempts += 1
-            var raw: CFTypeRef?
-            let readError: AXError
-            (readError, raw) = reader.accessibility.copy(handle.element, kAXCloseButtonAttribute as CFString)
-            if readError == .success, let button = AXWindowReader.validatedElement(raw) {
-                guard canAct(on: handle), prepare(button), canAct(on: handle) else { return false }
-                let pressError = reader.accessibility.perform(button, kAXPressAction as CFString)
-                if pressError == .success { return true }
-                if pressError != .cannotComplete { return false }
-            } else if readError != .cannotComplete {
-                return false
-            }
+            guard canAct(on: handle), prepare(handle.element) else { return nil }
+            let (status, raw) = reader.accessibility.copy(handle.element, kAXCloseButtonAttribute as CFString)
+            if status == .success { return AXWindowReader.validatedElement(raw) }
+            guard status == .cannotComplete else { return nil }
             let wait = min(0.05, budget.remaining)
             if wait > 0 { usleep(useconds_t(wait * 1_000_000)) }
         } while budget.canContinue
-        return false
+        return nil
+    }
+
+    private func pressCloseButton(_ button: AXUIElement, for handle: WindowHandle) -> Bool {
+        guard canAct(on: handle), prepare(button), canAct(on: handle) else { return false }
+        let status = reader.accessibility.perform(button, kAXPressAction as CFString)
+        if status == .success { return true }
+        guard status == .cannotComplete, prepare(handle.element) else { return false }
+        return reader.accessibility.copy(handle.element, kAXRoleAttribute as CFString).0 == .invalidUIElement
     }
 
     fileprivate func isCurrentActiveOwner(_ owner: ApplicationIdentity?) -> Bool {
@@ -1057,18 +1060,13 @@ struct PlatformActionExecutor: WindowActionExecuting {
         case .closeWindow:
             let handoff = beginHandoff(handle: handle, record: record, snapshot: snapshot,
                                        onHandoffTarget: onHandoffTarget, executor: windowExecutor, patience: .close)
-            if windowExecutor.close(handle) {
-                finishHandoff(handoff, executor: windowExecutor)
-                return true
-            }
-            guard windowExecutor.isCurrent else { return false }
-            if hiddenFinder {
+            let closed = windowExecutor.close(handle) {
+                guard hiddenFinder else { return nil }
                 usleep(100_000)
-                if let h = windowExecutor.captureHandle(for: target, attempts: 2, retryIntervalMicroseconds: 100_000) {
-                    return windowExecutor.close(h)
-                }
+                return windowExecutor.captureHandle(for: target, attempts: 2, retryIntervalMicroseconds: 100_000)
             }
-            return false
+            if closed { finishHandoff(handoff, executor: windowExecutor) }
+            return closed
         }
     }
 

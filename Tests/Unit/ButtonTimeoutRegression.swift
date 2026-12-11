@@ -9,6 +9,7 @@ private final class ButtonTimeoutAccessibility: AccessibilityOperations {
         var pressedWithoutTimeout: [String] = []
         var minimized = false
         var pressCount = 0
+        var closeReads = 0
     }
 
     let window = AXElementKey(e: AXUIElementCreateApplication(-421001))
@@ -18,9 +19,16 @@ private final class ButtonTimeoutAccessibility: AccessibilityOperations {
     let cancellationOnRead: OperationCancellation?
     let failButtonTimeout: Bool
     let onButtonRead: @Sendable () -> Void
+    let pressReply: AXError
+    let firstCloseReadFails: Bool
+    let windowRemoved: Bool
 
     init(cancellationOnRead: OperationCancellation? = nil, failButtonTimeout: Bool = false,
+         pressReply: AXError = .success, firstCloseReadFails: Bool = false, windowRemoved: Bool = false,
          onButtonRead: @escaping @Sendable () -> Void = {}) {
+        self.pressReply = pressReply
+        self.firstCloseReadFails = firstCloseReadFails
+        self.windowRemoved = windowRemoved
         self.cancellationOnRead = cancellationOnRead
         self.failButtonTimeout = failButtonTimeout
         self.onButtonRead = onButtonRead
@@ -48,7 +56,16 @@ private final class ButtonTimeoutAccessibility: AccessibilityOperations {
             onButtonRead()
         }
         switch attribute as String {
-        case kAXCloseButtonAttribute: return (.success, closeButton.e)
+        case kAXCloseButtonAttribute:
+            let first = state.withLock { state in
+                state.closeReads += 1
+                return state.closeReads == 1
+            }
+            if first && firstCloseReadFails { return (.cannotComplete, nil) }
+            return (.success, closeButton.e)
+        case kAXRoleAttribute:
+            if windowRemoved && pressCount > 0 { return (.invalidUIElement, nil) }
+            return (.success, kAXWindowRole as CFString)
         case kAXMinimizeButtonAttribute: return (.success, minimizeButton.e)
         case kAXMinimizedAttribute:
             return (.success, state.withLock { $0.minimized } ? kCFBooleanTrue : kCFBooleanFalse)
@@ -69,7 +86,7 @@ private final class ButtonTimeoutAccessibility: AccessibilityOperations {
             if ($0.timeouts[key] ?? 0) <= 0 { $0.pressedWithoutTimeout.append(name) }
             if key == minimizeButton { $0.minimized = true }
         }
-        return .success
+        return pressReply
     }
 }
 
@@ -91,6 +108,28 @@ final class ButtonTimeoutRegressionTests: XCTestCase {
         XCTAssertTrue(executor.close(handle))
         XCTAssertEqual(accessibility.pressCount, 1)
         XCTAssertTrue(accessibility.missingTimeouts.isEmpty, "AXPressAction used an element with no explicit messaging timeout: \(accessibility.missingTimeouts)")
+    }
+
+    func testCloseRetriesTheReadButSendsOnlyOnePress() {
+        let (access, executor, handle) = fixture(accessibility: .init(firstCloseReadFails: true))
+        XCTAssertTrue(executor.close(handle))
+        XCTAssertEqual(access.pressCount, 1)
+    }
+
+    func testTimedOutCloseNeverPressesTheSurvivingButtonAgain() {
+        let (access, executor, handle) = fixture(accessibility: .init(pressReply: .cannotComplete))
+        let closed = executor.close(handle) {
+            XCTFail("Handle recovery must end before a close press")
+            return handle
+        }
+        XCTAssertFalse(closed)
+        XCTAssertEqual(access.pressCount, 1)
+    }
+
+    func testTimedOutCloseRecognizesTheRetiredWindow() {
+        let (access, executor, handle) = fixture(accessibility: .init(pressReply: .cannotComplete, windowRemoved: true))
+        XCTAssertTrue(executor.close(handle))
+        XCTAssertEqual(access.pressCount, 1)
     }
 
     func testMinimizeButtonHasAnExplicitTimeoutBeforePress() {
