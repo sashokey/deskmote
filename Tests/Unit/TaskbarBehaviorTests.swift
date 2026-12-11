@@ -1980,7 +1980,8 @@ final class TaskbarBehaviorTests: XCTestCase {
         let handle = try XCTUnwrap(executor.captureHandleByCGWindowID(1001, pid: -41000, title: nil, bounds: nil))
         let result = executor.minimize(handle)
         XCTAssertFalse(result.success)
-        XCTAssertEqual(result.mechanism, "missing-minimize-button")
+        XCTAssertEqual(desktop.state.withLock { $0.minimizeButtonReads }, 1)
+        XCTAssertEqual(result.verifiedMinimized, false)
         XCTAssertTrue(desktop.state.withLock { $0.writes.isEmpty })
     }
 

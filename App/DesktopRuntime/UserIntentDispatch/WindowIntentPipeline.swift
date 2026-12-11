@@ -39,15 +39,14 @@ final class IntentPipeline {
     }
 
     func registerExecutionResult(intent: UserIntent, request: PlatformActionRequest, success: Bool) {
-        let action = feedbackAction(for: request)
         if success {
             feedbackState.markSucceededImmediatelyIfNeeded(
                 windowID: intent.windowID.rawValue,
-                action: action,
+                action: feedbackAction(for: request),
                 at: monotonicNow()
             )
         } else {
-            feedbackState.markFailed(windowID: intent.windowID.rawValue, action: action, at: monotonicNow())
+            feedbackState.markFailed(windowID: intent.windowID.rawValue, at: monotonicNow())
         }
     }
 
@@ -99,7 +98,7 @@ struct IntentFeedbackState {
         }
     }
 
-    mutating func markFailed(windowID: String, action: UserIntentAction, at timestamp: ContinuousClock.Instant) {
+    mutating func markFailed(windowID: String, at timestamp: ContinuousClock.Instant) {
         update(windowID: windowID, phase: .failure, at: timestamp)
     }
 

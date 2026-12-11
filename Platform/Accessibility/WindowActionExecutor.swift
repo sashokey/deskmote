@@ -173,10 +173,11 @@ struct AccessibilityWindowActionExecutor: Sendable {
         return accepted
     }
 
-    struct ActionExecution {
+    struct MinimizeResult {
         let success: Bool
-        let mechanism: String
         let verifiedMinimized: Bool?
+
+        static let unconfirmed = Self(success: false, verifiedMinimized: nil)
     }
 
     struct WindowTarget {
@@ -313,47 +314,28 @@ struct AccessibilityWindowActionExecutor: Sendable {
         return nil
     }
 
-    func minimize(_ handle: WindowHandle) -> ActionExecution {
+    func minimize(_ handle: WindowHandle) -> MinimizeResult {
         guard budget != nil else {
             return withBudget(OperationReadBudget(maximumDuration: 3, cancellation: cancellation)).minimize(handle)
         }
-        guard canAct(on: handle) else {
-            return ActionExecution(success: false, mechanism: "stale-target", verifiedMinimized: nil)
-        }
+        guard canAct(on: handle) else { return .unconfirmed }
 
-        if setMinimized(true, for: handle) {
-            let verified = reader.boolAttribute(kAXMinimizedAttribute as CFString, from: handle.element)
-            if verified == true {
-                return ActionExecution(
-                    success: true,
-                    mechanism: "set-minimized-attribute",
-                    verifiedMinimized: verified
-                )
-            }
+        if setMinimized(true, for: handle),
+           reader.boolAttribute(kAXMinimizedAttribute as CFString, from: handle.element) == true {
+            return MinimizeResult(success: true, verifiedMinimized: true)
         }
 
         guard let button = minimizeButton(for: handle) else {
             let verified = reader.boolAttribute(kAXMinimizedAttribute as CFString, from: handle.element)
-            return ActionExecution(
-                success: verified == true,
-                mechanism: "missing-minimize-button",
-                verifiedMinimized: verified
-            )
+            return MinimizeResult(success: verified == true, verifiedMinimized: verified)
         }
 
-        guard canAct(on: handle), prepare(button), canAct(on: handle) else {
-            return ActionExecution(success: false, mechanism: "stale-target", verifiedMinimized: nil)
-        }
+        guard canAct(on: handle), prepare(button), canAct(on: handle) else { return .unconfirmed }
         let reply = reader.accessibility.perform(button, kAXPressAction as CFString)
-        guard isCurrent, budget?.canContinue != false else {
-            return ActionExecution(success: false, mechanism: "press-minimize-button-failed", verifiedMinimized: nil)
-        }
+        guard isCurrent, budget?.canContinue != false else { return .unconfirmed }
         let verified = reader.boolAttribute(kAXMinimizedAttribute as CFString, from: handle.element)
-        return ActionExecution(
-            success: (reply == .success || reply == .cannotComplete) && verified == true && isCurrent,
-            mechanism: "press-minimize-button",
-            verifiedMinimized: verified
-        )
+        return MinimizeResult(success: (reply == .success || reply == .cannotComplete) && verified == true && isCurrent,
+                              verifiedMinimized: verified)
     }
 
     func activate(

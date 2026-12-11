@@ -59,7 +59,7 @@ final class IntentFeedbackStateRetentionTests: XCTestCase {
         let start = ContinuousClock.now
         state.begin(windowID: windowID, action: .minimize, at: start)
 
-        state.markFailed(windowID: windowID, action: .minimize, at: start + .milliseconds(50))
+        state.markFailed(windowID: windowID, at: start + .milliseconds(50))
         XCTAssertEqual(state.entriesByWindowID[windowID]?.phase, .failure)
 
         state.reconcile(snapshot: snapshot(status: .minimized), now: start + .milliseconds(400))
