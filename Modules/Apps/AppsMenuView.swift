@@ -1422,10 +1422,15 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
 
     private func launchPinned(_ app: AppsMenuApplication, from button: AppsMenuButton) {
         guard store.catalogSnapshot?.matchesPinnedTarget(app) == true else { return }
-        launch(app, from: button)
+        openApplication(app, from: button)
     }
 
     private func launch(_ app: AppsMenuApplication, from button: AppsMenuButton) {
+        guard store.catalogSnapshot?.all?.contains(where: { $0.id == app.id && $0.url == app.url }) == true else { return }
+        openApplication(app, from: button)
+    }
+
+    private func openApplication(_ app: AppsMenuApplication, from button: AppsMenuButton) {
         completeAppSelection(from: button) { store.launch(app, intent: .foreground) }
     }
 
@@ -1658,7 +1663,7 @@ extension AppsMenuView: AppsRunningFooterDelegate {
         let button = AppsMenuButton(title: title, buttonTransition: buttonTransition, style: .running) { [weak self] button in
             guard let self, acceptsMenuActions, let content = footer.content(for: key, button: button) else { return }
             if let manager = content.fileManager {
-                launch(manager, from: button)
+                openApplication(manager, from: button)
             } else if let process = content.process, !process.isTerminated {
                 completeAppSelection(from: button) { store.reopen(process) }
             }

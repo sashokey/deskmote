@@ -2756,6 +2756,30 @@ final class AppsMenuViewTests: XCTestCase {
         XCTAssertEqual(fixture.store.pins.first?.id, folder)
     }
 
+    func testSearchCannotLaunchARemovedApplicationAfterSharedRefresh() async throws {
+        var now = ContinuousClock.now
+        var opened: [URL] = []
+        var dismissed = false
+        let fixture = try makeCatalog(names: ["Old"], catalogNow: { now },
+                                      openApplication: { url, _ in opened.append(url) })
+        defer { fixture.cleanUp() }
+        let catalog = await fixture.store.loadCatalog()
+        let old = try XCTUnwrap(catalog.all?.first)
+        let frame = CGRect(x: 0, y: 0, width: 642, height: 676)
+        let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
+            frame: frame, store: fixture.store, reduceMotion: { true }) { dismissed = true }
+        view.prepareForPresentation(size: frame.size)
+        try editSearch("old", in: view)
+        let target = try XCTUnwrap(button("Old", in: view))
+        try FileManager.default.moveItem(at: old.url, to: old.url.appendingPathExtension("disabled"))
+        now += .seconds(6)
+        let refreshed = await fixture.store.loadCatalog()
+        XCTAssertEqual(refreshed.all, [])
+        target.performClick(nil)
+        XCTAssertTrue(opened.isEmpty)
+        XCTAssertFalse(dismissed)
+    }
+
     func testSearchRefreshRebindsSameIdentityWithNewURL() async throws {
         var now = ContinuousClock.now
         var opened: [URL] = []
