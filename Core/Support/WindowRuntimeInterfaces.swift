@@ -29,6 +29,7 @@ protocol WindowInventoryTracking: AnyObject {
     func stop()
     func refreshFrontmostWindow()
     func acceptOnScreenInventory(_ snapshot: AppTrackerCGWindowSnapshot, capturedAt: ContinuousClock.Instant)
+    func acceptBorderlessFrame(_ frame: CGRect?, for target: WindowActionIdentity, capturedAt: ContinuousClock.Instant)
     func resetOnScreenInventory()
     func acceptRestoredWindowFocus(_ focus: WindowFocusConfirmation, target: WindowActionIdentity)
 }
@@ -37,6 +38,7 @@ extension WindowInventoryTracking {
     var windowSpaceInvalidations: AnyPublisher<CGWindowID, Never> { Empty().eraseToAnyPublisher() }
     func refreshFrontmostWindow() {}
     func acceptOnScreenInventory(_ snapshot: AppTrackerCGWindowSnapshot, capturedAt: ContinuousClock.Instant) {}
+    func acceptBorderlessFrame(_ frame: CGRect?, for target: WindowActionIdentity, capturedAt: ContinuousClock.Instant) {}
     func resetOnScreenInventory() {}
     func acceptRestoredWindowFocus(_ focus: WindowFocusConfirmation, target: WindowActionIdentity) {}
 }

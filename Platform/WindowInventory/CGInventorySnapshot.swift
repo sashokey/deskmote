@@ -66,29 +66,58 @@ final class OnScreenWindowPoller {
     private let queue = DispatchQueue(label: "io.github.sashokey.deskmote.window-snapshot", qos: .utility)
     private let capture: @Sendable () -> OnScreenWindowSnapshot?
     private let parents: @Sendable (Set<CGWindowID>) -> [CGWindowID: CGWindowID]
+    private let readWindow: @Sendable (CGWindowID) -> [[String: Any]]?
     private let schedule: Schedule
     private var run: Run?
     private var cancel: (@Sendable () -> Void)?
 
     init(capture: @escaping @Sendable () -> OnScreenWindowSnapshot? = OnScreenWindowSnapshot.capture,
          parents: @escaping @Sendable (Set<CGWindowID>) -> [CGWindowID: CGWindowID] = NativeWindowParentReader.parents,
+         readWindow: @escaping @Sendable (CGWindowID) -> [[String: Any]]? = { NativeWindowSystem().windowDescriptions(for: [$0]) },
          schedule: @escaping Schedule = OnScreenWindowPoller.scheduleTicks) {
         self.capture = capture
         self.parents = parents
+        self.readWindow = readWindow
         self.schedule = schedule
     }
 
     func start(receive: @escaping @Sendable (Sample) -> Void) {
+        startPolling { [capture, parents] capturedAt in
+            let windows = capture()
+            let inventory = windows?.inventory(capturedAt: capturedAt, parents: parents) ?? .failed
+            return Sample(capturedAt: capturedAt, windows: windows, inventory: inventory)
+        } receive: { sample, _ in receive(sample) }
+    }
+
+    func watchWindow(_ id: CGWindowID, pid: pid_t, frame: CGRect,
+                     onChange: @escaping @Sendable (CGRect?, ContinuousClock.Instant) -> Void) {
+        startPolling { [readWindow] _ -> CGRect? in
+            guard let rows = readWindow(id), rows.count <= 1 else { return frame }
+            guard let row = rows.first else { return nil }
+            guard nativeWindowNumber(in: row) == id, let owner = row[kCGWindowOwnerPID as String] as? Int,
+                  let layer = row[kCGWindowLayer as String] as? Int else { return frame }
+            guard owner == pid, layer == 0, row[kCGWindowIsOnscreen as String] as? Bool != false,
+                  row[kCGWindowAlpha as String] as? Double != 0 else { return nil }
+            guard let bounds = row[kCGWindowBounds as String] as? NSDictionary,
+                  let current = CGRect(dictionaryRepresentation: bounds), WindowFrameMatchPolicy.isValid(current)
+            else { return frame }
+            return current
+        } receive: { current, capturedAt in
+            if current != frame { onChange(current, capturedAt) }
+        }
+    }
+
+    private func startPolling<Value: Sendable>(capture: @escaping @Sendable (ContinuousClock.Instant) -> Value,
+                                               receive: @escaping @Sendable (Value, ContinuousClock.Instant) -> Void) {
         guard cancel == nil else { return }
         let run = Run()
         self.run = run
-        cancel = schedule(queue) { [capture, parents] in
+        cancel = schedule(queue) {
             guard run.isActive.withLock({ $0 }) else { return }
             let capturedAt = ContinuousClock.now
-            let windows = capture()
-            let inventory = windows?.inventory(capturedAt: capturedAt, parents: parents) ?? .failed
+            let value = capture(capturedAt)
             guard run.isActive.withLock({ $0 }) else { return }
-            receive(Sample(capturedAt: capturedAt, windows: windows, inventory: inventory))
+            receive(value, capturedAt)
         }
     }
 

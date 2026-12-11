@@ -277,6 +277,10 @@ final class AppRuntime: ObservableObject {
 
     func resetOnScreenInventory() { tracker.resetOnScreenInventory() }
 
+    func acceptBorderlessFrame(_ frame: CGRect?, for target: WindowActionIdentity, capturedAt: ContinuousClock.Instant) {
+        tracker.acceptBorderlessFrame(frame, for: target, capturedAt: capturedAt)
+    }
+
     func registerUtilityWindow(_ window: NSWindow) { utilityWindows.register(window) }
 
     var hasRegisteredUtilityWindows: Bool { utilityWindows.hasLiveWindows }

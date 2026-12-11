@@ -14,17 +14,33 @@ final class TaskbarScreenOrchestrator: NSObject {
         let coordinator: PanelCoordinator
     }
 
+    private struct BorderlessWindow: Equatable {
+        let target: WindowActionIdentity
+        let frame: CGRect
+        let display: String
+    }
+
+    private enum PollingMode: Equatable {
+        case visible
+        case borderless(BorderlessWindow)
+    }
+
     private struct PanelDisplayState: Equatable {
         let primary: String?
-        let borderlessFullscreen: String?
+        let borderlessWindow: BorderlessWindow?
 
         init(snapshot: DockSnapshot, table: WindowDisplayAttribution.Table) {
             primary = table.primaryUUID
-            let frame = snapshot.windows.values.first {
+            let game = snapshot.windows.values.first {
                 $0.status == .active && $0.bundleIdentifier == BorderlessFullscreenGame.bundleIdentifier
                     && $0.borderlessFullscreenFrame != nil
-            }?.borderlessFullscreenFrame
-            borderlessFullscreen = BorderlessFullscreenGame.display(for: frame, in: table)
+            }
+            if let game, let frame = game.borderlessFullscreenFrame,
+               let display = BorderlessFullscreenGame.display(for: frame, in: table) {
+                borderlessWindow = BorderlessWindow(target: game.actionIdentity, frame: frame, display: display)
+            } else {
+                borderlessWindow = nil
+            }
         }
     }
 
@@ -50,7 +66,8 @@ final class TaskbarScreenOrchestrator: NSObject {
     var windowAdjustmentAllowed: () -> Bool = { true }
     private let windowPoller: OnScreenWindowPoller?
     private var windowHeightFallback: WindowHeightFallback?
-    private var windowPollingStartedAt: ContinuousClock.Instant?
+    private var windowPolling: (mode: PollingMode, startedAt: ContinuousClock.Instant)?
+    private var borderlessWatch: BorderlessWindow?
     private var windowHeightPollingStopped = false
     private var heightPollingReconciliationScheduled = false
     private let windowAdjustmentDisplays: (() -> [WindowAdjustmentDisplay])?
@@ -389,28 +406,45 @@ final class TaskbarScreenOrchestrator: NSObject {
     private func reconcileWindowHeightPolling() {
         guard started, !isSuspended, !windowHeightPollingStopped, let windowPoller else { return }
         if units.contains(where: { $0.coordinator.panelsAreVisible }) {
-            guard windowPollingStartedAt == nil else { return }
-            windowHeightFallback?.start()
-            windowPollingStartedAt = .now
-            windowPoller.start { [weak self, windowHeightFallback] sample in
-                DispatchQueue.main.sync { self?.acceptWindowSample(sample) }
-                windowHeightFallback?.accept(sample)
-            }
-        } else if !units.contains(where: { $0.coordinator.hasPendingPanelShow }) {
+            guard windowPolling?.mode != .visible else { return }
             stopWindowPolling()
+            windowHeightFallback?.start()
+            windowPolling = (.visible, .now)
+            windowPoller.start { [weak self, windowHeightFallback] sample in
+                let accepted = DispatchQueue.main.sync { self?.acceptWindowSample(sample) == true }
+                if accepted { windowHeightFallback?.accept(sample) }
+            }
+            return
+        }
+        guard !units.contains(where: { $0.coordinator.hasPendingPanelShow }) else { return }
+        guard let watch = borderlessWatch, let id = watch.target.cgWindowID, !spaceStore.isAwaitingPanelLayout else {
+            stopWindowPolling()
+            return
+        }
+        guard windowPolling?.mode != .borderless(watch) else { return }
+        stopWindowPolling()
+        windowPolling = (.borderless(watch), .now)
+        windowPoller.watchWindow(id, pid: watch.target.pid, frame: watch.frame) { [weak self] frame, capturedAt in
+            DispatchQueue.main.sync {
+                guard let self, let polling = self.windowPolling, polling.mode == .borderless(watch),
+                      self.borderlessWatch == watch, capturedAt >= polling.startedAt else { return }
+                self.runtime.acceptBorderlessFrame(frame, for: watch.target, capturedAt: capturedAt)
+            }
         }
     }
 
-    private func acceptWindowSample(_ sample: OnScreenWindowPoller.Sample) {
-        guard let startedAt = windowPollingStartedAt, sample.capturedAt >= startedAt,
-              units.contains(where: { $0.coordinator.panelsAreVisible }) else { return }
+    private func acceptWindowSample(_ sample: OnScreenWindowPoller.Sample) -> Bool {
+        guard let windowPolling, windowPolling.mode == .visible, sample.capturedAt >= windowPolling.startedAt,
+              units.contains(where: { $0.coordinator.panelsAreVisible }) else { return false }
         runtime.acceptOnScreenInventory(sample.inventory, capturedAt: sample.capturedAt)
+        return true
     }
 
     private func stopWindowPolling() {
-        guard windowPollingStartedAt != nil else { return }
-        windowPollingStartedAt = nil
+        guard let mode = windowPolling?.mode else { return }
+        windowPolling = nil
         windowPoller?.stop()
+        guard mode == .visible else { return }
         windowHeightFallback?.stop()
         runtime.resetOnScreenInventory()
     }
@@ -430,6 +464,8 @@ final class TaskbarScreenOrchestrator: NSObject {
         spaceStore.activeSpaceChanges.sink { [weak self] _ in
             guard let self else { return }
             self.windowHeightFallback?.invalidatePendingWork()
+            self.borderlessWatch = nil
+            self.scheduleWindowHeightPollingReconciliation()
             self.units.forEach { $0.coordinator.spaceWillChange() }
         }.store(in: &spaceSubscriptions)
         spaceStore.desktopReturns.sink { [weak self] _ in
@@ -439,6 +475,7 @@ final class TaskbarScreenOrchestrator: NSObject {
 
     private func applySpaceLayouts(_ layouts: TaskbarSpaceStore.Layouts, displays: PanelDisplayState) {
         guard started, !isSuspended else { return }
+        var watch: BorderlessWindow?
         for unit in units {
             let key = unit.key ?? displays.primary
             let local = key.flatMap { layouts[$0] }
@@ -449,9 +486,14 @@ final class TaskbarScreenOrchestrator: NSObject {
                 continue
             }
             let fullscreen = layout.fullscreenSpaceIDs.contains(layout.currentSpaceID)
-            let borderless = key.map { $0 == displays.borderlessFullscreen } ?? false
+            let borderless = key.map { $0 == displays.borderlessWindow?.display } ?? false
+            if borderless, !fullscreen, unit.coordinator.dockPanel != nil { watch = displays.borderlessWindow }
             unit.coordinator.applySpaceFullscreen(fullscreen || borderless,
                                                    source: borderless && !fullscreen ? "borderless-fullscreen" : "space-layout")
+        }
+        if borderlessWatch != watch {
+            borderlessWatch = watch
+            scheduleWindowHeightPollingReconciliation()
         }
     }
 

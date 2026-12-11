@@ -1533,6 +1533,18 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         probeNewOnScreenWindows(in: snapshot)
     }
 
+    func acceptBorderlessFrame(_ frame: CGRect?, for target: WindowActionIdentity, capturedAt: ContinuousClock.Instant) {
+        guard work.isActive, isInCurrentOverlapEpoch(capturedAt), let id = target.cgWindowID,
+              let record = snapshot.windows[target.windowID], record.actionIdentity == target,
+              record.status == .active, record.bundleIdentifier == BorderlessFullscreenGame.bundleIdentifier,
+              let app = apps[target.pid], app.processGeneration == target.processGeneration,
+              var seat = app.windowsByID[id], seat.token == target.groupID,
+              seat.actionTarget?.id == target.targetID, seat.borderlessFullscreenFrame != nil,
+              updateBorderlessFullscreen(in: &seat, frame: frame, at: capturedAt) else { return }
+        apps[target.pid]?.windowsByID[id] = seat
+        rebuildSnapshot(onScreenCGIDs: lastOnScreenCGIDs)
+    }
+
     func resetOnScreenInventory() {
         lastOnScreenPollAt = nil
         pendingCGDisplayKeys.removeAll()

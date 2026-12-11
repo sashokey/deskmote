@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Combine
 import Synchronization
 import XCTest
 
@@ -440,6 +441,136 @@ final class WindowHeightFallbackTests: XCTestCase {
                 DispatchQueue.main.async { continuation.resume() }
             }
         }
+    }
+
+    @MainActor
+    private final class GameInventory: WindowInventoryTracking {
+        let tracker: AppTracker
+        var snapshots: AnyPublisher<DockSnapshot, Never> { tracker.snapshots }
+
+        init(display: String, frame: CGRect, table: WindowDisplayAttribution.Table) {
+            tracker = AppTracker(cgSnapshotProvider: { .failed }, frontmostPIDProvider: { 42 },
+                displayTableProvider: { table }, workspaceNotifications: NotificationCenter())
+            let seat = WindowEntry(cgWindowID: 73, token: "game", title: "Game", bounds: frame,
+                isMinimized: false, isFocused: true, everSeenVisible: true, displayUUID: display)
+            tracker.installFixtureForTesting(AppEntry(pid: 42, bundleIdentifier: BorderlessFullscreenGame.bundleIdentifier,
+                appName: "Game", activationPolicy: .regular, executablePath: nil, windowsByID: [73: seat],
+                windowOrder: [73], isHidden: false, processGeneration: ProcessGeneration(timeval(tv_sec: 1, tv_usec: 2))))
+            tracker.rebuildSnapshotForTesting(onScreenCGIDs: [73])
+        }
+
+        func start() {}
+        func stop() { tracker.stop() }
+        func resetOnScreenInventory() { tracker.resetOnScreenInventory() }
+        func acceptOnScreenInventory(_ snapshot: AppTrackerCGWindowSnapshot, capturedAt: ContinuousClock.Instant) {
+            tracker.acceptOnScreenInventory(snapshot, capturedAt: capturedAt)
+        }
+        func acceptBorderlessFrame(_ frame: CGRect?, for target: WindowActionIdentity, capturedAt: ContinuousClock.Instant) {
+            tracker.acceptBorderlessFrame(frame, for: target, capturedAt: capturedAt)
+        }
+    }
+
+    func testBorderlessGameReleasesLastPanelOnResizeWithoutFullPollOrHeightAdjustment() async throws {
+        _ = NSApplication.shared
+        let screen = try XCTUnwrap(NSScreen.screens.first)
+        let display = try XCTUnwrap(DisplayIdentity.uuidString(for: screen))
+        let full = CGRect(origin: .zero, size: screen.frame.size)
+        let small = full.insetBy(dx: 80, dy: 80)
+        let topology = ScreenTopologySnapshot(physicalDisplayCount: 1, identifiedDisplayUUIDs: [display],
+            attributionTable: .init(displays: [.init(uuid: display, cgFrame: full)], primaryUUID: display))
+        let inventory = GameInventory(display: display, frame: small, table: topology.attributionTable)
+        let runtime = AppRuntime(tracker: inventory)
+        let spaceStore = TaskbarSpaceStore(read: { _ in
+            .init(layouts: [display: .init(orderedSpaceIDs: [1], fullscreenSpaceIDs: [], currentSpaceID: 1)])
+        }, notifications: NotificationCenter())
+        let fixture = Fixture(startImmediately: false)
+        let captures = Mutex(0)
+        let probes = Mutex<[CGWindowID]>([])
+        let observed = Mutex<CGRect?>(full)
+        let poller = OnScreenWindowPoller(capture: {
+            captures.withLock { $0 += 1 }
+            return .init(windows: [.init(windowID: 73, pid: 42, layer: 0, bounds: full)])
+        }, parents: { _ in [73: 0] }, readWindow: { id in
+            probes.withLock { $0.append(id) }
+            guard let frame = observed.withLock({ $0 }) else { return nil }
+            return [[kCGWindowNumber as String: id, kCGWindowOwnerPID as String: 42,
+                     kCGWindowLayer as String: 0, kCGWindowIsOnscreen as String: true,
+                     kCGWindowBounds as String: frame.dictionaryRepresentation]]
+        }, schedule: fixture.clock.install)
+        let orchestrator = TaskbarScreenOrchestrator(runtime: runtime,
+            stripOrderStore: StripOrderStore(defaults: TaskbarMemoryDefaults()),
+            displayTopologyStore: DisplayTopologyStore(initialSnapshot: topology), spaceStore: spaceStore,
+            topologySnapshotProvider: { topology }, startCoordinator: { controller in
+                controller.dockPanel = PanelLifecycleTests.DetachedDockPanel(
+                    contentRect: TaskbarMetrics.panelFrame(on: screen.frame),
+                    styleMask: .borderless, backing: .buffered, defer: true)
+                return true
+            }, windowPoller: poller, makeHeightFallback: { _ in fixture.controller })
+        defer { orchestrator.suspendAndRelease(); runtime.stop() }
+        runtime.start()
+        orchestrator.start()
+        let panel = try XCTUnwrap(orchestrator.units.first?.coordinator)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !panel.panelsAreVisible, ContinuousClock.now < deadline { await Task.yield() }
+        await Self.flushPanelChanges()
+        XCTAssertTrue(panel.panelsAreVisible)
+        await fixture.tick()
+        await Self.flushPanelChanges()
+        XCTAssertFalse(panel.panelsAreVisible)
+        let mouseReads = fixture.inputs.withLock { $0.leftMouseButtonReads }
+        await fixture.tick()
+        observed.withLock { $0 = nil }
+        await fixture.tick()
+        XCTAssertFalse(panel.panelsAreVisible)
+        observed.withLock { $0 = small }
+        await fixture.tick()
+        await Self.flushPanelChanges()
+        XCTAssertEqual(probes.withLock { $0 }, [73, 73, 73])
+        XCTAssertEqual(captures.withLock { $0 }, 1)
+        XCTAssertEqual(fixture.inputs.withLock { $0.leftMouseButtonReads }, mouseReads)
+        XCTAssertTrue(panel.panelsAreVisible)
+
+        await fixture.tick()
+        await Self.flushPanelChanges()
+        XCTAssertEqual(captures.withLock { $0 }, 2)
+        XCTAssertFalse(panel.panelsAreVisible)
+        var app = try XCTUnwrap(inventory.tracker.fixtureAppForTesting(pid: 42))
+        app.windowsByID[73]?.isFocused = false
+        inventory.tracker.installFixtureForTesting(app)
+        inventory.tracker.rebuildSnapshotForTesting(onScreenCGIDs: [73])
+        await Self.flushPanelChanges()
+        XCTAssertTrue(panel.panelsAreVisible)
+        await fixture.tick()
+        XCTAssertEqual(captures.withLock { $0 }, 3)
+        XCTAssertEqual(probes.withLock { $0 }.count, 3)
+        orchestrator.stopWindowHeightPolling()
+        await fixture.tick()
+        XCTAssertEqual(captures.withLock { $0 }, 3)
+    }
+
+    func testBorderlessWatchUsesGeometryWhenVisibilityIsOmittedAndHonorsExplicitAbsence() async {
+        let clock = Clock()
+        let full = Self.full
+        let restored = Self.clear
+        let changes = Mutex<[CGRect?]>([])
+        let sample = Mutex((frame: full, visible: Optional<Bool>.none))
+        let poller = OnScreenWindowPoller(capture: { XCTFail("Unexpected full capture"); return nil },
+            readWindow: { id in
+                let current = sample.withLock { $0 }
+                var row: [String: Any] = [kCGWindowNumber as String: id, kCGWindowOwnerPID as String: 42,
+                    kCGWindowLayer as String: 0, kCGWindowBounds as String: current.frame.dictionaryRepresentation]
+                row[kCGWindowIsOnscreen as String] = current.visible
+                return [row]
+            }, schedule: clock.install)
+        defer { poller.stop() }
+        poller.watchWindow(73, pid: 42, frame: full) { frame, _ in changes.withLock { $0.append(frame) } }
+        await clock.tick()
+        XCTAssertTrue(changes.withLock { $0.isEmpty })
+        sample.withLock { $0.frame = restored }
+        await clock.tick()
+        sample.withLock { $0 = (full, false) }
+        await clock.tick()
+        XCTAssertEqual(changes.withLock { $0 }, [restored, nil])
     }
 
     func testHeightPollingTracksAggregatePanelVisibility() async throws {
