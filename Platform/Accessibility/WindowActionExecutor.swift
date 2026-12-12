@@ -651,9 +651,24 @@ struct AccessibilityWindowActionExecutor: Sendable {
         return verdict
     }
 
+    fileprivate func sourceAllowsTransfer(_ source: WindowHandle) -> Bool {
+        guard isCurrent, let remaining = budget?.remaining, remaining > 0 else { return false }
+        let focus = reader.focusedWindowRead(forPID: source.pid, messagingTimeout: min(0.025, remaining / 2),
+                                             cancellation: cancellation)
+        guard isCurrent, budget?.canContinue == true else { return false }
+        switch focus.result {
+        case .none: return true
+        case .unread: return false
+        case .window(let id):
+            return id == source.cgWindowID && focus.windowElement == AXElementKey(e: source.element)
+        }
+    }
+
     func focusAfterHandoff(pid: pid_t, windowID: CGWindowID, element: AXUIElement?,
                            stillRelevant: () -> Bool) -> Bool {
-        func authorized() -> Bool { canAct(pid: pid, windowID: windowID, element: element) && stillRelevant() }
+        func authorized() -> Bool {
+            isCurrent && stillRelevant() && canAct(pid: pid, windowID: windowID, element: element)
+        }
         guard authorized() else { return false }
         let switched = focusBackend.setFrontmost(pid: pid, windowID: windowID, mode: Self.kCPSNoWindows)
         guard switched || activateApplicationViaAccessibility(pid: pid, authorized: authorized) else { return false }
@@ -1068,26 +1083,36 @@ struct PlatformActionExecutor: WindowActionExecuting {
     }
 
     private struct Handoff {
-        let sourcePID: pid_t
+        let source: AccessibilityWindowActionExecutor.WindowHandle
+        let sourceGeneration: ProcessGeneration?
         let pid: pid_t
         let windowID: CGWindowID
         let element: AXUIElement?
 
-        func isRelevant(in system: any WindowSystemAccess) -> Bool {
+        func isRelevant(in system: any WindowSystemAccess, executor: AccessibilityWindowActionExecutor) -> Bool {
+            guard sourceStillAllowsTransfer(in: system, executor: executor), destinationIsVisible(in: system) else { return false }
+            let current = system.frontmostPID()
+            return current == nil || current == source.pid || current == pid
+        }
+
+        private func sourceStillAllowsTransfer(in system: any WindowSystemAccess,
+                                               executor: AccessibilityWindowActionExecutor) -> Bool {
+            let foreground = system.frontmostPID()
+            if foreground == pid { return true }
+            guard foreground == nil || foreground == source.pid else { return false }
+            if system.app(source.pid)?.isTerminated == true { return foreground == nil }
+            guard let sourceGeneration, system.generation(source.pid) == sourceGeneration else { return false }
+            return executor.sourceAllowsTransfer(source)
+        }
+
+        private func destinationIsVisible(in system: any WindowSystemAccess) -> Bool {
             guard let app = system.app(pid), !app.isTerminated, !app.isHidden,
                   let rows = system.windowDescriptions(for: [windowID]), rows.count == 1, let row = rows.first,
                   WindowCommandIdentity.ownerPID(for: windowID, in: rows) == pid,
                   row[kCGWindowLayer as String] as? Int == 0 else { return false }
-            let key = kCGWindowIsOnscreen as String
-            if let value = row[key] {
-                guard value as? Bool == true else { return false }
-            } else {
-                let snapshot = AppTrackerCGWindowSnapshot.capture(windowID: windowID, system: system, descriptions: rows)
-                guard snapshot.ownerPIDByWindowID[windowID] == pid,
-                      snapshot.onScreenWindowIDs.contains(windowID) else { return false }
-            }
-            guard let foreground = system.frontmostPID() else { return true }
-            return foreground == sourcePID || foreground == pid
+            if let value = row[kCGWindowIsOnscreen as String] { return value as? Bool == true }
+            let snapshot = AppTrackerCGWindowSnapshot.capture(windowID: windowID, system: system, descriptions: rows)
+            return snapshot.ownerPIDByWindowID[windowID] == pid && snapshot.onScreenWindowIDs.contains(windowID)
         }
     }
 
@@ -1123,17 +1148,19 @@ struct PlatformActionExecutor: WindowActionExecuting {
             onHandoffTarget?(windowID)
             guard windowExecutor.canSwitchForHandoff(to: candidate, windowID: wid, element: element,
                                                      from: handle, original: record) else { return nil }
-            return Handoff(sourcePID: record.pid, pid: pid, windowID: wid, element: element)
+            return Handoff(source: handle, sourceGeneration: record.processGeneration,
+                           pid: pid, windowID: wid, element: element)
         }
     }
 
     private func finishHandoff(_ handoff: Handoff?, executor windowExecutor: AccessibilityWindowActionExecutor) {
         guard let handoff, windowExecutor.isCurrent else { return }
+        func stillRelevant() -> Bool { handoff.isRelevant(in: system, executor: windowExecutor) }
         if windowExecutor.focusAfterHandoff(pid: handoff.pid, windowID: handoff.windowID,
-                                           element: handoff.element, stillRelevant: { handoff.isRelevant(in: system) }) { return }
+                                            element: handoff.element, stillRelevant: stillRelevant) { return }
         guard windowExecutor.isCurrent else { return }
         usleep(Self.postMinimizeActivateDelayMicroseconds)
-        guard handoff.isRelevant(in: system) else { return }
+        guard stillRelevant() else { return }
         _ = windowExecutor.activateApplication(pid: handoff.pid, windowID: handoff.windowID, element: handoff.element)
     }
 

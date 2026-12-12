@@ -2851,6 +2851,52 @@ extension TaskbarBehaviorTests {
 }
 
 extension TaskbarBehaviorTests {
+    func testNewlyFocusedSiblingWinsDuringMinimizeOrClose() {
+        for command in [PlatformActionRequest.ActionKind.minimizeWindow, .closeWindow] {
+            let desktop = BehaviorDesktop()
+            let focusSibling: @Sendable () -> Void = { [weak desktop] in
+                desktop?.state.withLock {
+                    $0.windows[1002]?.status = .active
+                    $0.focused = 1002
+                }
+            }
+            desktop.state.withLock {
+                $0.windows[1002]?.status = .minimized
+                $0.commandDenial = { _, _ in false }
+                $0.afterAttributeWrite = { _, _ in focusSibling() }
+                $0.afterClosePublished = focusSibling
+            }
+            desktop.publish()
+            let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop), system: desktop, focusBackend: desktop)
+            XCTAssertTrue(executor.execute(.init(kind: command, windowID: .init(rawValue: "editor-a")),
+                snapshot: desktop.values.value, forcedMinimizedPrior: false, cancellation: OperationCancellation(),
+                onHandoffTarget: nil))
+            XCTAssertEqual(desktop.state.withLock { $0.focused }, 1002)
+            XCTAssertFalse(desktop.state.withLock { $0.commandCalls.contains(.focus(2001)) })
+            XCTAssertTrue(desktop.state.withLock { $0.activationAttempts.isEmpty })
+        }
+    }
+
+    func testHandoffDistinguishesMissingSourceFocusFromUnreadableFocus() {
+        for unread in [false, true] {
+            let desktop = BehaviorDesktop()
+            desktop.state.withLock {
+                $0.windows[1002]?.status = .minimized
+                $0.afterAttributeWrite = { [weak desktop] _, _ in
+                    desktop?.state.withLock {
+                        $0.frontmostPIDOverride = -41000
+                        if unread { $0.unreadFocusedWindows.insert(-41000) }
+                    }
+                }
+            }
+            XCTAssertTrue(minimizeEditor(desktop))
+            XCTAssertEqual(desktop.state.withLock { $0.focused == 2001 }, !unread)
+            if unread { XCTAssertTrue(desktop.state.withLock { $0.activationAttempts.isEmpty }) }
+        }
+    }
+}
+
+extension TaskbarBehaviorTests {
     func testDelayedMinimizeButtonAfterIgnoredWriteIsConfirmedWithoutAnotherPress() {
         let desktop = BehaviorDesktop()
         desktop.state.withLock {
@@ -2861,5 +2907,33 @@ extension TaskbarBehaviorTests {
         XCTAssertTrue(minimizeEditor(desktop))
         XCTAssertEqual(desktop.state.withLock { $0.writes }, ["1001:AXMinimized", "1001:press-minimize"])
         XCTAssertEqual(desktop.state.withLock { $0.focused }, 2001)
+    }
+}
+
+extension TaskbarBehaviorTests {
+    func testHandoffRevalidatesDestinationAfterSourceFocusRead() {
+        let desktop = BehaviorDesktop()
+        final class CurrentFocusChange: Sendable { let value = Mutex(false) }
+        let replaced = CurrentFocusChange()
+        desktop.state.withLock {
+            $0.windows[1002]?.status = .minimized
+            $0.commandDenial = { _, _ in false }
+            $0.afterAttributeWrite = { [weak desktop] _, _ in
+                desktop?.state.withLock {
+                    $0.beforeRead = { [weak desktop] name in
+                        guard name == kAXFocusedWindowAttribute as String else { return }
+                        desktop?.state.withLock {
+                            $0.beforeRead = nil
+                            $0.generationsByPID[-42000] = ProcessGeneration(timeval(tv_sec: 99, tv_usec: 2))
+                        }
+                        replaced.value.withLock { $0 = true }
+                    }
+                }
+            }
+        }
+        XCTAssertTrue(minimizeEditor(desktop))
+        XCTAssertTrue(replaced.value.withLock { $0 })
+        XCTAssertFalse(desktop.state.withLock { $0.commandCalls.contains(.focus(2001)) })
+        XCTAssertTrue(desktop.state.withLock { $0.activationAttempts.isEmpty })
     }
 }
