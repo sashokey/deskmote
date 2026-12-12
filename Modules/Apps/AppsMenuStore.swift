@@ -11,22 +11,29 @@ struct AppsMenuCatalog: Equatable, Sendable {
     let installed: [AppsMenuApplication]
     let all: [AppsMenuApplication]?
     let allUnavailable: Bool
-    private let applicationsByID: [String: AppsMenuApplication]
+    private let installedByID: [String: AppsMenuApplication]
+    private let indexedByID: [String: AppsMenuApplication]
 
     init(installed: [AppsMenuApplication], all: [AppsMenuApplication]?, allUnavailable: Bool) {
         self.installed = installed
         self.all = all
         self.allUnavailable = allUnavailable
-        applicationsByID = Dictionary((installed + (all ?? [])).lazy.map { ($0.id, $0) },
-                                      uniquingKeysWith: { first, _ in first })
+        installedByID = Dictionary(installed.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        indexedByID = Dictionary((all ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     func applications(in pin: AppsMenuPin) -> [AppsMenuApplication] {
-        pin.applicationIDs.compactMap { applicationsByID[$0] }
+        pin.applicationIDs.compactMap { application($0, in: pin) }
     }
 
-    func matchesPinnedTarget(_ app: AppsMenuApplication) -> Bool {
-        applicationsByID[app.id]?.url == app.url
+    func application(_ id: String, in pin: AppsMenuPin) -> AppsMenuApplication? {
+        let installed = installedByID[id]
+        let indexed = indexedByID[id]
+        guard let url = pin.urls?[id] else { return installed ?? indexed }
+        if installed?.url == url { return installed }
+        if indexed?.url == url { return indexed }
+        guard !allUnavailable, let indexed, installed == nil || installed?.url == indexed.url else { return nil }
+        return indexed
     }
 }
 
@@ -40,6 +47,15 @@ struct AppsMenuPin: Codable, Equatable, Identifiable {
     let id: UUID
     var name: String?
     var applicationIDs: [String]
+    var urls: [String: URL]?
+
+    mutating func append(_ id: String, url: URL?) {
+        applicationIDs.append(id)
+        if let url {
+            if urls == nil { urls = [:] }
+            urls?[id] = url
+        }
+    }
 }
 
 enum AppsMenuCatalogMode: String, CaseIterable, Codable {
@@ -478,7 +494,13 @@ final class AppsMenuStore {
 
     func pin(_ application: AppsMenuApplication) {
         guard location(of: application.id) == nil else { return }
-        updatePins { $0.append(.init(id: UUID(), name: nil, applicationIDs: [application.id])) }
+        let pin = AppsMenuPin(id: UUID(), name: nil, applicationIDs: [application.id], urls: [application.id: application.url])
+        updatePins { $0.append(pin) }
+    }
+
+    func matchesPinnedTarget(_ app: AppsMenuApplication) -> Bool {
+        guard let location = location(of: app.id) else { return false }
+        return catalogSnapshot?.application(app.id, in: pins[location.pin])?.url == app.url
     }
 
     func unpin(_ appID: String) {
@@ -500,7 +522,7 @@ final class AppsMenuStore {
               let applicationID = pins[source].applicationIDs.first else { return }
         updatePins {
             $0[target].name = $0[target].name ?? ""
-            $0[target].applicationIDs.append(applicationID)
+            $0[target].append(applicationID, url: pins[source].urls?[applicationID])
             $0.remove(at: source)
         }
     }
@@ -510,7 +532,7 @@ final class AppsMenuStore {
               let target = pins.firstIndex(where: { $0.id == folderID && $0.name != nil }),
               location.pin != target else { return }
         updatePins {
-            $0[target].applicationIDs.append(appID)
+            $0[target].append(appID, url: pins[location.pin].urls?[appID])
             Self.removeApp(at: location, from: &$0)
         }
     }
@@ -522,7 +544,8 @@ final class AppsMenuStore {
                 $0[location.pin].name = nil
             } else {
                 Self.removeApp(at: location, from: &$0)
-                $0.insert(.init(id: UUID(), name: nil, applicationIDs: [appID]), at: location.pin + 1)
+                let urls = pins[location.pin].urls?[appID].map { [appID: $0] }
+                $0.insert(.init(id: UUID(), name: nil, applicationIDs: [appID], urls: urls), at: location.pin + 1)
             }
         }
     }
@@ -561,7 +584,8 @@ final class AppsMenuStore {
     }
 
     private static func removeApp(at location: (pin: Int, member: Int), from entries: inout [AppsMenuPin]) {
-        entries[location.pin].applicationIDs.remove(at: location.member)
+        let id = entries[location.pin].applicationIDs.remove(at: location.member)
+        entries[location.pin].urls?[id] = nil
         switch entries[location.pin].applicationIDs.count {
         case 0: entries.remove(at: location.pin)
         case 1: entries[location.pin].name = nil

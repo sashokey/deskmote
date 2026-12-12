@@ -1421,7 +1421,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     }
 
     private func launchPinned(_ app: AppsMenuApplication, from button: AppsMenuButton) {
-        guard store.catalogSnapshot?.matchesPinnedTarget(app) == true else { return }
+        guard store.matchesPinnedTarget(app) else { return }
         openApplication(app, from: button)
     }
 

@@ -4,6 +4,45 @@ import XCTest
 
 @MainActor
 final class AppsMenuStoreTests: XCTestCase {
+    func testPinPreservesTheSelectedCopyAcrossFoldersAndRestart() async throws {
+        let root = TestFileSystem.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let roots = ["User", "Local"].map { root.appendingPathComponent($0) }
+        let hidden = roots[0].appendingPathComponent("Hidden.app", isDirectory: true)
+        let visible = roots[1].appendingPathComponent("Visible.app", isDirectory: true)
+        for url in [hidden, visible] { try createApplication(at: url, identifier: "test.copy") }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func makeStore() -> AppsMenuStore {
+            makeAppsFixtureStore(defaults: defaults, applicationDirectories: roots, readIndex: { _ in
+                [.init(url: hidden, displayName: "Hidden", hiddenBySystem: true),
+                 .init(url: visible, displayName: "Visible", hiddenBySystem: false)]
+            })
+        }
+        let store = makeStore()
+        let catalog = await store.loadCatalog()
+        let selected = try XCTUnwrap(catalog.all?.first)
+        XCTAssertEqual(selected.url, visible.resolvingSymlinksInPath())
+        store.pin(application("notes"))
+        store.pin(selected)
+        let folder = store.pins[0].id
+        store.groupPin(store.pins[1].id, into: folder)
+        let restored = makeStore()
+        let snapshot = await restored.loadCatalog()
+        let group = try XCTUnwrap(restored.pins.first)
+        XCTAssertEqual(snapshot.applications(in: group).map(\.url), [visible.resolvingSymlinksInPath()])
+        restored.removeFromFolder(selected.id)
+        let single = try XCTUnwrap(restored.pins.last)
+        XCTAssertEqual(snapshot.applications(in: single).map(\.url), [visible.resolvingSymlinksInPath()])
+        _ = restored.createFolder(from: folder)
+        restored.moveApp(selected.id, to: folder)
+        XCTAssertEqual(snapshot.applications(in: restored.pins[0]).map(\.url), [visible.resolvingSymlinksInPath()])
+        restored.unpin(selected.id)
+        restored.pin(try XCTUnwrap(snapshot.installed.first))
+        XCTAssertEqual(snapshot.applications(in: try XCTUnwrap(restored.pins.last)).first?.url, hidden.resolvingSymlinksInPath())
+    }
+
     func testIconQueueKeepsFIFOAndCombinesDuplicateRequestsDuringRefill() async throws {
         @MainActor
         final class Gate {
