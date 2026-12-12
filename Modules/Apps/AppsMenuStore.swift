@@ -40,19 +40,38 @@ struct AppsMenuCatalog: Equatable, Sendable {
     }
 
     @concurrent
-    nonisolated func relocations(for pins: [AppsMenuPin]) async -> [URL: AppsMenuApplication] {
-        guard !allUnavailable, let all else { return [:] }
-        var moves: [URL: AppsMenuApplication] = [:]
-        for pin in pins {
-            for (id, original) in pin.urls ?? [:] {
-                guard let copies = copiesByID[id], copies.count == 1, copies[original] == nil,
-                      let replacement = copies.values.first,
-                      all.contains(where: { $0.id == id && $0.url == replacement.url }) else { continue }
-                var info = stat()
-                if lstat(original.path, &info) == -1, errno == ENOENT { moves[original] = replacement }
-            }
+    nonisolated func relocatedPins(_ references: [PinnedFileReference]) async -> [PinnedFileReference.Move] {
+        guard !allUnavailable else { return [] }
+        return references.compactMap { reference in
+            guard let destination = reference.destination(),
+                  let match = copiesByID[reference.id]?.values.first(where: { $0.url.path == destination.path }),
+                  let data = try? match.url.bookmarkData() else { return nil }
+            return PinnedFileReference.Move(source: reference, destination: match.url, bookmark: data)
         }
-        return moves
+    }
+}
+
+struct PinnedFileReference: Sendable {
+    let id: String
+    let url: URL
+    let bookmark: Data
+
+    struct Move: Sendable {
+        let source: PinnedFileReference
+        let destination: URL
+        let bookmark: Data
+    }
+
+    static func key(for id: String) -> String { "deskmote.appsMenu.bookmark." + id }
+
+    func destination() -> URL? {
+        var info = stat()
+        guard lstat(url.path, &info) == -1, errno == ENOENT else { return nil }
+        var stale = false
+        guard let resolved = try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],
+                                      relativeTo: nil, bookmarkDataIsStale: &stale),
+              resolved.isFileURL, Bundle(url: resolved)?.bundleIdentifier == id else { return nil }
+        return resolved.standardizedFileURL.resolvingSymlinksInPath()
     }
 }
 
@@ -222,8 +241,11 @@ final class AppsMenuStore {
             let all = readIndex == nil ? scan.listed : indexedApps?.listed
             let snapshot = AppsMenuCatalog(installed: scan.listed, all: all ?? self?.catalogSnapshot?.all,
                 allUnavailable: all == nil, additionalCopies: scan.duplicates + (indexedApps?.duplicates ?? []))
-            let moves = await snapshot.relocations(for: self?.pins ?? [])
-            self?.applyRelocations(moves)
+            let references = self?.missingReferences(in: snapshot) ?? []
+            if !references.isEmpty {
+                let moves = await snapshot.relocatedPins(references)
+                self?.applyRelocations(moves)
+            }
             self?.updateCatalogSnapshot(snapshot)
             return snapshot
         }
@@ -231,15 +253,32 @@ final class AppsMenuStore {
         return read
     }
 
-    private func applyRelocations(_ moves: [URL: AppsMenuApplication]) {
-        guard !moves.isEmpty else { return }
-        updatePins { pins in
-            for index in pins.indices {
-                for (id, url) in pins[index].urls ?? [:] {
-                    guard let moved = moves[url], moved.id == id else { continue }
-                    pins[index].urls?[id] = moved.url
-                }
+    private func missingReferences(in catalog: AppsMenuCatalog) -> [PinnedFileReference] {
+        guard !catalog.allUnavailable else { return [] }
+        return pins.flatMap { pin in
+            (pin.urls ?? [:]).compactMap { id, url -> PinnedFileReference? in
+                guard catalog.application(id, in: pin) == nil,
+                      let data = defaults.data(forKey: PinnedFileReference.key(for: id)) else { return nil }
+                return PinnedFileReference(id: id, url: url, bookmark: data)
             }
+        }
+    }
+
+    private func applyRelocations(_ moves: [PinnedFileReference.Move]) {
+        let current = moves.filter { move in
+            guard let position = location(of: move.source.id) else { return false }
+            return pins[position.pin].urls?[move.source.id] == move.source.url
+                && defaults.data(forKey: PinnedFileReference.key(for: move.source.id)) == move.source.bookmark
+        }
+        guard !current.isEmpty else { return }
+        updatePins { entries in
+            for move in current {
+                guard let position = location(of: move.source.id) else { continue }
+                entries[position.pin].urls?[move.source.id] = move.destination
+            }
+        }
+        for move in current {
+            defaults.set(move.bookmark, forKey: PinnedFileReference.key(for: move.source.id))
         }
     }
 
@@ -546,6 +585,12 @@ final class AppsMenuStore {
         guard location(of: application.id) == nil else { return }
         let pin = AppsMenuPin(id: UUID(), name: nil, applicationIDs: [application.id], urls: [application.id: application.url])
         updatePins { $0.append(pin) }
+        let key = PinnedFileReference.key(for: application.id)
+        if let bookmark = try? application.url.bookmarkData() {
+            defaults.set(bookmark, forKey: key)
+        } else {
+            defaults.removeObject(forKey: key)
+        }
     }
 
     func matchesPinnedTarget(_ app: AppsMenuApplication) -> Bool {
@@ -556,6 +601,7 @@ final class AppsMenuStore {
     func unpin(_ appID: String) {
         guard let location = location(of: appID) else { return }
         updatePins { Self.removeApp(at: location, from: &$0) }
+        defaults.removeObject(forKey: PinnedFileReference.key(for: appID))
     }
 
     func createFolder(from pinID: UUID) -> UUID? {
@@ -621,7 +667,11 @@ final class AppsMenuStore {
     }
 
     func unpinEntry(_ id: UUID) {
+        guard let entry = pins.first(where: { $0.id == id }) else { return }
         updatePins { $0.removeAll { $0.id == id } }
+        for appID in entry.applicationIDs {
+            defaults.removeObject(forKey: PinnedFileReference.key(for: appID))
+        }
     }
 
     private func location(of appID: String) -> (pin: Int, member: Int)? {

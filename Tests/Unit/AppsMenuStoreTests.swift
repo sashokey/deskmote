@@ -473,3 +473,115 @@ extension XCTestCase {
                              catalogNow: catalogNow, openApplication: openApplication ?? { _, _ in })
     }
 }
+
+extension AppsMenuStoreTests {
+    private func makeCatalogDirectory() throws -> URL {
+        let directory = TestFileSystem.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        return directory
+    }
+}
+
+extension AppsMenuStoreTests {
+    func testDisappearanceCannotRedirectAPinToAnExistingCopy() async throws {
+        let root = try makeCatalogDirectory()
+        let original = root.appendingPathComponent("A.app", isDirectory: true)
+        let second = root.appendingPathComponent("B.app", isDirectory: true)
+        try createApplication(at: original, identifier: "test.alt")
+        try createApplication(at: second, identifier: "test.alt")
+        var now = ContinuousClock.now
+        let store = makeAppsFixtureStore(applicationDirectories: [root], catalogNow: { now })
+        let initial = await store.loadCatalog()
+        let selected = try XCTUnwrap(initial.all?.first)
+        store.pin(selected)
+        XCTAssertEqual(initial.additionalCopies.count, 1)
+        let absent = root.appendingPathComponent("offline")
+        try FileManager.default.moveItem(at: selected.url, to: absent)
+        now += .seconds(6)
+        let changed = await store.loadCatalog()
+        let during = changed.applications(in: store.pins[0]).first?.url
+        try FileManager.default.moveItem(at: absent, to: selected.url)
+        now += .seconds(6)
+        let restored = await store.loadCatalog()
+        let final = restored.applications(in: store.pins[0]).first?.url
+        XCTAssertNil(during)
+        XCTAssertEqual(final, selected.url)
+    }
+
+    func testConfirmedMoveWithAnotherCopySurvivesFolderEditsAndRestarts() async throws {
+        let root = try makeCatalogDirectory()
+        let roots = ["Primary", "Alternative"].map { root.appendingPathComponent($0) }
+        let a = roots[0].appendingPathComponent("Initial.app", isDirectory: true)
+        let b = roots[1].appendingPathComponent("Alternative.app", isDirectory: true)
+        let moved = roots[0].appendingPathComponent("New.app", isDirectory: true)
+        for url in [a, b] { try createApplication(at: url, identifier: "test.relocation") }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = makeAppsFixtureStore(defaults: defaults, applicationDirectories: roots)
+        let initial = await store.loadCatalog()
+        let selected = try XCTUnwrap(initial.installed.first)
+        XCTAssertEqual(selected.url, a.resolvingSymlinksInPath())
+        store.pin(application("folder-anchor"))
+        store.pin(selected)
+        let folder = store.pins[0].id
+        store.groupPin(store.pins[1].id, into: folder)
+        try FileManager.default.moveItem(at: a, to: moved)
+        let refreshed = makeAppsFixtureStore(defaults: defaults, applicationDirectories: roots)
+        let snapshot = await refreshed.loadCatalog()
+        XCTAssertEqual(snapshot.applications(in: refreshed.pins[0]).first?.url, moved.resolvingSymlinksInPath())
+        XCTAssertEqual(refreshed.pins[0].id, folder)
+        refreshed.removeFromFolder(selected.id)
+        try createApplication(at: a, identifier: selected.id)
+        let restarted = makeAppsFixtureStore(defaults: defaults, applicationDirectories: roots)
+        let final = await restarted.loadCatalog()
+        XCTAssertEqual(final.applications(in: try XCTUnwrap(restarted.pins.last)).first?.url, moved.resolvingSymlinksInPath())
+    }
+
+    func testLegacyURLCannotAdoptAnUnverifiedReplacement() async throws {
+        let root = try makeCatalogDirectory()
+        let a = root.appendingPathComponent("Missing.app", isDirectory: true)
+        let b = root.appendingPathComponent("Another.app", isDirectory: true)
+        try createApplication(at: b, identifier: "test.legacy")
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let pin = AppsMenuPin(id: UUID(), name: nil, applicationIDs: ["test.legacy"], urls: ["test.legacy": a])
+        defaults.set(try JSONEncoder().encode([pin]), forKey: "deskmote.appsMenu.pins")
+        let store = makeAppsFixtureStore(defaults: defaults, applicationDirectories: [root])
+        let snapshot = await store.loadCatalog()
+        XCTAssertEqual(store.pins.first?.urls?["test.legacy"], a)
+        XCTAssertTrue(snapshot.applications(in: store.pins[0]).isEmpty)
+    }
+}
+
+extension AppsMenuStoreTests {
+    func testFolderEditsKeepFileReferencesSeparateFromThePinOrder() async throws {
+        let root = try makeCatalogDirectory()
+        for name in ["Editor", "Notes"] {
+            try createApplication(at: root.appendingPathComponent(name + ".app"), identifier: "test." + name)
+        }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = makeAppsFixtureStore(defaults: defaults, applicationDirectories: [root])
+        let catalog = await store.loadCatalog()
+        catalog.installed.forEach { store.pin($0) }
+        let editor = try XCTUnwrap(catalog.installed.first)
+        let referenceKey = "deskmote.appsMenu.bookmark." + editor.id
+        let bookmark = try XCTUnwrap(defaults.data(forKey: referenceKey))
+        var stale = false
+        let resolved = try URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],
+                               relativeTo: nil, bookmarkDataIsStale: &stale)
+        XCTAssertEqual(resolved.path, editor.url.path)
+        let folder = store.pins[1].id
+        store.groupPin(store.pins[0].id, into: folder)
+        store.renameFolder(folder, to: "Work")
+        XCTAssertEqual(defaults.data(forKey: referenceKey), bookmark)
+        let order = try XCTUnwrap(defaults.data(forKey: "deskmote.appsMenu.pins"))
+        XCTAssertNil(order.range(of: bookmark.base64EncodedData()))
+        store.unpinEntry(folder)
+        XCTAssertNil(defaults.data(forKey: referenceKey))
+    }
+}
