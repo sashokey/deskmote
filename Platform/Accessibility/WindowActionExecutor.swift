@@ -197,8 +197,6 @@ struct AccessibilityWindowActionExecutor: Sendable {
         fileprivate let element: AXUIElement
         var cgWindowID: CGWindowID? = nil
 
-        var elementKey: AXElementKey { AXElementKey(e: element) }
-
         static func captured(from window: AXWindowSnapshot) -> Self {
             Self(pid: window.pid, title: window.title, bounds: window.bounds,
                  element: window.element, cgWindowID: window.cgWindowID)

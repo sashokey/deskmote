@@ -151,9 +151,11 @@ final class AppsMenuStore {
         expanded = defaults.bool(forKey: Self.expandedKey)
     }
 
+    #if DEBUG
     func installedApplications() -> [AppsMenuApplication] {
         Self.installedApplications(in: applicationDirectories, fileManagerApplication: systemFileManager)
     }
+    #endif
 
     var systemFileManager: AppsMenuApplication? {
         suppliedSystemFileManager ?? (applicationDirectories == nil ? Self.builtInFileManager : nil)
@@ -377,10 +379,12 @@ final class AppsMenuStore {
         }
     }
 
+    #if DEBUG
     static func runningApplications<Application>(in snapshot: [Application],
                                                   state: (Application) -> RunningApplicationState) -> [Application] {
         identifiedRunningApplications(in: snapshot, state: state).map(\.application)
     }
+    #endif
 
     private static func identifiedRunningApplications<Application>(
         in snapshot: [Application], state: (Application) -> RunningApplicationState

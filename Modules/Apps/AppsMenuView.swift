@@ -326,7 +326,9 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     private var defersCatalogClipUpdates = false
     private var lastSize = CGSize.zero
     private var query: String { catalog.query }
+    #if DEBUG
     var searchResults: [AppsMenuApplication] { catalog.page?.rows ?? [] }
+    #endif
     private var searchStatusViews: [NSView] = []
     private var browsingPosition = CGPoint.zero
     private var alphabetAnchor: String?
@@ -589,7 +591,9 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
         runningTooltip?.removeFromSuperview()
     }
 
+    #if DEBUG
     func refreshRunningApps() { footer.refresh() }
+    #endif
 
     private func loadCatalog() {
         catalog.load(from: store) { [weak self] snapshot in

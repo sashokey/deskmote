@@ -4,7 +4,9 @@ import CoreGraphics
 import Foundation
 
 struct DockWindowEligibilityPolicy {
+    #if DESKMOTE_TEST
     static let selfBundleIdentifier = ApplicationIdentity.properWMIdentifier
+    #endif
     static let systemSurfaceBundleIdentifiers: Set<String> = [
         "com.apple.notificationcenterui",
         "com.apple.controlcenter"

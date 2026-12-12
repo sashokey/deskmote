@@ -11,7 +11,9 @@ struct WindowSpaceIdentity: Hashable, Sendable {
     let actionIdentity: WindowActionIdentity
     let windowID: UInt32
 
+    #if DESKMOTE_TEST
     var itemID: String { actionIdentity.groupID }
+    #endif
 
     init?(_ actionIdentity: WindowActionIdentity) {
         guard let windowID = actionIdentity.cgWindowID else { return nil }
