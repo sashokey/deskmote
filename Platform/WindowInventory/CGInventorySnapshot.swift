@@ -218,7 +218,11 @@ struct AppTrackerCGWindowSnapshot: Equatable {
     }
 
     static func capture(windowID: CGWindowID, system: any WindowSystemAccess) -> AppTrackerCGWindowSnapshot {
-        let descriptions = system.windowDescriptions(for: [windowID])
+        capture(windowID: windowID, system: system, descriptions: system.windowDescriptions(for: [windowID]))
+    }
+
+    static func capture(windowID: CGWindowID, system: any WindowSystemAccess,
+                        descriptions: [[String: Any]]?) -> AppTrackerCGWindowSnapshot {
         guard let descriptions, descriptions.count == 1,
               nativeWindowNumber(in: descriptions[0]) == windowID else { return .failed }
         let snapshot = parse(descriptions)

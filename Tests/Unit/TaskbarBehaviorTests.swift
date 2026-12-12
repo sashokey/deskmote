@@ -71,6 +71,7 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
         var minimizeButtonReads = 0
         var allowFocusOfMinimized = false
         var frontmostPIDOverride: pid_t?
+        var descriptionVisibility: [CGWindowID: Bool?] = [:]
         var supportsFrontmostAttribute = false
         var exposesSystemFocus = false
         var generationsByPID: [pid_t: ProcessGeneration] = [:]
@@ -424,7 +425,7 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
         state.withLock { value in
             value.windows.values.filter { (relative == 0 || $0.cgWindowID == relative) && !value.omittedCG.contains($0.cgWindowID!) }
                 .sorted { ($0.cgWindowID == value.focused ? 0 : 1, $0.cgWindowID!) < ($1.cgWindowID == value.focused ? 0 : 1, $1.cgWindowID!) }
-                .map { [kCGWindowNumber as String: $0.cgWindowID!, kCGWindowOwnerPID as String: value.cgOwnerOverride ?? $0.pid,
+                .map { [kCGWindowNumber as String: $0.cgWindowID!, kCGWindowOwnerPID as String: NSNumber(value: value.cgOwnerOverride ?? $0.pid),
                         kCGWindowLayer as String: 0, kCGWindowIsOnscreen as String: $0.status != .minimized,
                         kCGWindowBounds as String: $0.bounds!.dictionaryRepresentation] }
         }
@@ -432,8 +433,12 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
     func windowDescriptions(for ids: [CGWindowID]) -> [[String: Any]]? {
         let requested = Set(ids)
         defer { state.withLock { $0.afterDescriptionRead }?() }
-        return windowInfo(.optionAll, kCGNullWindowID)?.filter {
-            ($0[kCGWindowNumber as String] as? NSNumber).map { requested.contains($0.uint32Value) } ?? false
+        let visibility = state.withLock { $0.descriptionVisibility }
+        return windowInfo(.optionAll, kCGNullWindowID)?.compactMap { row in
+            guard let id = nativeWindowNumber(in: row), requested.contains(id) else { return nil }
+            var description = row
+            if let value = visibility[id] { description[kCGWindowIsOnscreen as String] = value }
+            return description
         }
     }
     func setFrontmost(pid: pid_t, windowID: CGWindowID, mode: UInt32) -> Bool {
@@ -2826,6 +2831,22 @@ extension TaskbarBehaviorTests {
         }
         XCTAssertFalse(minimizeEditor(desktop))
         XCTAssertEqual(desktop.state.withLock { $0.writes }, ["1001:AXMinimized"])
+    }
+}
+
+extension TaskbarBehaviorTests {
+    func testHandoffUsesTheVisibleListOnlyWhenTheExactFlagIsAbsent() {
+        for flag: Bool? in [true, nil, false] {
+            let desktop = BehaviorDesktop(browserPID: 900042)
+            desktop.state.withLock {
+                $0.windows[1002]?.status = .minimized
+                $0.descriptionVisibility[2001] = .some(flag)
+                $0.commandDenial = { _, _ in false }
+            }
+            XCTAssertTrue(minimizeEditor(desktop))
+            XCTAssertEqual(desktop.state.withLock { $0.focused == 2001 }, flag != false)
+            XCTAssertEqual(desktop.state.withLock { $0.commandCalls.contains(.focus(2001)) }, flag != false)
+        }
     }
 }
 

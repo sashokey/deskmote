@@ -1077,8 +1077,15 @@ struct PlatformActionExecutor: WindowActionExecuting {
             guard let app = system.app(pid), !app.isTerminated, !app.isHidden,
                   let rows = system.windowDescriptions(for: [windowID]), rows.count == 1, let row = rows.first,
                   WindowCommandIdentity.ownerPID(for: windowID, in: rows) == pid,
-                  row[kCGWindowIsOnscreen as String] as? Bool == true,
                   row[kCGWindowLayer as String] as? Int == 0 else { return false }
+            let key = kCGWindowIsOnscreen as String
+            if let value = row[key] {
+                guard value as? Bool == true else { return false }
+            } else {
+                let snapshot = AppTrackerCGWindowSnapshot.capture(windowID: windowID, system: system, descriptions: rows)
+                guard snapshot.ownerPIDByWindowID[windowID] == pid,
+                      snapshot.onScreenWindowIDs.contains(windowID) else { return false }
+            }
             guard let foreground = system.frontmostPID() else { return true }
             return foreground == sourcePID || foreground == pid
         }
