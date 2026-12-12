@@ -190,46 +190,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         var pending: OverlapRecovery? = nil
     }
 
-    private struct EventReadIntent: Sendable {
-        private static let maximumCreatedElements = 8
-        var source: InventoryReconcileSource
-        var launchProbe = false
-        var requestsInventory = true
-        var createdElements: [AXElementKey] = []
-        var prioritizesCreationRead = false
-
-        var isBackground: Bool {
-            source == .frontmostRefresh || source == .absenceProbe || source == .periodicReconcile
-        }
-
-        mutating func merge(_ newer: Self) {
-            if isBackground || !newer.isBackground { source = newer.source }
-            launchProbe = launchProbe || newer.launchProbe
-            requestsInventory = requestsInventory || newer.requestsInventory
-            prioritizesCreationRead = prioritizesCreationRead || newer.prioritizesCreationRead
-            for element in newer.createdElements where createdElements.count < Self.maximumCreatedElements {
-                if !createdElements.contains(element) { createdElements.append(element) }
-            }
-        }
-
-        mutating func clearCreationHints() {
-            createdElements.removeAll()
-            prioritizesCreationRead = false
-        }
-    }
-
-    private struct PendingEventRead: Sendable {
-        let token: UInt64
-        let displayReadStartedAt = ContinuousClock.now
-        let mutationGeneration: UInt64
-        let identity: ScanAdmissionDecision.ProcessIdentity
-        let intent: EventReadIntent
-        var launchFocusRevisions: (focus: UInt64, foreground: UInt64)? = nil
-        var skipsCGWithoutWindows = false
-        var absenceProbes: [AbsentSeatProbeRequest] = []
-        var isSuperseded = false
-    }
-
     private enum EventAXRead {
         case inventory(AXWindowReadResult, finderRetries: [AXFinderCreationHint] = [])
         case created([AXWindowSnapshot], inventoryError: AXError? = nil)
@@ -247,11 +207,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
             if case .created(let snapshots, _) = self { return snapshots }
             return inventory?.windowsOrEmpty ?? []
         }
-    }
-
-    private struct QueuedPeriodicRead: Sendable {
-        let token: UInt64
-        let identity: ScanAdmissionDecision.ProcessIdentity
     }
 
     private struct QueuedFinderCreationRetry {
@@ -278,26 +233,15 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         var result: FinderCreationRetryResult? = nil
     }
 
-    private struct InventoryTimeout {
-        let identity: ScanAdmissionDecision.ProcessIdentity
-        let failures: Int
-        let nextReadUptime: TimeInterval?
-    }
-
-    private static let inventoryRetryDelays: [TimeInterval] = [0.5, 1, 2]
     private nonisolated static let overlapRetryDelay: Duration = .milliseconds(100)
 
-    private var nextEventReadToken: UInt64 = 0
-    private var pendingEventReads: [pid_t: PendingEventRead] = [:]
-    private var queuedPeriodicReads: [pid_t: QueuedPeriodicRead] = [:]
-    private var trailingEventReads: [pid_t: EventReadIntent] = [:]
     private var queuedFinderCreationRetries: [pid_t: QueuedFinderCreationRetry] = [:]
     private var activeFinderCreationRetries: [pid_t: ActiveFinderCreationRetry] = [:]
     private var overlapRecoveries: [UUID: OverlapRecoveryWork] = [:]
     private var spaceRevision: UInt64 = 0
     private var overlapInvalidatedAt: ContinuousClock.Instant?
     private var nextOverlapRevision: UInt64 = 0
-    private var inventoryTimeouts: [pid_t: InventoryTimeout] = [:]
+    private let readScheduler: InventoryReadScheduler
     private var pendingPeriodicSnapshot: (token: UInt64, onScreenIDs: Set<CGWindowID>)?
     private let focusTracker: WindowFocusTracker
     var mutationGenerations: [pid_t: UInt64] = [:]
@@ -428,6 +372,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         self.absentSeatReleaseEnabled = absentSeatReleaseEnabled
         self.absentSeatProber = absentSeatProber
         self.uptimeProvider = uptimeProvider
+        readScheduler = InventoryReadScheduler(uptimeProvider: uptimeProvider)
     }
 
     isolated deinit { stop() }
@@ -480,13 +425,10 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         destroyedWindows.removeAll()
         ownerBindings.removeAll()
         unprojectedHelperPIDs.removeAll()
-        pendingEventReads.removeAll()
-        queuedPeriodicReads.removeAll()
-        trailingEventReads.removeAll()
+        readScheduler.reset()
         queuedFinderCreationRetries.removeAll()
         activeFinderCreationRetries.removeAll()
         overlapRecoveries.removeAll()
-        inventoryTimeouts.removeAll()
         pendingPeriodicSnapshot = nil
         focusTracker.reset()
         mutationGenerations.removeAll()
@@ -551,7 +493,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
             for id in conflicts { destroyedWindows[pid]?.removeValue(forKey: id) }
             if destroyedWindows[pid]?.isEmpty == true { destroyedWindows[pid] = nil }
             invalidateEventReads(pid: pid)
-            queuedPeriodicReads.removeValue(forKey: pid)
+            readScheduler.cancelPeriodicRead(pid)
         }
         return changed
     }
@@ -910,7 +852,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
             if let app {
                 let identity = processIdentity(pid: pid, bundleID: app.bundleIdentifier)
                 guard !hasActiveInventoryRead(pid: pid), canReadTrackedProcess(pid: pid, identity: identity),
-                      canRetryInventory(identity: identity, isPeriodic: true) else { continue }
+                      readScheduler.canRetryInventory(identity: identity, isPeriodic: true) else { continue }
                 scheduleEventRead(pid: pid, source: .periodicReconcile, isPeriodic: true)
             } else {
                 guard !isScanningCandidates, let running = applicationForAdmission(pid: pid),
@@ -1449,11 +1391,8 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         destroyedWindows.removeValue(forKey: pid)
         ownerBindings.removeValue(forKey: pid)
         appOrder.removeAll { $0 == pid }
-        pendingEventReads.removeValue(forKey: pid)
-        queuedPeriodicReads.removeValue(forKey: pid)
-        trailingEventReads.removeValue(forKey: pid)
+        readScheduler.retire(pid)
         cancelFinderCreationRetry(pid: pid)
-        inventoryTimeouts.removeValue(forKey: pid)
         focusTracker.retire(pid)
         mutationGenerations.removeValue(forKey: pid)
         gateStates.removeValue(forKey: pid)
@@ -1722,7 +1661,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         clearFirstHiddenMarks(pid: pid)
         let isFinder = FinderWindowRules.isFinder(bundleIdentifier: apps[pid]?.bundleIdentifier)
         if isFinder {
-            if let pending = pendingEventReads[pid], !pending.isSuperseded,
+            if let pending = readScheduler.pending(pid), !pending.isSuperseded,
                pending.intent.createdElements.contains(element) { return }
             if activeFinderCreationRetries[pid]?.elements.contains(element) == true { return }
             if let queued = queuedFinderCreationRetries[pid],
@@ -2060,19 +1999,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         guard apps[pid] != nil else { return }
         mutationGenerations[pid, default: 0] &+= 1
         cancelFinderCreationRetry(pid: pid)
-        supersedeEventRead(pid: pid)
-    }
-
-    private func supersedeEventRead(pid: pid_t) {
-        guard let inFlight = pendingEventReads[pid], !inFlight.isSuperseded else { return }
-        pendingEventReads[pid]?.isSuperseded = true
-        deferEventRead(pid: pid, mergingOlder: inFlight.intent)
-    }
-
-    private func deferEventRead(pid: pid_t, mergingOlder intent: EventReadIntent) {
-        var combined = intent
-        if let trailing = trailingEventReads[pid] { combined.merge(trailing) }
-        trailingEventReads[pid] = combined
+        readScheduler.supersedeEventRead(pid: pid)
     }
 
     private func scheduleEventRead(
@@ -2089,61 +2016,28 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         isPeriodic: Bool = false
     ) {
         guard work.isActive, let app = apps[pid] else { return }
-        let previous = trailingEventReads[pid]
-        var intent = previous ?? incoming
-        if previous != nil { intent.merge(incoming) }
-        if pendingEventReads[pid] != nil || (intent.createdElements.isEmpty && activeFinderCreationRetries[pid] != nil) {
-            trailingEventReads[pid] = intent
-            return
-        }
-
-        let identity = processIdentity(pid: pid, bundleID: app.bundleIdentifier)
-        guard canReadTrackedProcess(pid: pid, identity: identity) else { return }
-        let awaitsFirstWindow = launchObservations[pid]?.admittedFirstWindow == false && app.windowOrder.isEmpty
-        if !awaitsFirstWindow {
-            if intent.launchProbe, !intent.requestsInventory, intent.createdElements.isEmpty {
-                trailingEventReads.removeValue(forKey: pid)
-                return
-            }
-            intent.launchProbe = false
-        }
-        let canReadInventory = canRetryInventory(identity: identity, isPeriodic: isPeriodic)
-        let isFinder = FinderWindowRules.isFinder(bundleIdentifier: identity.bundleID)
-        let hasCreationHints = !intent.createdElements.isEmpty
-        let readsCreationDirectly = hasCreationHints && !isFinder && (intent.prioritizesCreationRead || !canReadInventory)
-        guard canReadInventory || readsCreationDirectly else {
-            if previous != nil || !intent.isBackground {
-                trailingEventReads[pid] = intent
-            }
-            return
-        }
-        trailingEventReads.removeValue(forKey: pid)
-        queuedPeriodicReads.removeValue(forKey: pid)
-
-        nextEventReadToken &+= 1
-        let request = PendingEventRead(
-            token: nextEventReadToken,
-            mutationGeneration: mutationGenerations[pid, default: 0],
-            identity: identity,
-            intent: intent,
-            launchFocusRevisions: launchObservations[pid].map { _ in
-                (focusTracker.revision(for: pid), focusTracker.foregroundRevision)
-            },
-            skipsCGWithoutWindows: awaitsFirstWindow,
-            absenceProbes: readsCreationDirectly ? [] : takeDueAbsenceProbes(pid: pid)
-        )
-        pendingEventReads[pid] = request
+        let launch = launchObservations[pid]
+        let context = InventoryReadScheduler.Context(pid: pid, mutation: mutationGenerations[pid, default: 0],
+            finderRetryActive: activeFinderCreationRetries[pid] != nil,
+            awaitsFirstWindow: launch?.admittedFirstWindow == false && app.windowOrder.isEmpty,
+            launchFocus: launch.map { _ in (focusTracker.revision(for: pid), focusTracker.foregroundRevision) })
+        guard let admission = readScheduler.admit(incoming, in: context, isPeriodic: isPeriodic, currentIdentity: {
+            let identity = processIdentity(pid: pid, bundleID: app.bundleIdentifier)
+            return canReadTrackedProcess(pid: pid, identity: identity) ? identity : nil
+        }, takeProbes: { takeDueAbsenceProbes(pid: pid) }) else { return }
+        let request = admission.request
         let reader = self.reader
         launchEventRead(pid: pid, request: request) { cancellation in
-            if readsCreationDirectly {
+            if admission.strategy != .inventory {
                 let windows = reader.createdWindows(forPID: pid, elements: request.intent.createdElements,
                                                     messagingTimeout: 0.1, cancellation: cancellation)
                 if !windows.isEmpty { return .created(windows) }
             }
             guard !cancellation.isCancelled else { return nil }
-            guard canReadInventory else { return .deferred }
+            guard admission.strategy != .creationOnly else { return .deferred }
             let inventory = reader.inventoryWindows(forPID: pid, messagingTimeout: 0.1, cancellation: cancellation)
-            if hasCreationHints && !readsCreationDirectly {
+            if admission.strategy == .inventory, !request.intent.createdElements.isEmpty {
+                let isFinder = FinderWindowRules.isFinder(bundleIdentifier: request.identity.bundleID)
                 return Self.supplementCreationInventory(inventory, pid: pid, elements: request.intent.createdElements,
                                                         isFinder: isFinder, reader: reader, cancellation: cancellation)
             }
@@ -2222,7 +2116,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
             }), let read = completed else { return }
             let (result, acquisition, landedEvidence) = read
             await MainActor.run { [weak self] in
-                guard let self, self.work.isCurrent(generation), let pending = self.pendingEventReads[pid],
+                guard let self, self.work.isCurrent(generation), let pending = self.readScheduler.pending(pid),
                       pending.token == request.token else { return }
                 let superseded = pending.isSuperseded
                 if !superseded { self.noteCGSnapshotAcquisition(acquisition) }
@@ -2325,8 +2219,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         let candidates = queued.batches.removeFirst()
         if !queued.batches.isEmpty { queuedFinderCreationRetries[pid] = queued }
 
-        nextEventReadToken &+= 1
-        let token = nextEventReadToken
+        let token = readScheduler.nextToken()
         let cancellation = OperationCancellation()
         activeFinderCreationRetries[pid] = ActiveFinderCreationRetry(token: token, identity: identity,
             mutationGeneration: queued.mutationGeneration, elements: candidates.map(\.element), cancellation: cancellation)
@@ -2384,29 +2277,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     private func cancelFinderCreationRetry(pid: pid_t) {
         queuedFinderCreationRetries.removeValue(forKey: pid)
         activeFinderCreationRetries.removeValue(forKey: pid)?.cancellation.cancel()
-    }
-
-    private func canRetryInventory(identity: ScanAdmissionDecision.ProcessIdentity, isPeriodic: Bool) -> Bool {
-        guard let timeout = inventoryTimeouts[identity.pid], timeout.identity == identity else { return true }
-        guard let next = timeout.nextReadUptime else { return isPeriodic }
-        return uptimeProvider() >= next
-    }
-
-    private func recordInventoryResult(_ result: AXWindowReadResult, identity: ScanAdmissionDecision.ProcessIdentity) {
-        switch result {
-        case .success:
-            inventoryTimeouts.removeValue(forKey: identity.pid)
-        case .unread:
-            let failures = inventoryTimeouts[identity.pid].flatMap {
-                $0.identity == identity ? $0.failures : nil
-            } ?? 0
-            let delay = Self.inventoryRetryDelays.indices.contains(failures) ? Self.inventoryRetryDelays[failures] : nil
-            inventoryTimeouts[identity.pid] = InventoryTimeout(
-                identity: identity,
-                failures: min(failures + 1, Self.inventoryRetryDelays.count + 1),
-                nextReadUptime: delay.map { uptimeProvider() + $0 }
-            )
-        }
     }
 
     private struct CGSnapshotAcquisition: Sendable {
@@ -2507,11 +2377,10 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         cgSnapshot: AppTrackerCGWindowSnapshot,
         absenceEvidence: [AbsentSeatProbeEvidence] = []
     ) -> EventReadLanding {
-        guard let pending = pendingEventReads[pid], pending.token == request.token else { return .staleToken }
-        pendingEventReads.removeValue(forKey: pid)
+        guard let pending = readScheduler.finish(pid: pid, token: request.token) else { return .staleToken }
 
         guard let app = trackedApp(matching: request.identity) else { return .skipped }
-        if let inventory = result.inventory { recordInventoryResult(inventory, identity: request.identity) }
+        if let inventory = result.inventory { readScheduler.recordInventoryResult(inventory, identity: request.identity) }
         guard !pending.isSuperseded,
               mutationGenerations[pid, default: 0] == request.mutationGeneration else { return .skipped }
         if case .created(let windows, _) = result {
@@ -2664,7 +2533,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
                     let readElements = Set(windows.map { AXElementKey(e: $0.element) })
                     retry.createdElements.removeAll { readElements.contains($0) }
                 }
-                deferEventRead(pid: pid, mergingOlder: retry)
+                readScheduler.deferEventRead(pid: pid, mergingOlder: retry)
             }
             let onScreenChanged = request.intent.source == .frontmostRefresh && !cgSnapshot.captureFailed
                 && cgSnapshot.onScreenWindowIDs != lastOnScreenCGIDs
@@ -2678,7 +2547,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         if result.inventory == nil, request.intent.requestsInventory || (request.intent.launchProbe && launchObservations[pid] != nil) {
             var remaining = request.intent
             remaining.clearCreationHints()
-            deferEventRead(pid: pid, mergingOlder: remaining)
+            readScheduler.deferEventRead(pid: pid, mergingOlder: remaining)
         }
         consumeNextEventRead(pid: pid, cgSnapshot: cgSnapshot)
         armAbsenceProbes(pid: pid)
@@ -2694,15 +2563,15 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     }
 
     private func consumeNextEventRead(pid: pid_t, cgSnapshot: AppTrackerCGWindowSnapshot) {
-        guard pendingEventReads[pid] == nil else { return }
+        guard readScheduler.pending(pid) == nil else { return }
         guard activeFinderCreationRetries[pid] != nil || queuedFinderCreationRetries[pid] != nil else {
             consumeTrailingEventRead(pid: pid)
             return
         }
-        let hasTrailingCreation = trailingEventReads[pid]?.createdElements.isEmpty == false
+        let hasTrailingCreation = readScheduler.trailing(pid)?.createdElements.isEmpty == false
         if hasTrailingCreation {
             consumeTrailingEventRead(pid: pid)
-            guard pendingEventReads[pid] == nil else { return }
+            guard readScheduler.pending(pid) == nil else { return }
         }
         let cgSnapshot = applyFinderCreationRetryIfReady(pid: pid) ?? cgSnapshot
         guard !hasActiveInventoryRead(pid: pid) else { return }
@@ -2711,27 +2580,19 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     }
 
     private func hasActiveInventoryRead(pid: pid_t) -> Bool {
-        pendingEventReads[pid] != nil || activeFinderCreationRetries[pid] != nil
+        readScheduler.pending(pid) != nil || activeFinderCreationRetries[pid] != nil
     }
 
     private func consumeTrailingEventRead(pid: pid_t, isPeriodic: Bool = false) {
-        if let trailing = trailingEventReads.removeValue(forKey: pid), apps[pid] != nil {
+        if let trailing = readScheduler.takeTrailing(pid), apps[pid] != nil {
             scheduleEventRead(pid: pid, intent: trailing, isPeriodic: isPeriodic)
         }
     }
 
     private func resumeDeferredInventoryEvents(processes: [pid_t]? = nil) {
-        guard !trailingEventReads.isEmpty else { return }
-        let now = uptimeProvider()
-        for pid in processes ?? Array(trailingEventReads.keys)
-            where pendingEventReads[pid] == nil {
-            guard let trailing = trailingEventReads[pid],
-                  activeFinderCreationRetries[pid] == nil || !trailing.createdElements.isEmpty else { continue }
-            if let nextRead = inventoryTimeouts[pid]?.nextReadUptime, now < nextRead { continue }
-            consumeTrailingEventRead(pid: pid, isPeriodic: true)
-        }
+        let ready = readScheduler.readyProcesses(among: processes) { activeFinderCreationRetries[$0] != nil }
+        for pid in ready { consumeTrailingEventRead(pid: pid, isPeriodic: true) }
     }
-
 
     private func currentFrontmostPID() -> pid_t? {
         if frontmostCacheEnabled, let cached = cachedFrontmostPID { return cached }
@@ -2853,20 +2714,15 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         for observer in observers.values { observer.start() }
         var batch: [(pid: pid_t, request: QueuedPeriodicRead)] = []
         for pid in appOrder {
-            guard !hasActiveInventoryRead(pid: pid), queuedPeriodicReads[pid] == nil,
+            guard !hasActiveInventoryRead(pid: pid), !readScheduler.hasPeriodicRead(pid),
                   let app = apps[pid] else { continue }
             let identity = processIdentity(pid: pid, bundleID: app.bundleIdentifier)
             guard canReadTrackedProcess(pid: pid, identity: identity),
-                  canRetryInventory(identity: identity, isPeriodic: true) else { continue }
+                  readScheduler.canRetryInventory(identity: identity, isPeriodic: true) else { continue }
             if reconcileSkipEnabled, shouldSkipPeriodicRead(pid: pid, app: app, cgSnapshot: cgSnapshot) {
                 continue
             }
-            nextEventReadToken &+= 1
-            let request = QueuedPeriodicRead(
-                token: nextEventReadToken,
-                identity: identity
-            )
-            queuedPeriodicReads[pid] = request
+            let request = readScheduler.queuePeriodic(identity)
             batch.append((pid, request))
         }
         guard !batch.isEmpty else { return }
@@ -2893,21 +2749,13 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     }
 
     private func beginPeriodicRead(pid: pid_t, request: QueuedPeriodicRead, generation: UInt64) -> PendingEventRead? {
-        guard work.isCurrent(generation), queuedPeriodicReads[pid]?.token == request.token else { return nil }
-        queuedPeriodicReads.removeValue(forKey: pid)
+        guard work.isCurrent(generation), readScheduler.takePeriodic(request) else { return nil }
         guard !hasActiveInventoryRead(pid: pid), let app = apps[pid],
               app.processGeneration == processGeneration(request.identity) else { return nil }
         let identity = processIdentity(pid: pid, bundleID: app.bundleIdentifier)
         guard ScanAdmissionDecision.ProcessIdentity.matches(probed: request.identity, current: identity),
-              canRetryInventory(identity: identity, isPeriodic: true) else { return nil }
-        let admitted = PendingEventRead(
-            token: request.token,
-            mutationGeneration: mutationGenerations[pid, default: 0],
-            identity: identity,
-            intent: EventReadIntent(source: .periodicReconcile)
-        )
-        pendingEventReads[pid] = admitted
-        return admitted
+              readScheduler.canRetryInventory(identity: identity, isPeriodic: true) else { return nil }
+        return readScheduler.startPeriodic(request, mutation: mutationGenerations[pid, default: 0])
     }
 
     private func shouldSkipPeriodicRead(
@@ -2953,7 +2801,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
 
     private func completePeriodicRead(pid: pid_t, request: PendingEventRead, result: AXWindowReadResult,
                                       cgSnapshot: AppTrackerCGWindowSnapshot, generation: UInt64) {
-        guard let pending = pendingEventReads[pid], pending.token == request.token else { return }
+        guard let pending = readScheduler.pending(pid), pending.token == request.token else { return }
         let cgSnapshot = pending.isSuperseded ? cgSnapshot : currentCGSnapshot(cgSnapshot)
         switch landEventRead(pid: pid, request: request, result: .inventory(result), cgSnapshot: cgSnapshot) {
         case .staleToken:
@@ -3414,7 +3262,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     }
 
     func hasPendingEventReadForTesting(pid: pid_t) -> Bool {
-        hasActiveInventoryRead(pid: pid) || queuedPeriodicReads[pid] != nil || trailingEventReads[pid] != nil
+        hasActiveInventoryRead(pid: pid) || readScheduler.hasPeriodicRead(pid) || readScheduler.trailing(pid) != nil
             || queuedFinderCreationRetries[pid] != nil
     }
 
