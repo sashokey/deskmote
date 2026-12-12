@@ -1,127 +1,6 @@
 import AppKit
 
 @MainActor
-struct AppsQuitFocusEnvironment {
-    let workspaceNotifications: NotificationCenter
-    let windowNotifications: NotificationCenter
-    let frontmost: () -> NSRunningApplication?
-    let now: () -> TimeInterval
-    let schedule: (TimeInterval, @escaping @MainActor @Sendable () -> Void) -> @MainActor () -> Void
-    let presentMenu: (NSMenu, CGPoint, NSView) -> Bool
-
-    static let production = AppsQuitFocusEnvironment(workspaceNotifications: NSWorkspace.shared.notificationCenter,
-        windowNotifications: .default, frontmost: { NSWorkspace.shared.frontmostApplication },
-        now: { ProcessInfo.processInfo.systemUptime }, schedule: { delay, action in
-            let timer = Timer(timeInterval: max(delay, 0), repeats: false) { _ in
-                MainActor.assumeIsolated { action() }
-            }
-            RunLoop.main.add(timer, forMode: .default)
-            return { timer.invalidate() }
-        }, presentMenu: { menu, point, view in menu.popUp(positioning: nil, at: point, in: view) })
-}
-
-struct AppsQuitFocusRecovery {
-    enum Event {
-        case menuClosed
-        case keyResigned
-        case handoff(at: TimeInterval)
-        case targetTerminated(at: TimeInterval)
-    }
-
-    enum Effect: Equatable {
-        case none
-        case restore
-        case expired
-    }
-
-    static let correlationInterval: TimeInterval = 0.5
-
-    private var menuClosed = false
-    private var keyResigned = false
-    private var handoff: TimeInterval?
-    private var termination: TimeInterval?
-    private var finished = false
-
-    var unmatchedDate: TimeInterval? {
-        guard !finished, (handoff == nil) != (termination == nil) else { return nil }
-        return handoff ?? termination
-    }
-
-    mutating func receive(_ event: Event) -> Effect {
-        guard !finished else { return .none }
-        switch event {
-        case .menuClosed: menuClosed = true
-        case .keyResigned: keyResigned = true
-        case let .handoff(time): if handoff == nil { handoff = time }
-        case let .targetTerminated(time): if termination == nil { termination = time }
-        }
-        guard let handoff, let termination else { return .none }
-        if abs(handoff - termination) > Self.correlationInterval {
-            finished = true
-            return .expired
-        }
-        guard menuClosed, keyResigned else { return .none }
-        finished = true
-        return .restore
-    }
-}
-
-@MainActor
-private final class AppsRunningRootMenu: NSMenu, NSMenuDelegate {
-    let identity = UUID()
-    weak var intendedPanel: NSWindow?
-    var presentationRevision: UInt64?
-    var isClosed = false
-    var onOpen: ((AppsRunningRootMenu) -> Void)?
-    var onClose: ((AppsRunningRootMenu) -> Void)?
-
-    init() {
-        super.init(title: "")
-        delegate = self
-    }
-
-    required init(coder: NSCoder) {
-        super.init(coder: coder)
-        delegate = self
-    }
-
-    func menuWillOpen(_ menu: NSMenu) { onOpen?(self) }
-    func menuDidClose(_ menu: NSMenu) { onClose?(self) }
-}
-
-@MainActor
-private final class AppsPendingQuitFocus {
-    let identity = UUID()
-    let menuIdentity: UUID
-    let presentationRevision: UInt64
-    weak var panel: NSWindow?
-    let target: NSRunningApplication
-    var successor: NSRunningApplication?
-    var recovery = AppsQuitFocusRecovery()
-    var awaitingAcceptance = true
-    var bufferedEvents: [AppsQuitFocusRecovery.Event] = []
-    var observers: [(NotificationCenter, any NSObjectProtocol)] = []
-    var cancelExpiry: (@MainActor () -> Void)?
-    var cancelRestore: (@MainActor () -> Void)?
-
-    init(menu: AppsRunningRootMenu, panel: NSWindow, revision: UInt64, target: NSRunningApplication) {
-        menuIdentity = menu.identity
-        presentationRevision = revision
-        self.panel = panel
-        self.target = target
-    }
-
-    func cancel() {
-        cancelExpiry?()
-        cancelRestore?()
-        cancelExpiry = nil
-        cancelRestore = nil
-        for (center, observer) in observers { center.removeObserver(observer) }
-        observers.removeAll()
-    }
-}
-
-@MainActor
 private final class AppsAllViewport {
     typealias Item = AppsAlphabeticalLayout.Item
 
@@ -296,14 +175,11 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
 
     private let store: AppsMenuStore
     private let reduceMotion: () -> Bool
-    private let runningWindows: (pid_t) -> [AppsWindowAction]
     private let commands: AppsMenuCommands
     private let buttonTransition: TimeInterval
     private let reorderTransition: TimeInterval
     private let icons: AppsMenuIcons
-    private let quitFocusEnvironment: AppsQuitFocusEnvironment
-    private var runningRootIdentity: UUID?
-    private var pendingQuitFocus: AppsPendingQuitFocus?
+    private let runningMenu: AppsRunningMenu
     private let dismiss: () -> Void
     private let surface = AppsMenuCanvas()
     private let searchBacking = AppsMenuBox(radius: 16, fill: .white.withAlphaComponent(0.08),
@@ -383,10 +259,11 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
         let commands = AppsMenuCommands(factory: makeMenuItem)
         self.commands = commands
         pinnedItems = AppsPinnedItems(store: store, catalog: catalog, commands: commands)
-        self.runningWindows = runningWindows
         self.buttonTransition = buttonTransition
         self.reorderTransition = reorderTransition
-        self.quitFocusEnvironment = quitFocusEnvironment
+        runningMenu = AppsRunningMenu(commands: commands, environment: quitFocusEnvironment,
+                                      searchField: searchField, pins: pinnedItems,
+                                      runningWindows: runningWindows, dismiss: dismiss)
         hoverEffects = [AppsMenuHoverEffect(duration: buttonTransition), AppsMenuHoverEffect(duration: buttonTransition)]
         self.dismiss = dismiss
         catalogDeferredUntilFrame = deferCatalog
@@ -446,7 +323,6 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     required init?(coder: NSCoder) { nil }
 
     isolated deinit {
-        pendingQuitFocus?.cancel()
         viewModePreparation?.cancel()
     }
 
@@ -460,7 +336,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        invalidateRunningQuitIntent()
+        runningMenu.invalidate()
         clearPointer()
         footer.stopObserving()
         if window == nil {
@@ -478,7 +354,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     override func viewDidHide() {
         super.viewDidHide()
         invalidateCatalogModeControl()
-        invalidateRunningQuitIntent()
+        runningMenu.invalidate()
         clearPointer()
         footer.cancelAnimations(settle: true)
     }
@@ -518,7 +394,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
 
     func prepareForPresentation(size: CGSize) {
         invalidateCatalogModeControl()
-        invalidateRunningQuitIntent()
+        runningMenu.invalidate()
         commands.begin()
         clearPointer()
         allViewport.clearAccessibilityItems()
@@ -580,7 +456,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     func stopMenuActions() {
         commands.stop()
         invalidateCatalogModeControl()
-        invalidateRunningQuitIntent()
+        runningMenu.invalidate()
         clearPointer()
         footer.resetPresentation(settle: false)
         refreshCatalogAfterOpening = false
@@ -1440,7 +1316,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
         guard acceptsMenuActions, button.isEnabled, !button.isHiddenOrHasHiddenAncestor,
               button.isDescendant(of: self), folderGlass.map({ button.isDescendant(of: $0) }) ?? true else { return }
         commands.stop()
-        invalidateRunningQuitIntent()
+        runningMenu.invalidate()
         footer.stopMotion(settle: false)
         dismiss()
         open()
@@ -1643,7 +1519,7 @@ private extension AppsMenuView {
         catalogScroll.setAccessibilityHidden(hidden)
         footer.setAccessibilityHidden(hidden)
         if hidden {
-            invalidateRunningQuitIntent()
+            runningMenu.invalidate()
             footer.cancelAnimations(settle: true)
         }
     }
@@ -1670,210 +1546,18 @@ extension AppsMenuView: AppsRunningFooterDelegate {
                 completeAppSelection(from: button) { store.reopen(process) }
             }
         }
-        button.presentContextMenu = quitFocusEnvironment.presentMenu
+        button.presentContextMenu = runningMenu.presentMenu
         button.contextMenu = { [weak self, weak button] in
             guard let self, let button, let process = footer.content(for: key, button: button)?.process else { return nil }
-            return runningAppMenu(for: process, key: key, button: button)
+            let revision = button.catalogBindingRevision
+            return runningMenu.menu(for: process, allowsQuit: key != .fileManager) { [weak self, weak button] in
+                guard let self, let button, button.catalogBindingRevision == revision,
+                      let current = self.footer.content(for: key, button: button)?.process else { return false }
+                return current.isEqual(process) && !process.isTerminated
+            }
         }
         attachHover(to: button)
         return button
-    }
-
-    private func runningAppMenu(for app: NSRunningApplication, key: AppsRunningFooter.Key, button: AppsMenuButton) -> NSMenu? {
-        let isCurrent = { [weak self, weak button] in
-            guard let self, let button, acceptsMenuActions,
-                  let process = footer.content(for: key, button: button)?.process else { return false }
-            return process.isEqual(app) && !app.isTerminated
-        }
-        guard isCurrent() else { return nil }
-        let menu = AppsRunningRootMenu()
-        menu.autoenablesItems = false
-        menu.onOpen = { [weak self] menu in self?.runningMenuOpened(menu) }
-        menu.onClose = { [weak self] menu in self?.runningMenuClosed(menu) }
-        let windows = runningWindows(app.processIdentifier)
-        for window in windows {
-            let entry = commands.item(window.title) { [weak self] in
-                guard let self, isCurrent() else { return }
-                dismiss()
-                window.activate()
-            }
-            entry.state = window.isActive ? .on : .off
-            menu.addItem(entry)
-        }
-        if !windows.isEmpty { menu.addItem(.separator()) }
-        if let url = app.bundleURL {
-            let options = NSMenu(title: String(localized: "Options", table: "Apps"))
-            options.autoenablesItems = false
-            options.addItem(commands.item(String(localized: "Show in Finder", table: "Apps")) { [weak self] in
-                guard let self, isCurrent() else { return }
-                dismiss()
-                NSWorkspace.shared.activateFileViewerSelecting([url])
-            })
-            let item = NSMenuItem(title: options.title, action: nil, keyEquivalent: "")
-            item.submenu = options
-            menu.addItem(item)
-        }
-        let show = app.isHidden
-        let visibilityTitle = show ? String(localized: "Show", table: "Apps") : String(localized: "Hide", table: "Apps")
-        menu.addItem(commands.item(visibilityTitle) { [weak self] in
-            guard let self, isCurrent(), app.isHidden == show else { return }
-            dismiss()
-            if show { app.activate(options: []) } else { app.hide() }
-        })
-        if key != .fileManager {
-            menu.addItem(commands.item(String(localized: "Quit", table: "Apps")) { [weak self, weak menu] in
-                guard let self, isCurrent() else { return }
-                quitRunningApplication(app, from: menu)
-            })
-        }
-        return menu
-    }
-
-    private func runningMenuOpened(_ menu: AppsRunningRootMenu) {
-        invalidateRunningQuitIntent()
-        runningRootIdentity = menu.identity
-        menu.isClosed = false
-        menu.intendedPanel = nil
-        menu.presentationRevision = nil
-        guard acceptsMenuActions, let window, window.isVisible, window.isKeyWindow,
-              let editor = searchField.currentEditor(), window.firstResponder === editor else { return }
-        menu.intendedPanel = window
-        menu.presentationRevision = presentationRevision
-    }
-
-    private func runningMenuClosed(_ menu: AppsRunningRootMenu) {
-        menu.isClosed = true
-        guard let attempt = pendingQuitFocus, attempt.menuIdentity == menu.identity else { return }
-        receiveQuitFocus(.menuClosed, for: attempt)
-    }
-
-    private func quitRunningApplication(_ app: NSRunningApplication, from menu: AppsRunningRootMenu?) {
-        guard let menu, runningRootIdentity == menu.identity, menu.presentationRevision == presentationRevision,
-              let panel = menu.intendedPanel, panel === window, panel.isVisible, canRestoreSearch(in: panel),
-              quitFocusEnvironment.frontmost()?.isEqual(app) == true else {
-            _ = app.terminate()
-            return
-        }
-
-        cancelPendingQuitFocus()
-        let attempt = AppsPendingQuitFocus(menu: menu, panel: panel, revision: presentationRevision, target: app)
-        pendingQuitFocus = attempt
-        if menu.isClosed { receiveQuitFocus(.menuClosed, for: attempt) }
-        if !panel.isKeyWindow { receiveQuitFocus(.keyResigned, for: attempt) }
-        observeQuitFocus(attempt, panel: panel)
-        let accepted = app.terminate()
-        guard pendingQuitFocus === attempt else { return }
-        guard accepted else { cancelPendingQuitFocus(); return }
-        attempt.awaitingAcceptance = false
-        let events = attempt.bufferedEvents
-        attempt.bufferedEvents.removeAll()
-        for event in events { receiveQuitFocus(event, for: attempt) }
-    }
-
-    private func observeQuitFocus(_ attempt: AppsPendingQuitFocus, panel: NSWindow) {
-        let workspace = quitFocusEnvironment.workspaceNotifications
-        let windows = quitFocusEnvironment.windowNotifications
-        let identity = attempt.identity
-        let activation = workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) {
-            [weak self] note in
-            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            MainActor.assumeIsolated { self?.quitFocusAppActivated(app, attemptID: identity) }
-        }
-        let termination = workspace.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) {
-            [weak self] note in
-            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            MainActor.assumeIsolated { self?.quitFocusAppTerminated(app, attemptID: identity) }
-        }
-        let resignation = windows.addObserver(forName: NSWindow.didResignKeyNotification, object: panel, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, let attempt = self.pendingQuitFocus, attempt.identity == identity else { return }
-                self.receiveQuitFocus(.keyResigned, for: attempt)
-            }
-        }
-        attempt.observers = [(workspace, activation), (workspace, termination), (windows, resignation)]
-    }
-
-    private func quitFocusAppActivated(_ app: NSRunningApplication?, attemptID: UUID) {
-        guard let attempt = pendingQuitFocus, attempt.identity == attemptID, let app else { return }
-        if let successor = attempt.successor {
-            if !successor.isEqual(app) { cancelPendingQuitFocus() }
-            return
-        }
-        if attempt.target.isEqual(app) { return }
-        guard app.processIdentifier != attempt.target.processIdentifier else { cancelPendingQuitFocus(); return }
-        attempt.successor = app
-        receiveQuitFocus(.handoff(at: quitFocusEnvironment.now()), for: attempt)
-    }
-
-    private func quitFocusAppTerminated(_ app: NSRunningApplication?, attemptID: UUID) {
-        guard let attempt = pendingQuitFocus, attempt.identity == attemptID, let app else { return }
-        if attempt.target.isEqual(app) {
-            receiveQuitFocus(.targetTerminated(at: quitFocusEnvironment.now()), for: attempt)
-        } else if app.processIdentifier == attempt.target.processIdentifier {
-            cancelPendingQuitFocus()
-        }
-    }
-
-    private func receiveQuitFocus(_ event: AppsQuitFocusRecovery.Event, for attempt: AppsPendingQuitFocus) {
-        guard pendingQuitFocus === attempt else { return }
-        if attempt.awaitingAcceptance {
-            attempt.bufferedEvents.append(event)
-            return
-        }
-        let identity = attempt.identity
-        switch attempt.recovery.receive(event) {
-        case .none:
-            if let unmatched = attempt.recovery.unmatchedDate {
-                if attempt.cancelExpiry == nil {
-                    let delay = AppsQuitFocusRecovery.correlationInterval - (quitFocusEnvironment.now() - unmatched)
-                    attempt.cancelExpiry = quitFocusEnvironment.schedule(max(0, delay)) { [weak self] in
-                        guard let self, let attempt = self.pendingQuitFocus, attempt.identity == identity,
-                              attempt.recovery.unmatchedDate != nil else { return }
-                        self.cancelPendingQuitFocus()
-                    }
-                }
-            } else {
-                attempt.cancelExpiry?()
-                attempt.cancelExpiry = nil
-            }
-        case .expired:
-            cancelPendingQuitFocus()
-        case .restore:
-            attempt.cancelExpiry?()
-            attempt.cancelExpiry = nil
-            attempt.cancelRestore = quitFocusEnvironment.schedule(0) { [weak self] in self?.restoreQuitFocus(attemptID: identity) }
-        }
-    }
-
-    private func restoreQuitFocus(attemptID: UUID) {
-        guard let attempt = pendingQuitFocus, attempt.identity == attemptID else { return }
-        defer { if pendingQuitFocus === attempt { cancelPendingQuitFocus() } }
-        guard acceptsMenuActions, presentationRevision == attempt.presentationRevision,
-              runningRootIdentity == attempt.menuIdentity, !isHiddenOrHasHiddenAncestor,
-              let panel = attempt.panel, panel === window, panel.isVisible, canRestoreSearch(in: panel),
-              let successor = attempt.successor, quitFocusEnvironment.frontmost()?.isEqual(successor) == true else { return }
-
-        cancelPendingQuitFocus()
-        if !panel.isKeyWindow { panel.makeKey() }
-        if searchField.currentEditor() == nil || panel.firstResponder !== searchField.currentEditor() { focusSearch() }
-    }
-
-    private func canRestoreSearch(in panel: NSWindow) -> Bool {
-        guard folderID == nil, !searchField.isHiddenOrHasHiddenAncestor else { return false }
-        guard let responder = panel.firstResponder else { return true }
-        if responder === panel || responder === searchField { return true }
-        return searchField.currentEditor() === responder
-    }
-
-    private func invalidateRunningQuitIntent() {
-        runningRootIdentity = nil
-        cancelPendingQuitFocus()
-    }
-
-    private func cancelPendingQuitFocus() {
-        let pending = pendingQuitFocus
-        pendingQuitFocus = nil
-        pending?.cancel()
     }
 }
 
