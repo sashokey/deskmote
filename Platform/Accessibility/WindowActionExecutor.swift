@@ -179,6 +179,7 @@ struct AccessibilityWindowActionExecutor: Sendable {
         case confirmed
         case buttonUnavailable
         case awaitingConfirmation
+        case acceptedUnchanged
         case rejected
 
         var success: Bool { self == .confirmed }
@@ -312,25 +313,80 @@ struct AccessibilityWindowActionExecutor: Sendable {
             return withBudget(OperationReadBudget(maximumDuration: 3, cancellation: cancellation)).minimize(handle)
         }
         guard let write = setMinimized(true, for: handle) else { return .buttonUnavailable }
-        if write == .success || write == .cannotComplete {
-            return verifyMinimization(handle)
+        switch write {
+        case .success: return verifyMinimization(handle, pending: .acceptedUnchanged)
+        case .cannotComplete: return verifyMinimization(handle)
+        default: return pressMinimizeButton(for: handle)
         }
+    }
 
+    private func pressMinimizeButton(for handle: WindowHandle) -> MinimizeResult {
         guard let button = minimizeButton(for: handle) else {
-            let verified = reader.boolAttribute(kAXMinimizedAttribute as CFString, from: handle.element)
-            return verified == true && isCurrent ? .confirmed : .buttonUnavailable
+            return verifyMinimization(handle).success ? .confirmed : .buttonUnavailable
         }
+        return pressMinimizeButton(button, for: handle)
+    }
 
+    private func pressMinimizeButton(_ button: AXUIElement, for handle: WindowHandle) -> MinimizeResult {
         guard canAct(on: handle), prepare(button), canAct(on: handle) else { return .buttonUnavailable }
         let reply = reader.accessibility.perform(button, kAXPressAction as CFString)
         guard reply == .success || reply == .cannotComplete else { return .rejected }
         return verifyMinimization(handle)
     }
 
-    fileprivate func verifyMinimization(_ handle: WindowHandle) -> MinimizeResult {
-        guard canAct(on: handle), prepare(handle.element) else { return .awaitingConfirmation }
-        let verified = reader.boolAttribute(kAXMinimizedAttribute as CFString, from: handle.element)
-        return verified == true && isCurrent ? .confirmed : .awaitingConfirmation
+    private func verifyMinimization(_ handle: WindowHandle, pending: MinimizeResult = .awaitingConfirmation) -> MinimizeResult {
+        guard canAct(on: handle), prepare(handle.element),
+              let minimized = reader.boolAttribute(kAXMinimizedAttribute as CFString, from: handle.element),
+              isCurrent else { return .awaitingConfirmation }
+        return minimized ? .confirmed : pending
+    }
+
+    private func recoverIgnoredWrite(_ handle: WindowHandle) -> MinimizeResult {
+        guard let id = handle.cgWindowID, let button = minimizeButton(for: handle) else { return .rejected }
+        let result = verifyMinimization(handle, pending: .acceptedUnchanged)
+        guard result == .acceptedUnchanged else { return result }
+        guard let rows = system.windowDescriptions(for: [id]), rows.count == 1,
+              WindowCommandIdentity.ownerPID(for: id, in: rows) == handle.pid,
+              rows[0][kCGWindowLayer as String] as? Int == 0,
+              rows[0][kCGWindowIsOnscreen as String] as? Bool == true else { return .rejected }
+        return pressMinimizeButton(button, for: handle)
+    }
+
+    private func waitToConfirm(_ delay: TimeInterval) -> Bool {
+        guard isCurrent, let budget, budget.canContinue else { return false }
+        let wait = min(delay, budget.remaining)
+        if wait > 0 { usleep(useconds_t(wait * 1_000_000)) }
+        return isCurrent && budget.canContinue
+    }
+
+    fileprivate func minimizeAndConfirm(_ handle: WindowHandle, recoverFinder: (() -> WindowHandle?)?) -> Bool {
+        let delay: TimeInterval = 0.12
+        let attempts = 8
+        var current = handle
+        var result = minimize(current)
+        for attempt in 0..<attempts {
+            switch result {
+            case .confirmed: return true
+            case .rejected: return false
+            case .awaitingConfirmation, .acceptedUnchanged:
+                guard waitToConfirm(delay) else { return false }
+                result = verifyMinimization(current, pending: result)
+            case .buttonUnavailable:
+                let recover = attempt == 0 && recoverFinder != nil
+                guard waitToConfirm(recover ? 0.1 : delay) else { return false }
+                if recover, let replacement = recoverFinder?() { current = replacement }
+                result = minimize(current)
+                if result == .acceptedUnchanged { result = .awaitingConfirmation }
+            }
+        }
+        guard result == .acceptedUnchanged else { return result.success }
+        result = recoverIgnoredWrite(current)
+        for _ in 0..<attempts {
+            guard result == .awaitingConfirmation else { break }
+            guard waitToConfirm(delay) else { return false }
+            result = verifyMinimization(current)
+        }
+        return result.success
     }
 
     func activate(
@@ -979,27 +1035,10 @@ struct PlatformActionExecutor: WindowActionExecuting {
             let handoff = planHandoff(handle: handle, record: record, snapshot: snapshot,
                                        onHandoffTarget: onHandoffTarget, executor: windowExecutor, focusedReadBudget: 0)
 
-            var current = handle
-            var result = windowExecutor.minimize(current)
-            for attempt in 0..<8 {
-                guard result == .awaitingConfirmation || result == .buttonUnavailable else { break }
-                guard windowExecutor.isCurrent, commandBudget?.canContinue != false else { return false }
-                let recover = hiddenFinder && attempt == 0 && result == .buttonUnavailable
-                let wait = min(recover ? 0.1 : 0.12, commandBudget?.remaining ?? 0.12)
-                if wait > 0 { usleep(useconds_t(wait * 1_000_000)) }
-                guard windowExecutor.isCurrent, commandBudget?.canContinue != false else { return false }
-                if result == .awaitingConfirmation {
-                    result = windowExecutor.verifyMinimization(current)
-                    continue
-                }
-                if recover, let replacement = windowExecutor.captureHandle(
-                    for: target, attempts: 2, retryIntervalMicroseconds: 100_000
-                ) {
-                    current = replacement
-                }
-                result = windowExecutor.minimize(current)
-            }
-            guard result.success else { return false }
+            let recoverFinder: (() -> AccessibilityWindowActionExecutor.WindowHandle?)? = hiddenFinder ? {
+                windowExecutor.captureHandle(for: target, attempts: 2, retryIntervalMicroseconds: 100_000)
+            } : nil
+            guard windowExecutor.minimizeAndConfirm(handle, recoverFinder: recoverFinder) else { return false }
             finishHandoff(handoff, executor: windowExecutor)
             return true
         case .closeWindow:

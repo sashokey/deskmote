@@ -36,6 +36,7 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
         var rejectPositions = false
         var beforePositionWrite: (@Sendable () -> Void)?
         var ignoreWrites = false
+        var unreadableMinimizedFlag = false
         var denyFocus = false
         var missingWindows = Set<CGWindowID>()
         var terminated: [pid_t] = []
@@ -257,6 +258,7 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
                 return (.success, value.topLevelWindows.contains(id) ? applications[window.pid] : self.element(for: id))
             case kAXTitleAttribute as String: return (.success, window.title as CFString)
             case kAXMinimizedAttribute as String:
+                if value.unreadableMinimizedFlag { return (.cannotComplete, nil) }
                 if window.status == .minimized, state.withLock({ state in
                     guard state.delayedMinimizeReads > 0 else { return false }
                     state.delayedMinimizeReads -= 1
@@ -332,7 +334,7 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
             }
             if storage.rejectWrites || (storage.rejectMinimizedAttribute && attribute as String == kAXMinimizedAttribute as String) { return .failure }
             storage.writes.append("\(id):\(attribute)")
-            guard !storage.ignoreWrites else { return .success }
+            guard !storage.ignoreWrites else { return storage.lostMinimizeReply ? .cannotComplete : .success }
             if attribute as String == kAXMinimizedAttribute as String {
                 window.status = (value as? NSNumber)?.boolValue == true ? .minimized : .inactive
                 if window.status == .minimized, storage.focused == id { storage.focused = nil }
@@ -2764,5 +2766,79 @@ extension TaskbarBehaviorTests {
         XCTAssertEqual(fixture.desktop.state.withLock { $0.focused }, 1002)
         XCTAssertEqual(fixture.desktop.state.withLock { $0.windows[1002]?.status }, .active)
         XCTAssertEqual(fixture.runtime.feedbackTestProbe.feedbackEntriesByWindowID["editor-b"]?.phase, .success)
+    }
+}
+
+extension TaskbarBehaviorTests {
+    private func minimizeEditor(_ desktop: BehaviorDesktop, cancellation: OperationCancellation = .init()) -> Bool {
+        desktop.publish()
+        let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop), system: desktop, focusBackend: desktop)
+        return executor.execute(.init(kind: .minimizeWindow, windowID: .init(rawValue: "editor-a")),
+                                snapshot: desktop.values.value, forcedMinimizedPrior: false,
+                                cancellation: cancellation, onHandoffTarget: nil)
+    }
+
+    func testAcknowledgedButIgnoredMinimizeUsesOneVerifiedButtonPress() {
+        for bundle in ["test.Editor", FinderWindowRules.bundleIdentifier] {
+            let desktop = BehaviorDesktop(editorBundleIdentifier: bundle)
+            desktop.state.withLock {
+                $0.ignoreWrites = true
+                if bundle == FinderWindowRules.bundleIdentifier { $0.hiddenApplications.insert(-41000) }
+            }
+            XCTAssertTrue(minimizeEditor(desktop))
+            XCTAssertEqual(desktop.state.withLock { $0.windows[1001]?.status }, .minimized)
+            XCTAssertEqual(desktop.state.withLock { $0.writes }, ["1001:AXMinimized", "1001:press-minimize"])
+        }
+    }
+
+    func testAmbiguousMinimizeDoesNotPressEvenAfterRepeatedNegativeReads() {
+        let desktop = BehaviorDesktop()
+        desktop.state.withLock {
+            $0.ignoreWrites = true
+            $0.lostMinimizeReply = true
+        }
+        XCTAssertFalse(minimizeEditor(desktop))
+        XCTAssertEqual(desktop.state.withLock { $0.writes }, ["1001:AXMinimized"])
+    }
+
+    func testUnreadableMinimizedFlagCannotAuthorizeAnotherMutation() {
+        let desktop = BehaviorDesktop()
+        desktop.state.withLock {
+            $0.ignoreWrites = true
+            $0.unreadableMinimizedFlag = true
+        }
+        XCTAssertFalse(minimizeEditor(desktop))
+        XCTAssertEqual(desktop.state.withLock { $0.writes }, ["1001:AXMinimized"])
+    }
+
+    func testOffscreenWindowWithALaggingMinimizeFlagIsNotPressedAgain() {
+        let desktop = BehaviorDesktop()
+        desktop.state.withLock { $0.delayedMinimizeReads = 50 }
+        _ = minimizeEditor(desktop)
+        XCTAssertEqual(desktop.state.withLock { $0.writes }, ["1001:AXMinimized"])
+    }
+
+    func testRetiringWindowAfterAnIgnoredWritePreventsButtonPress() {
+        let desktop = BehaviorDesktop()
+        desktop.state.withLock {
+            $0.ignoreWrites = true
+            $0.afterAttributeWrite = { [weak desktop] _, _ in desktop?.replaceElement(for: 1001) }
+        }
+        XCTAssertFalse(minimizeEditor(desktop))
+        XCTAssertEqual(desktop.state.withLock { $0.writes }, ["1001:AXMinimized"])
+    }
+}
+
+extension TaskbarBehaviorTests {
+    func testDelayedMinimizeButtonAfterIgnoredWriteIsConfirmedWithoutAnotherPress() {
+        let desktop = BehaviorDesktop()
+        desktop.state.withLock {
+            $0.ignoreWrites = true
+            $0.delayedMinimizeReads = 2
+            $0.windows[1002]?.status = .minimized
+        }
+        XCTAssertTrue(minimizeEditor(desktop))
+        XCTAssertEqual(desktop.state.withLock { $0.writes }, ["1001:AXMinimized", "1001:press-minimize"])
+        XCTAssertEqual(desktop.state.withLock { $0.focused }, 2001)
     }
 }
