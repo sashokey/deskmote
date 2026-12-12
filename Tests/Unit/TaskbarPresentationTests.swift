@@ -1,6 +1,15 @@
 import XCTest
 
 final class TaskbarPresentationTests: XCTestCase {
+    func testWindowStatusSurvivesPresentationWithoutLosingItsType() {
+        let cases: [WindowStatus] = [.active, .inactive, .minimized, .hidden, .closedPending, .disappeared]
+        for status in cases {
+            let window = item("window", status: status)
+            XCTAssertEqual(window.status, status)
+            XCTAssertEqual(window.status.isParked, [.minimized, .hidden].contains(status))
+        }
+    }
+
     private func item(_ id: String, app: String = "editor", display: String? = "left",
                       status: WindowStatus = .inactive, title: String? = nil) -> StripItem {
         StripItem(record: WindowRecord(id: WindowID(rawValue: id), appID: AppID(rawValue: app), pid: 100,

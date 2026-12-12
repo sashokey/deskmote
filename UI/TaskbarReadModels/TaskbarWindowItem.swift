@@ -20,7 +20,7 @@ enum WindowDisplayTitle {
 struct StripItem: Hashable {
     let id: String
     let title: String
-    let status: String
+    let status: WindowStatus
     let appID: String
     let bundleIdentifier: String?
     let applicationOrigin: ApplicationOrigin?
@@ -62,13 +62,13 @@ struct StripItem: Hashable {
         let anchor = members.min { ($0.cgWindowID ?? .max) < ($1.cgWindowID ?? .max) } ?? members[0]
         let token = members[0].groupID
         let representative = members.first { $0.status == .active }
-            ?? members.first { $0.status != .minimized && $0.status != .hidden }
+            ?? members.first { !$0.status.isParked }
             ?? anchor
 
         self.id = token
         self.actionIdentity = representative.actionIdentity
         self.title = representative.title
-        self.status = representative.status.rawValue
+        self.status = representative.status
         self.appID = representative.owningApplication?.bundleIdentifier ?? representative.appID.rawValue
         self.bundleIdentifier = representative.owningApplication?.bundleIdentifier ?? representative.bundleIdentifier
         self.applicationOrigin = representative.applicationOrigin

@@ -338,7 +338,7 @@ final class TaskbarSpaceStore: ObservableObject {
         let next = StripItem.openWindows(from: source).compactMap { item -> WindowSpaceRequest? in
             guard let identity = item.spaceIdentity else { return nil }
             return WindowSpaceRequest(identity: identity,
-                isParked: item.status == WindowStatus.minimized.rawValue || item.status == WindowStatus.hidden.rawValue,
+                isParked: item.status.isParked,
                 isOnDesktop: item.isOnDesktop, displayUUID: item.displayUUID,
                 displayOverlap: item.displayOverlap, isRecheckingDisplayOverlap: item.isRecheckingDisplayOverlap)
         }

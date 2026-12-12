@@ -22,7 +22,7 @@ enum TaskbarPresentation {
                              includePendingTransfers: Bool = false) -> [String: StripItem] {
         let needsPrimaryEvidence = filter.needsPrimaryDisplayEvidence(layoutCount: spaces.layouts.count)
         return Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }).filter { _, item in
-            let parked = item.status == WindowStatus.minimized.rawValue || item.status == WindowStatus.hidden.rawValue
+            let parked = item.status.isParked
             if !parked {
                 let matchesDisplay = spaces.matchesExternalDisplay(item.spaceIdentity, displayUUID: item.displayUUID)
                 if matchesDisplay, let overlap = item.displayOverlap,

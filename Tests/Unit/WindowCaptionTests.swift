@@ -95,7 +95,7 @@ final class OpenWindowStripItemsTests: XCTestCase {
             record("hidden", status: .hidden)
         ]))
         XCTAssertEqual(items.map(\.id), ["minimized", "hidden"])
-        XCTAssertEqual(items.map(\.status), ["minimized", "hidden"])
+        XCTAssertEqual(items.map(\.status), [.minimized, .hidden])
     }
 
     func testDisappearedWindowIsExcludedBeforeCountingCards() {

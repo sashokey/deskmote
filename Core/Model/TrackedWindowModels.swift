@@ -137,4 +137,6 @@ enum WindowStatus: String, Hashable, Codable, Sendable {
     case hidden
     case closedPending
     case disappeared
+
+    var isParked: Bool { self == .minimized || self == .hidden }
 }
