@@ -4,6 +4,51 @@ import XCTest
 
 @MainActor
 final class AppsMenuStoreTests: XCTestCase {
+    func testNewHigherPriorityCopyCannotReplaceAnExistingPin() async throws {
+        let root = TestFileSystem.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let roots = ["User", "Local"].map { root.appendingPathComponent($0) }
+        let original = roots[1].appendingPathComponent("Original.app", isDirectory: true)
+        let extra = roots[0].appendingPathComponent("Extra.app", isDirectory: true)
+        try createApplication(at: original, identifier: "test.copy")
+        var now = ContinuousClock.now
+        let suite = UUID().uuidString
+        let storeDefaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { storeDefaults.removePersistentDomain(forName: suite) }
+        let store = makeAppsFixtureStore(defaults: storeDefaults, applicationDirectories: roots, catalogNow: { now })
+        let first = await store.loadCatalog()
+        store.pin(try XCTUnwrap(first.all?.first))
+        try createApplication(at: extra, identifier: "test.copy")
+        now += .seconds(6)
+        let refreshed = await store.loadCatalog()
+        XCTAssertEqual(refreshed.installed.map(\.url), [extra.resolvingSymlinksInPath()])
+        XCTAssertEqual(refreshed.applications(in: store.pins[0]).map(\.url), [original.resolvingSymlinksInPath()])
+        let cached = makeAppsFixtureStore(defaults: storeDefaults, applicationDirectories: roots)
+        XCTAssertEqual(cached.catalogSnapshot?.applications(in: cached.pins[0]).first?.url, original.resolvingSymlinksInPath())
+    }
+
+    func testConfirmedPinRelocationSurvivesReuseOfTheOldPath() async throws {
+        let root = TestFileSystem.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let roots = ["User", "Local"].map { root.appendingPathComponent($0) }
+        let original = roots[0].appendingPathComponent("Old.app", isDirectory: true)
+        let moved = roots[1].appendingPathComponent("Moved.app", isDirectory: true)
+        try createApplication(at: original, identifier: "test.move")
+        try FileManager.default.createDirectory(at: roots[1], withIntermediateDirectories: true)
+        var now = ContinuousClock.now
+        let store = makeAppsFixtureStore(applicationDirectories: roots, catalogNow: { now })
+        let first = await store.loadCatalog()
+        store.pin(try XCTUnwrap(first.all?.first))
+        try FileManager.default.moveItem(at: original, to: moved)
+        now += .seconds(6)
+        let second = await store.loadCatalog()
+        XCTAssertEqual(second.applications(in: store.pins[0]).first?.url, moved.resolvingSymlinksInPath())
+        try createApplication(at: original, identifier: "test.move")
+        now += .seconds(6)
+        let third = await store.loadCatalog()
+        XCTAssertEqual(third.applications(in: store.pins[0]).first?.url, moved.resolvingSymlinksInPath())
+    }
+
     func testPinPreservesTheSelectedCopyAcrossFoldersAndRestart() async throws {
         let root = TestFileSystem.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
