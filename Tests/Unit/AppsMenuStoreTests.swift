@@ -574,7 +574,9 @@ extension AppsMenuStoreTests {
         var stale = false
         let resolved = try URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],
                                relativeTo: nil, bookmarkDataIsStale: &stale)
-        XCTAssertEqual(resolved.path, editor.url.path)
+        let resolvedID = try resolved.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
+        let expectedID = try editor.url.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
+        XCTAssertTrue(try XCTUnwrap(resolvedID).isEqual(XCTUnwrap(expectedID)))
         let folder = store.pins[1].id
         store.groupPin(store.pins[0].id, into: folder)
         store.renameFolder(folder, to: "Work")
