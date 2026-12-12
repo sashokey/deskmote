@@ -299,51 +299,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     private var nextOverlapRevision: UInt64 = 0
     private var inventoryTimeouts: [pid_t: InventoryTimeout] = [:]
     private var pendingPeriodicSnapshot: (token: UInt64, onScreenIDs: Set<CGWindowID>)?
-    private struct FocusForeground {
-        let pid: pid_t?
-        let revision: UInt64
-    }
-    private struct PendingFocusRead {
-        let id = UUID()
-        let revision: UInt64
-        let foregroundRevision: UInt64
-        let mutationGeneration: UInt64
-        let identity: ScanAdmissionDecision.ProcessIdentity
-    }
-    private struct ConfirmedFocus {
-        let observedAt: TimeInterval
-        let windowID: CGWindowID?
-        let element: AXElementKey?
-    }
-    private var focusRevisions: [pid_t: UInt64] = [:]
-    private var focusInvalidatedAt: [pid_t: TimeInterval] = [:]
-    private var confirmedFocus: [pid_t: ConfirmedFocus] = [:]
-    private var pendingFocusReads: [pid_t: PendingFocusRead] = [:]
-    private var trailingFocusReads = Set<pid_t>()
-    private struct PendingSystemFocusRead {
-        let id = UUID()
-        let revision: UInt64
-        let foregroundRevision: UInt64
-        let frontmostPID: pid_t
-        let identities: [pid_t: ScanAdmissionDecision.ProcessIdentity]
-        let mutationGenerations: [pid_t: UInt64]
-    }
-    private struct ConfirmedFocusWindow {
-        let foregroundRevision: UInt64
-        let identity: ScanAdmissionDecision.ProcessIdentity
-        let windowID: CGWindowID
-        let windowElement: AXElementKey
-        let mutationGeneration: UInt64
-    }
-    private var systemFocusRevision: UInt64 = 0
-    private var pendingSystemFocusRead: PendingSystemFocusRead?
-    private var trailingSystemFocusRead = false
-    private var confirmedSystemFocus: ConfirmedFocusWindow?
-    private var confirmedLocalFocus: ConfirmedFocusWindow?
-    private var unreadSystemFocusForegroundRevision: UInt64?
-    private var focusForegroundPID: pid_t?
-    private var focusForegroundRevision: UInt64 = 0
-    private var focusForegroundChangedAt: TimeInterval = 0
+    private let focusTracker: WindowFocusTracker
     var mutationGenerations: [pid_t: UInt64] = [:]
 
     private let reader: any AppTrackerWindowReading
@@ -446,6 +402,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         self.displayTableProvider = displayTableProvider
         self.displayTable = displayTableProvider()
         self.reader = reader
+        focusTracker = WindowFocusTracker(reader: reader, work: work)
         self.processProvider = processProvider
         self.workspaceNotifications = workspaceNotifications
         self.makeWindowObserver = makeWindowObserver ?? { AppWindowObserver(pid: $0) }
@@ -531,19 +488,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         overlapRecoveries.removeAll()
         inventoryTimeouts.removeAll()
         pendingPeriodicSnapshot = nil
-        focusRevisions.removeAll()
-        focusInvalidatedAt.removeAll()
-        focusForegroundChangedAt = 0
-        confirmedFocus.removeAll()
-        pendingFocusReads.removeAll()
-        trailingFocusReads.removeAll()
-        systemFocusRevision &+= 1
-        pendingSystemFocusRead = nil
-        trailingSystemFocusRead = false
-        confirmedSystemFocus = nil
-        confirmedLocalFocus = nil
-        unreadSystemFocusForegroundRevision = nil
-        observeFocusForeground(nil)
+        focusTracker.reset()
         mutationGenerations.removeAll()
         gateStates.removeAll()
         scanMemos.removeAll()
@@ -758,7 +703,9 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
             refreshBorderlessFullscreen(in: &app, from: cgSnapshot)
         }
         apps[pid] = app
-        refreshSystemFocusAfterReplacingWindows(pid: pid, previous: previousWindows, current: newByID)
+        if focusTracker.requiresSystemRefresh(pid: pid, previous: previousWindows, current: newByID) {
+            requestSystemFocusedWindowRead(invalidate: false)
+        }
     }
 
     private func subscribedElement(pid: pid_t, cgWindowID: CGWindowID) -> (element: AXUIElement, instanceID: UInt64)? {
@@ -1451,7 +1398,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
 
     private func finishExhaustedLaunchFocus(pid: pid_t) {
         guard let launch = launchObservations[pid], launch.receivedLaunch, launch.admittedFirstWindow, launch.retries.isEmpty,
-              pendingFocusReads[pid] == nil, !hasActiveInventoryRead(pid: pid) else { return }
+              !focusTracker.isReading(pid), !hasActiveInventoryRead(pid: pid) else { return }
         finishLaunchObservation(pid: pid)
     }
 
@@ -1507,11 +1454,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         trailingEventReads.removeValue(forKey: pid)
         cancelFinderCreationRetry(pid: pid)
         inventoryTimeouts.removeValue(forKey: pid)
-        focusRevisions.removeValue(forKey: pid)
-        focusInvalidatedAt.removeValue(forKey: pid)
-        confirmedFocus.removeValue(forKey: pid)
-        pendingFocusReads.removeValue(forKey: pid)
-        trailingFocusReads.remove(pid)
+        focusTracker.retire(pid)
         mutationGenerations.removeValue(forKey: pid)
         gateStates.removeValue(forKey: pid)
         cancelAbsenceProbeTimer(pid: pid)
@@ -1797,9 +1740,9 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         markReconcileGateDirty(pid: pid)
         clearFirstHiddenMarks(pid: pid)
         invalidateEventReads(pid: pid)
-        if let focus = confirmedFocus[pid], focus.windowID == cgWindowID,
+        if let focus = focusTracker.confirmation(for: pid), focus.windowID == cgWindowID,
            element == nil || focus.element == element.map(AXElementKey.init(e:)) {
-            confirmedFocus.removeValue(forKey: pid)
+            focusTracker.record(nil, for: pid)
             apps[pid]?.windowsByID[cgWindowID]?.isFocused = false
         }
         destroyedWindows[pid, default: [:]][cgWindowID] = DestroyedWindow(element: element)
@@ -1810,7 +1753,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     }
 
     private func handleWindowMinimized(pid: pid_t, cgWindowID: CGWindowID) {
-        focusInvalidatedAt[pid] = uptimeProvider()
+        focusTracker.invalidate(pid, at: uptimeProvider())
         markReconcileGateDirty(pid: pid)
         clearFirstHiddenMarks(pid: pid)
         invalidateEventReads(pid: pid)
@@ -1925,7 +1868,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     }
 
     func handleFocusedWindowChanged(pid: pid_t) {
-        if apps[pid] != nil { focusInvalidatedAt[pid] = uptimeProvider() }
+        if apps[pid] != nil { focusTracker.invalidate(pid, at: uptimeProvider()) }
         markReconcileGateDirty(pid: pid)
         requestFocusedWindowRead(pid: pid)
     }
@@ -1933,18 +1876,14 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     private func requestFocusedWindowRead(pid: pid_t, refreshSystemFocus: Bool = true,
                                           foreground: FocusForeground? = nil) {
         guard work.isActive, apps[pid] != nil else { return }
-        let wasForeground = focusForegroundPID == pid
+        let wasForeground = focusTracker.foregroundPID == pid
         let foreground = foreground ?? focusForegroundForRead()
         if refreshSystemFocus {
-            if confirmedLocalFocus?.identity.pid == pid { confirmedLocalFocus = nil }
+            focusTracker.invalidateLocalWindow(for: pid)
             requestSystemFocusedWindowRead(foreground: foreground)
         }
         guard !wasForeground || foreground.pid == pid else { return }
-        focusRevisions[pid, default: 0] &+= 1
-        if pendingFocusReads[pid] != nil {
-            trailingFocusReads.insert(pid)
-            return
-        }
+        guard focusTracker.reserveLocalRead(pid) else { return }
         beginFocusedWindowRead(pid: pid, foreground: foreground)
     }
 
@@ -1952,68 +1891,55 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         guard let app = apps[pid] else { return }
         let identity = processIdentity(pid: pid, bundleID: app.bundleIdentifier)
         guard canReadTrackedProcess(pid: pid, identity: identity) else { return }
-        let request = PendingFocusRead(revision: focusRevisions[pid, default: 0],
-            foregroundRevision: foreground.revision,
-            mutationGeneration: mutationGenerations[pid, default: 0],
-            identity: identity)
-        pendingFocusReads[pid] = request
-        let reader = reader
-        work.launch(priority: .userInitiated) { [weak self] generation in
-            let cancellation = OperationCancellation()
-            guard let result = await AsyncWorkScope.performBlocking(cancellation: cancellation, operation: {
-                reader.focusedWindowRead(forPID: pid, messagingTimeout: 0.05, cancellation: cancellation)
-            }) else { return }
-            await MainActor.run { [weak self] in
-                guard let self, self.work.isCurrent(generation), self.pendingFocusReads[pid]?.id == request.id else { return }
-                self.pendingFocusReads.removeValue(forKey: pid)
-                defer { self.finishExhaustedLaunchFocus(pid: pid) }
-                if self.trailingFocusReads.remove(pid) != nil {
-                    self.beginFocusedWindowRead(pid: pid, foreground: self.focusForegroundForRead())
-                    return
+        focusTracker.readLocal(identity: identity, foreground: foreground,
+                               mutation: mutationGenerations[pid, default: 0]) { [weak self] request, delivery in
+            guard let self else { return }
+            defer { self.finishExhaustedLaunchFocus(pid: pid) }
+            if case .superseded = delivery {
+                self.beginFocusedWindowRead(pid: pid, foreground: self.focusForegroundForRead())
+                return
+            }
+            guard case let .observed(result) = delivery else { return }
+            guard self.mutationGenerations[pid, default: 0] == request.mutationGeneration,
+                  let app = self.apps[pid],
+                  app.processGeneration != nil,
+                  app.processGeneration == self.processGeneration(request.identity),
+                  ScanAdmissionDecision.ProcessIdentity.matches(probed: request.identity,
+                      current: self.processIdentity(pid: pid, bundleID: app.bundleIdentifier)) else { return }
+            let liveForeground = foreground.pid == pid && self.ownerBindings[pid] != nil
+                ? self.refreshFocusForeground() : nil
+            let focused: CGWindowID?
+            switch result.result {
+            case let .window(id): focused = id
+            case .none: focused = nil
+            case .unread:
+                return
+            }
+            if let focused, app.windowsByID[focused] == nil
+                || result.windowElement.map({ app.windowsByID[focused]?.actionTarget?.element != $0 }) == true {
+                self.scheduleEventRead(pid: pid, source: .focusChanged)
+            }
+            let focusElement = result.windowElement ?? focused.flatMap { app.windowsByID[$0]?.actionTarget?.element }
+            let previous = self.focusTracker.confirmation(for: pid)
+            if let previous, previous.observedAt > result.observedAt,
+               previous.windowID != focused || previous.element != focusElement { return }
+            if liveForeground?.pid == pid, liveForeground?.revision == request.foregroundRevision,
+               self.focusTracker.unreadRevision == request.foregroundRevision,
+               self.applicationOwner(for: pid) != nil {
+                if let focused, let element = result.windowElement {
+                    self.focusTracker.recordLocalWindow(ConfirmedFocusWindow(foregroundRevision: request.foregroundRevision,
+                        identity: request.identity, windowID: focused, windowElement: element,
+                        mutationGeneration: request.mutationGeneration))
+                } else {
+                    self.focusTracker.recordLocalWindow(nil)
                 }
-                guard self.focusRevisions[pid] == request.revision,
-                      self.focusForegroundRevision == request.foregroundRevision,
-                      self.mutationGenerations[pid, default: 0] == request.mutationGeneration,
-                      let app = self.apps[pid],
-                      app.processGeneration != nil,
-                      app.processGeneration == self.processGeneration(request.identity),
-                      ScanAdmissionDecision.ProcessIdentity.matches(probed: request.identity,
-                          current: self.processIdentity(pid: pid, bundleID: app.bundleIdentifier)) else { return }
-                let liveForeground = foreground.pid == pid && self.ownerBindings[pid] != nil
-                    ? self.refreshFocusForeground() : nil
-                let focused: CGWindowID?
-                switch result.result {
-                case let .window(id): focused = id
-                case .none: focused = nil
-                case .unread:
-                    return
-                }
-                if let focused, app.windowsByID[focused] == nil
-                    || result.windowElement.map({ app.windowsByID[focused]?.actionTarget?.element != $0 }) == true {
-                    self.scheduleEventRead(pid: pid, source: .focusChanged)
-                }
-                let focusElement = result.windowElement ?? focused.flatMap { app.windowsByID[$0]?.actionTarget?.element }
-                let previous = self.confirmedFocus[pid]
-                if let previous, previous.observedAt > result.observedAt,
-                   previous.windowID != focused || previous.element != focusElement { return }
-                if liveForeground?.pid == pid, liveForeground?.revision == request.foregroundRevision,
-                   self.unreadSystemFocusForegroundRevision == request.foregroundRevision,
-                   self.applicationOwner(for: pid) != nil {
-                    if let focused, let element = result.windowElement {
-                        self.confirmedLocalFocus = ConfirmedFocusWindow(foregroundRevision: request.foregroundRevision,
-                            identity: request.identity, windowID: focused, windowElement: element,
-                            mutationGeneration: request.mutationGeneration)
-                    } else {
-                        self.confirmedLocalFocus = nil
-                    }
-                }
-                self.recordConfirmedFocus(pid: pid, windowID: focused, element: focusElement,
-                                          observedAt: result.observedAt)
-                self.rebuildSnapshot(onScreenCGIDs: self.lastOnScreenCGIDs, foreground: liveForeground)
-                if let focused, let exact = result.windowElement, result.observedAt >= (previous?.observedAt ?? 0) {
-                    self.completeExactLaunchFocusIfPending(pid: pid, windowID: focused, element: exact,
-                                                     observedAt: result.observedAt)
-                }
+            }
+            self.recordConfirmedFocus(pid: pid, windowID: focused, element: focusElement,
+                                      observedAt: result.observedAt)
+            self.rebuildSnapshot(onScreenCGIDs: self.lastOnScreenCGIDs, foreground: liveForeground)
+            if let focused, let exact = result.windowElement, result.observedAt >= (previous?.observedAt ?? 0) {
+                self.completeExactLaunchFocusIfPending(pid: pid, windowID: focused, element: exact,
+                                                 observedAt: result.observedAt)
             }
         }
     }
@@ -2021,8 +1947,8 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     private func recordConfirmedFocus(pid: pid_t, windowID: CGWindowID?, element: AXElementKey?,
                                       observedAt: TimeInterval) {
         guard let app = apps[pid] else { return }
-        confirmedFocus[pid] = ConfirmedFocus(observedAt: max(confirmedFocus[pid]?.observedAt ?? 0, observedAt),
-                                            windowID: windowID, element: element)
+        let timestamp = max(focusTracker.confirmation(for: pid)?.observedAt ?? 0, observedAt)
+        focusTracker.record(ConfirmedFocus(observedAt: timestamp, windowID: windowID, element: element), for: pid)
         for id in app.windowOrder {
             apps[pid]?.windowsByID[id]?.isFocused = id == windowID &&
                 (element.map { app.windowsByID[id]?.actionTarget?.element == $0 } ?? true)
@@ -2033,11 +1959,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         let pid = focus.pid
         guard work.isActive else { return }
         let foreground = frontmostPIDProvider()
-        guard foreground == pid, focus.observedAt >= focusForegroundChangedAt,
-              focus.observedAt >= (focusInvalidatedAt[pid] ?? 0),
-              focus.observedAt >= (confirmedFocus[pid]?.observedAt ?? 0) else {
-            return
-        }
+        guard foreground == pid, focusTracker.accepts(focus) else { return }
         guard systemFocusFamily(frontmostPID: pid) == nil, target.pid == pid, let app = apps[pid], !app.isHidden,
               let generation = target.processGeneration, app.processGeneration == generation,
               processGeneration(processIdentity(pid: pid, bundleID: app.bundleIdentifier)) == generation,
@@ -2050,17 +1972,17 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         observeFocusForeground(pid)
         if seat.isMinimized { recordWindowDeminiaturized(pid: pid, cgWindowID: focus.windowID) }
         recordConfirmedFocus(pid: pid, windowID: focus.windowID, element: focus.element, observedAt: focus.observedAt)
-        rebuildSnapshot(onScreenCGIDs: lastOnScreenCGIDs, foreground: .init(pid: pid, revision: focusForegroundRevision))
+        rebuildSnapshot(onScreenCGIDs: lastOnScreenCGIDs, foreground: .init(pid: pid, revision: focusTracker.foregroundRevision))
         if seat.isMinimized { spaceInvalidations.send(focus.windowID) }
     }
 
     private func completeExactLaunchFocusIfPending(pid: pid_t, windowID: CGWindowID, element: AXElementKey,
                                                    observedAt: TimeInterval) {
         guard work.isActive, launchObservations[pid] != nil else { return }
-        let revision = focusRevisions[pid, default: 0]
-        let foregroundRevision = focusForegroundRevision
-        guard focusForegroundForRead().pid == pid, revision == focusRevisions[pid, default: 0],
-              foregroundRevision == focusForegroundRevision, let confirmed = confirmedFocus[pid],
+        let revision = focusTracker.revision(for: pid)
+        let foregroundRevision = focusTracker.foregroundRevision
+        guard focusForegroundForRead().pid == pid, revision == focusTracker.revision(for: pid),
+              foregroundRevision == focusTracker.foregroundRevision, let confirmed = focusTracker.confirmation(for: pid),
               confirmed.observedAt == observedAt, confirmed.windowID == windowID, confirmed.element == element,
               completeLaunchFocus(pid: pid, windowID: windowID, element: element) else { return }
     }
@@ -2071,44 +1993,13 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         return ownerBindings.contains { apps[$0.key] != nil && $0.value.owner.identity.pid == frontmostPID } ? frontmostPID : nil
     }
 
-    private func refreshSystemFocusAfterReplacingWindows(pid: pid_t, previous: [CGWindowID: WindowEntry],
-                                                          current: [CGWindowID: WindowEntry]) {
-        let confirmed = confirmedSystemFocus
-        let hasPendingRead = pendingSystemFocusRead?.identities[pid] != nil
-
-        func wasReplaced(_ id: CGWindowID) -> Bool {
-            guard let old = previous[id]?.actionTarget?.element,
-                  let new = current[id]?.actionTarget?.element else { return false }
-            return old != new
-        }
-
-        if let local = confirmedLocalFocus, local.identity.pid == pid, wasReplaced(local.windowID) {
-            confirmedLocalFocus = nil
-        }
-        if let confirmed, confirmed.identity.pid == pid, wasReplaced(confirmed.windowID),
-           confirmed.windowElement != current[confirmed.windowID]?.actionTarget?.element {
-            confirmedSystemFocus = nil
-            requestSystemFocusedWindowRead(invalidate: false)
-        } else if hasPendingRead && current.keys.contains(where: wasReplaced) {
-            requestSystemFocusedWindowRead(invalidate: false)
-        }
-    }
-
     private func requestSystemFocusedWindowRead(invalidate: Bool = true, foreground: FocusForeground? = nil) {
         guard work.isActive, !ownerBindings.isEmpty else { return }
         let foreground = foreground ?? refreshFocusForeground()
         guard systemFocusFamily(frontmostPID: foreground.pid) != nil else { return }
-        systemFocusRevision &+= 1
-        if invalidate {
-            let hadFocus = confirmedSystemFocus != nil || unreadSystemFocusForegroundRevision != nil
-            confirmedSystemFocus = nil
-            unreadSystemFocusForegroundRevision = nil
-            if hadFocus { rebuildSnapshot(onScreenCGIDs: lastOnScreenCGIDs, foreground: foreground) }
-        }
-        if pendingSystemFocusRead != nil {
-            trailingSystemFocusRead = true
-            return
-        }
+        guard focusTracker.reserveSystemRead(invalidate: invalidate, onInvalidation: {
+            rebuildSnapshot(onScreenCGIDs: lastOnScreenCGIDs, foreground: foreground)
+        }) else { return }
         beginSystemFocusedWindowRead(foreground: foreground)
     }
 
@@ -2121,50 +2012,37 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
             guard app.processGeneration != nil, app.processGeneration == processGeneration(identity) else { return nil }
             return (pid, identity)
         })
-        let request = PendingSystemFocusRead(revision: systemFocusRevision, foregroundRevision: foreground.revision, frontmostPID: frontmostPID,
-            identities: identities, mutationGenerations: mutationGenerations)
-        pendingSystemFocusRead = request
-        let reader = reader
-        work.launch(priority: .userInitiated) { [weak self] generation in
-            let cancellation = OperationCancellation()
-            guard let result = await AsyncWorkScope.performBlocking(cancellation: cancellation, operation: {
-                reader.systemFocusedWindowRead(messagingTimeout: 0.05, cancellation: cancellation)
-            }) else { return }
-            await MainActor.run { [weak self] in
-                guard let self, self.work.isCurrent(generation), self.pendingSystemFocusRead?.id == request.id else { return }
-                self.pendingSystemFocusRead = nil
-                if self.trailingSystemFocusRead {
-                    self.trailingSystemFocusRead = false
-                    self.beginSystemFocusedWindowRead(foreground: self.refreshFocusForeground())
-                    return
-                }
-                guard self.systemFocusRevision == request.revision,
-                      self.focusForegroundRevision == request.foregroundRevision else { return }
-                let foreground = self.refreshFocusForeground()
-                guard foreground.pid == request.frontmostPID, foreground.revision == request.foregroundRevision else { return }
-                self.confirmedSystemFocus = nil
-                self.unreadSystemFocusForegroundRevision = nil
-                if case let .window(pid, windowID) = result.result, let element = result.windowElement,
-                   let identity = request.identities[pid],
-                   self.mutationGenerations[pid, default: 0] == request.mutationGenerations[pid, default: 0],
-                   let app = self.apps[pid], app.processGeneration == self.processGeneration(identity),
-                   ScanAdmissionDecision.ProcessIdentity.matches(probed: identity,
-                       current: self.processIdentity(pid: pid, bundleID: app.bundleIdentifier)) {
-                    self.confirmedSystemFocus = ConfirmedFocusWindow(foregroundRevision: request.foregroundRevision,
-                        identity: identity, windowID: windowID, windowElement: element,
-                        mutationGeneration: request.mutationGenerations[pid, default: 0])
-                }
-                if case .unread = result.result {
-                    self.unreadSystemFocusForegroundRevision = request.foregroundRevision
-                    let pid = request.frontmostPID
-                    if self.applicationOwner(for: pid) != nil, self.pendingFocusReads[pid] == nil {
-                        self.requestFocusedWindowRead(pid: pid, refreshSystemFocus: false, foreground: foreground)
-                    }
-                } else {
-                    self.confirmedLocalFocus = nil
-                }
-                self.rebuildSnapshot(onScreenCGIDs: self.lastOnScreenCGIDs, foreground: foreground)
+        focusTracker.readSystem(frontmostPID: frontmostPID, revision: foreground.revision, identities: identities,
+                                mutations: mutationGenerations) { [weak self] request, delivery in
+            guard let self else { return }
+            if case .superseded = delivery {
+                self.beginSystemFocusedWindowRead(foreground: self.refreshFocusForeground())
+                return
             }
+            guard case let .observed(result) = delivery else { return }
+            let foreground = self.refreshFocusForeground()
+            guard foreground.pid == request.frontmostPID, foreground.revision == request.foregroundRevision else { return }
+            var window: ConfirmedFocusWindow?
+            if case let .window(pid, windowID) = result.result, let element = result.windowElement,
+               let identity = request.identities[pid],
+               self.mutationGenerations[pid, default: 0] == request.mutationGenerations[pid, default: 0],
+               let app = self.apps[pid], app.processGeneration == self.processGeneration(identity),
+               ScanAdmissionDecision.ProcessIdentity.matches(probed: identity,
+                   current: self.processIdentity(pid: pid, bundleID: app.bundleIdentifier)) {
+                window = ConfirmedFocusWindow(foregroundRevision: request.foregroundRevision,
+                    identity: identity, windowID: windowID, windowElement: element,
+                    mutationGeneration: request.mutationGenerations[pid, default: 0])
+            }
+            if case .unread = result.result {
+                self.focusTracker.recordSystemWindow(nil, unread: true)
+                let pid = request.frontmostPID
+                if self.applicationOwner(for: pid) != nil, !self.focusTracker.isReading(pid) {
+                    self.requestFocusedWindowRead(pid: pid, refreshSystemFocus: false, foreground: foreground)
+                }
+            } else {
+                self.focusTracker.recordSystemWindow(window, unread: false)
+            }
+            self.rebuildSnapshot(onScreenCGIDs: self.lastOnScreenCGIDs, foreground: foreground)
         }
     }
 
@@ -2249,7 +2127,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
             identity: identity,
             intent: intent,
             launchFocusRevisions: launchObservations[pid].map { _ in
-                (focusRevisions[pid, default: 0], focusForegroundRevision)
+                (focusTracker.revision(for: pid), focusTracker.foregroundRevision)
             },
             skipsCGWithoutWindows: awaitsFirstWindow,
             absenceProbes: readsCreationDirectly ? [] : takeDueAbsenceProbes(pid: pid)
@@ -2663,7 +2541,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
             let application = eligibilityApplication(for: app)
             let observed: [AXWindowSnapshot]
             let observedAt = windows.first?.focusReadUptime
-            if let focus = confirmedFocus[pid], observedAt.map({ $0 < focus.observedAt }) ?? true {
+            if let focus = focusTracker.confirmation(for: pid), observedAt.map({ $0 < focus.observedAt }) ?? true {
                 observed = windows.map { snapshot in
                     var snapshot = snapshot
                     snapshot.isFocusedWindow = snapshot.cgWindowID == focus.windowID &&
@@ -2676,10 +2554,10 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
                     let focused = windows.first(where: \.isFocusedWindow)
                     let focus = ConfirmedFocus(observedAt: observedAt, windowID: focused?.cgWindowID,
                                                element: focused.map { AXElementKey(e: $0.element) })
-                    confirmedFocus[pid] = focus
+                    focusTracker.record(focus, for: pid)
                     if let revisions = request.launchFocusRevisions,
-                       revisions.focus == focusRevisions[pid, default: 0],
-                       revisions.foreground == focusForegroundRevision {
+                       revisions.focus == focusTracker.revision(for: pid),
+                       revisions.foreground == focusTracker.foregroundRevision {
                         exactLaunchFocus = focus
                     }
                 }
@@ -2716,7 +2594,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         let pid = app.pid
         let application = eligibilityApplication(for: app)
         let now = Date()
-        let focus = confirmedFocus[pid]
+        let focus = focusTracker.confirmation(for: pid)
         var current = app
         for var window in windows {
             let element = AXElementKey(e: window.element)
@@ -2864,11 +2742,11 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         let pid = frontmostPIDProvider()
         if frontmostCacheEnabled { cachedFrontmostPID = pid }
         else { observeFocusForeground(pid) }
-        return FocusForeground(pid: pid, revision: focusForegroundRevision)
+        return FocusForeground(pid: pid, revision: focusTracker.foregroundRevision)
     }
 
     private func refreshFocusForeground() -> FocusForeground {
-        let previous = focusForegroundRevision
+        let previous = focusTracker.foregroundRevision
         let foreground = sampleFocusForeground()
         if foreground.revision != previous {
             rebuildSnapshot(onScreenCGIDs: lastOnScreenCGIDs, foreground: foreground)
@@ -2879,24 +2757,18 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     private func focusForegroundForRead() -> FocusForeground {
         guard ownerBindings.isEmpty else { return refreshFocusForeground() }
         let pid = currentFrontmostPID()
-        return FocusForeground(pid: pid, revision: focusForegroundRevision)
+        return FocusForeground(pid: pid, revision: focusTracker.foregroundRevision)
     }
 
     private func observeFocusForeground(_ pid: pid_t?) {
-        guard pid != focusForegroundPID else { return }
-        if let previous = focusForegroundPID, launchObservations[previous]?.admittedFirstWindow == true {
+        guard pid != focusTracker.foregroundPID else { return }
+        if let previous = focusTracker.foregroundPID, launchObservations[previous]?.admittedFirstWindow == true {
             finishLaunchObservation(pid: previous)
         }
-        if let pid, focusForegroundPID != nil {
-            confirmedFocus.removeValue(forKey: pid)
+        if let pid, focusTracker.foregroundPID != nil {
             for id in apps[pid]?.windowOrder ?? [] { apps[pid]?.windowsByID[id]?.isFocused = false }
         }
-        focusForegroundPID = pid
-        focusForegroundRevision &+= 1
-        focusForegroundChangedAt = uptimeProvider()
-        confirmedSystemFocus = nil
-        confirmedLocalFocus = nil
-        unreadSystemFocusForegroundRevision = nil
+        focusTracker.changeForeground(to: pid, at: uptimeProvider())
     }
 
     func refreshFrontmostWindow() {
@@ -2923,7 +2795,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     }
 
     private func reconcile() {
-        let previousForeground = focusForegroundRevision
+        let previousForeground = focusTracker.foregroundRevision
         let foreground = sampleFocusForeground()
         var changed = foreground.revision != previousForeground
 
@@ -3312,16 +3184,16 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     private func rebuildSnapshot(onScreenCGIDs: Set<CGWindowID>? = nil, foreground: FocusForeground? = nil) {
         pendingPeriodicSnapshot = nil
         let frontmostPID: pid_t?
-        if let foreground, foreground.revision == focusForegroundRevision {
+        if let foreground, foreground.revision == focusTracker.foregroundRevision {
             frontmostPID = foreground.pid
-        } else if confirmedSystemFocus != nil || confirmedLocalFocus != nil {
+        } else if focusTracker.systemWindow != nil || focusTracker.localWindow != nil {
             frontmostPID = sampleFocusForeground().pid
         } else {
             frontmostPID = currentFrontmostPID()
         }
         let family = systemFocusFamily(frontmostPID: frontmostPID)
-        let familyFocus = confirmedSystemFocus.flatMap(validFocusWindow)
-            ?? (unreadSystemFocusForegroundRevision == focusForegroundRevision
+        let familyFocus = focusTracker.systemWindow.flatMap(validFocusWindow)
+            ?? (focusTracker.unreadRevision == focusTracker.foregroundRevision
                 ? frontmostPID.flatMap(localFocusWindow(frontmostPID:)) : nil)
         if let onScreenCGIDs { lastOnScreenCGIDs = onScreenCGIDs }
         var windows: [WindowID: WindowRecord] = [:]
@@ -3364,7 +3236,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
 
     private func validFocusWindow(_ focus: ConfirmedFocusWindow) -> ConfirmedFocusWindow? {
         let pid = focus.identity.pid
-        guard focus.foregroundRevision == focusForegroundRevision, let app = apps[pid],
+        guard focus.foregroundRevision == focusTracker.foregroundRevision, let app = apps[pid],
               focus.mutationGeneration == mutationGenerations[pid, default: 0],
               app.windowsByID[focus.windowID]?.actionTarget?.element == focus.windowElement,
               app.processGeneration == processGeneration(focus.identity),
@@ -3374,9 +3246,9 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     }
 
     private func localFocusWindow(frontmostPID pid: pid_t) -> ConfirmedFocusWindow? {
-        guard let focus = confirmedLocalFocus, focus.identity.pid == pid,
+        guard let focus = focusTracker.localWindow, focus.identity.pid == pid,
               applicationOwner(for: pid) != nil,
-              let latest = confirmedFocus[pid], latest.windowID == focus.windowID,
+              let latest = focusTracker.confirmation(for: pid), latest.windowID == focus.windowID,
               latest.element == focus.windowElement else { return nil }
         return validFocusWindow(focus)
     }
