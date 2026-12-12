@@ -8,7 +8,6 @@ enum ScanProbeGateDecision {
         var identity: ScanAdmissionDecision.ProcessIdentity
         var lastCGIDs: Set<CGWindowID>
         var lastCGParents: [CGWindowID: CGWindowID] = [:]
-        var verdictWasNoEligible: Bool
     }
 
     struct Input {
@@ -29,7 +28,6 @@ enum ScanProbeGateDecision {
         case identityChanged
         case cgSetChanged
         case cgParentsChanged
-        case memoNotConclusive
     }
 
     enum Verdict: Equatable {
@@ -55,8 +53,6 @@ enum ScanProbeGateDecision {
             .probe(.cgSetChanged)
         case let memo? where memo.lastCGParents != input.cgParents:
             .probe(.cgParentsChanged)
-        case let memo? where !memo.verdictWasNoEligible:
-            .probe(.memoNotConclusive)
         case .some:
             .skipMemoized
         }

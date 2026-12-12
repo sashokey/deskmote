@@ -7,7 +7,7 @@ final class ScanProbeGateDecisionTests: XCTestCase {
     )
 
     private var conclusiveMemo: ScanProbeGateDecision.Memo {
-        ScanProbeGateDecision.Memo(identity: identity, lastCGIDs: [77], verdictWasNoEligible: true)
+        ScanProbeGateDecision.Memo(identity: identity, lastCGIDs: [77])
     }
 
     private var staleIdentity: ScanAdmissionDecision.ProcessIdentity {
@@ -83,19 +83,15 @@ final class ScanProbeGateDecisionTests: XCTestCase {
         )
     }
 
-    func testInconclusiveMemoProbes() {
-        var memo = conclusiveMemo
-        memo.verdictWasNoEligible = false
-        XCTAssertEqual(
-            ScanProbeGateDecision.decisionFromEvidence(input(memo: memo)),
-            .probe(.memoNotConclusive)
-        )
+    func testChangedParentsInvalidateMemoForUnchangedIDs() {
+        var request = input(memo: conclusiveMemo)
+        request.cgParents = [77: 42]
+        XCTAssertEqual(ScanProbeGateDecision.decisionFromEvidence(request), .probe(.cgParentsChanged))
     }
 
     func testMemoValidationReportsTheHighestPriorityReason() {
         var memo = conclusiveMemo
         memo.identity = staleIdentity
-        memo.verdictWasNoEligible = false
         XCTAssertEqual(
             ScanProbeGateDecision.decisionFromEvidence(input(cgWindowIDs: [78], memo: memo)),
             .probe(.identityChanged)

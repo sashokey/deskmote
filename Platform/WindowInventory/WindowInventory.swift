@@ -3253,8 +3253,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
                 scanMemos[entry.pid] = ScanProbeGateDecision.Memo(
                     identity: entry.identity,
                     lastCGIDs: windowIDs,
-                    lastCGParents: parents,
-                    verdictWasNoEligible: true
+                    lastCGParents: parents
                 )
             } else {
                 scanMemos.removeValue(forKey: entry.pid)
