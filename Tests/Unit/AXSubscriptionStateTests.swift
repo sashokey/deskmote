@@ -183,8 +183,8 @@ final class WindowSubscriptionLedgerTests: XCTestCase {
         typealias Policy = WindowSubscriptionAttemptPolicy
         XCTAssertEqual(Policy.step(item: .destroyed, index: 0, sawTimeout: false, elapsed: 0.2, timeLimit: 0.05), .send)
         XCTAssertEqual(Policy.step(item: .miniaturized, index: 1, sawTimeout: false, elapsed: 0.06, timeLimit: 0.05),
-                       .stop(.retryTimeLimit))
-        XCTAssertEqual(Policy.step(item: .miniaturized, index: 1, sawTimeout: true, elapsed: 0.01, timeLimit: 0.05), .stop(nil))
+                       .stop)
+        XCTAssertEqual(Policy.step(item: .miniaturized, index: 1, sawTimeout: true, elapsed: 0.01, timeLimit: 0.05), .stop)
     }
 
 

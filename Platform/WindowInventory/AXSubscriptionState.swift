@@ -27,13 +27,6 @@ enum WindowSubscriptionAttemptKind: String, Codable, Equatable {
     case retry
 }
 
-enum WindowSubscriptionStop: String, Codable, Equatable {
-    case completed
-    case timeoutSkippedRest
-    case retryTimeLimit
-    case dead
-}
-
 struct WindowSubscriptionLedger<Element: Hashable> {
     struct Record {
         var element: Element
@@ -171,7 +164,7 @@ enum WindowSubscriptionAttemptPolicy {
     enum Step: Equatable {
         case send
         case skip
-        case stop(WindowSubscriptionStop?)
+        case stop
     }
 
     static func step(
@@ -182,8 +175,8 @@ enum WindowSubscriptionAttemptPolicy {
         timeLimit: TimeInterval?
     ) -> Step {
         if let timeLimit {
-            if sawTimeout { return .stop(nil) }
-            if index > 0, elapsed > timeLimit { return .stop(.retryTimeLimit) }
+            if sawTimeout { return .stop }
+            if index > 0, elapsed > timeLimit { return .stop }
             return .send
         }
         if sawTimeout, !item.isCritical { return .skip }
