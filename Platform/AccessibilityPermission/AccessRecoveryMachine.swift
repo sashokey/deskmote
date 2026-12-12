@@ -5,10 +5,6 @@ enum PermissionActivationPolicy: Equatable {
     case regular
 }
 
-enum PermissionEpisodePurpose: Equatable {
-    case initialLaunch
-}
-
 enum PermissionPhase: Equatable {
     case idle
     case transientShell(AppInstallLocation)
@@ -20,7 +16,6 @@ enum PermissionPhase: Equatable {
 enum PermissionEvent: Equatable {
     case launched(location: AppInstallLocation, trusted: Bool)
     case grantObserved(episode: UInt64)
-    case recheckRequested
     case quitRequested
     case terminationRequested
 }
@@ -29,18 +24,10 @@ enum PermissionEffect: Equatable {
     case startApp
     case setActivationPolicy(PermissionActivationPolicy)
     case showGuide
-    case closeGuide
-    case startPermissionEpisode(purpose: PermissionEpisodePurpose, episode: UInt64)
+    case startPermissionEpisode(episode: UInt64)
     case stopPermissionEpisode
     case requestSystemPrompt
-    case recheckNow
     case terminateSelf
-}
-
-enum PermissionPresentation: Equatable {
-    case moveToApplications(AppInstallLocation)
-    case waiting
-    case stalled
 }
 
 struct PermissionRecoveryMachine: Equatable {
@@ -71,19 +58,11 @@ struct PermissionRecoveryMachine: Equatable {
             episodeCounter &+= 1
             phase = .onboarding(episode: episodeCounter)
             return [.setActivationPolicy(.accessory),
-                    .startPermissionEpisode(purpose: .initialLaunch, episode: episodeCounter), .requestSystemPrompt]
+                    .startPermissionEpisode(episode: episodeCounter), .requestSystemPrompt]
         case let .grantObserved(episode):
             guard phase == .onboarding(episode: episode) else { return [] }
             phase = .running
-            return [.stopPermissionEpisode, .closeGuide, .setActivationPolicy(.accessory), .startApp]
-        case .recheckRequested:
-            guard case .onboarding = phase else { return [] }
-            return [.recheckNow]
+            return [.stopPermissionEpisode, .setActivationPolicy(.accessory), .startApp]
         }
-    }
-
-    static func presentation(phase: PermissionPhase, onboarding _: PermissionOnboardingState) -> PermissionPresentation? {
-        if case let .transientShell(location) = phase { return .moveToApplications(location) }
-        return nil
     }
 }

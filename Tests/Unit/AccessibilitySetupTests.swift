@@ -58,45 +58,32 @@ final class PermissionOnboardingTests: XCTestCase {
     }
 
     func testRelocationWinsEvenWhenTransientCopyIsAlreadyTrusted() {
-        let state = PermissionOnboardingState.initial(installLocation: .readOnlyVolume, isTrusted: true)
-        XCTAssertEqual(state, .moveToApplications(.readOnlyVolume))
-    }
-
-    func testWaitingBecomesStalledAtEightSecondsAndGrantedWhenTrusted() {
-        let waiting = PermissionOnboardingState.waiting
-        XCTAssertEqual(waiting.updated(isTrusted: false, elapsed: 7.999, stallAfter: 8), .waiting)
-        XCTAssertEqual(waiting.updated(isTrusted: false, elapsed: 8, stallAfter: 8), .stalled)
-        XCTAssertEqual(waiting.updated(isTrusted: true, elapsed: 99, stallAfter: 8), .granted)
-    }
-
-    func testMoveToApplicationsNeverLeavesItsBranch() {
-        let state = PermissionOnboardingState.moveToApplications(.appTranslocation)
-        XCTAssertEqual(state.updated(isTrusted: true, elapsed: 99, stallAfter: 8), state)
+        var machine = PermissionRecoveryMachine()
+        XCTAssertEqual(machine.handle(.launched(location: .readOnlyVolume, trusted: true)),
+                       [.setActivationPolicy(.regular), .showGuide])
+        XCTAssertTrue(machine.handle(.grantObserved(episode: 1)).isEmpty)
+        XCTAssertEqual(machine.phase, .transientShell(.readOnlyVolume))
     }
 
     func testTransientCopyNeverChecksOrRequestsPermission() {
         let spy = PermissionSpy(trusted: false)
         let model = AccessibilityPermissionModel(
             permissionService: spy.service,
-            installLocation: .readOnlyVolume,
-            initialTrusted: false,
-            now: { 0 }
+            installLocation: .readOnlyVolume
         )
         model.startPolling()
         model.requestSystemPromptIfNeeded()
         model.checkNow()
 
         XCTAssertEqual(spy.promptCount, 0)
-        XCTAssertEqual(model.state, .moveToApplications(.readOnlyVolume))
+        XCTAssertEqual(spy.checks, 0)
     }
 
     func testStableCopyRequestsNativePromptAtMostOnce() {
         let spy = PermissionSpy(trusted: false)
         let model = AccessibilityPermissionModel(
             permissionService: spy.service,
-            installLocation: .applications,
-            initialTrusted: false,
-            now: { 0 }
+            installLocation: .applications
         )
         model.requestSystemPromptIfNeeded()
         model.requestSystemPromptIfNeeded()
@@ -104,36 +91,11 @@ final class PermissionOnboardingTests: XCTestCase {
         XCTAssertEqual(spy.promptCount, 1)
     }
 
-    func testPollingTransitionsToStalledAfterEightSeconds() {
-        let spy = PermissionSpy(trusted: false)
-        var clock: TimeInterval = 0
-        let model = AccessibilityPermissionModel(
-            permissionService: spy.service,
-            installLocation: .applications,
-            initialTrusted: false,
-            now: { clock },
-            stallAfter: 8
-        )
-        model.startPolling()
-        XCTAssertEqual(model.state, .waiting)
-
-        clock = 7.999
-        model.checkNow()
-        XCTAssertEqual(model.state, .waiting)
-
-        clock = 8
-        model.checkNow()
-        XCTAssertEqual(model.state, .stalled)
-        model.stop()
-    }
-
     func testActivationRechecksAndGrantCallbackIsOneShot() {
         let spy = PermissionSpy(trusted: false)
         let model = AccessibilityPermissionModel(
             permissionService: spy.service,
-            installLocation: .applications,
-            initialTrusted: false,
-            now: { 0 }
+            installLocation: .applications
         )
         var grants = 0
         model.onGranted = { grants += 1 }
@@ -146,7 +108,6 @@ final class PermissionOnboardingTests: XCTestCase {
         model.checkNow()
 
         XCTAssertEqual(grants, 1)
-        XCTAssertEqual(model.state, .granted)
     }
 
     func testTransientLaunchNeverPromptsOrStartsApp() {
@@ -174,32 +135,35 @@ final class PermissionOnboardingTests: XCTestCase {
             guard case let .onboarding(episode) = machine.phase else { return XCTFail("expected onboarding") }
             XCTAssertEqual(effects, [
                 .setActivationPolicy(.accessory),
-                .startPermissionEpisode(purpose: .initialLaunch, episode: episode),
+                .startPermissionEpisode(episode: episode),
                 .requestSystemPrompt,
             ])
-            for state: PermissionOnboardingState in [.waiting, .stalled, .granted] {
-                XCTAssertNil(PermissionRecoveryMachine.presentation(phase: machine.phase, onboarding: state))
-            }
         }
     }
 
-    func testMissingInitialGrantNeverOpensAnAppGuideOrRepeatsThePrompt() {
-        var clock: TimeInterval = 0
+    func testLatePermissionGrantOnlyStartsRuntimeWithoutTouchingGuideWindows() {
         let spy = PermissionSpy(trusted: false)
         let handler = EffectSpy()
-        let model = AccessibilityPermissionModel(permissionService: spy.service, installLocation: .applications, now: { clock })
         let coordinator = PermissionRecoveryCoordinator(handler: handler, permissionService: spy.service,
-                                                        installLocation: .applications, makeModel: { _, _ in model })
+                                                       installLocation: .applications)
+        coordinator.launched(trusted: false)
+        spy.trusted = true
+        coordinator.applicationDidBecomeActive()
+        XCTAssertEqual(handler.calls, ["policy:accessory", "policy:accessory", "startApp"])
+    }
+
+    func testMissingInitialGrantNeverOpensAnAppGuideOrRepeatsThePrompt() {
+        let spy = PermissionSpy(trusted: false)
+        let handler = EffectSpy()
+        let model = AccessibilityPermissionModel(permissionService: spy.service, installLocation: .applications)
+        let coordinator = PermissionRecoveryCoordinator(handler: handler, permissionService: spy.service,
+                                                        installLocation: .applications, makeModel: { model })
         defer { coordinator.quit() }
         coordinator.launched(trusted: false)
-        for elapsed: TimeInterval in [0, 8, 60, 86_400] {
-            clock = elapsed
+        for _ in 0..<4 {
             model.checkNow()
             coordinator.applicationDidBecomeActive()
-            coordinator.recheck()
-            XCTAssertNil(coordinator.presentation)
             XCTAssertFalse(handler.calls.contains("showGuide"))
-            XCTAssertFalse(handler.calls.contains("updateGuide"))
             XCTAssertFalse(handler.calls.contains("startApp"))
             XCTAssertEqual(spy.promptCount, 1)
         }
@@ -207,22 +171,18 @@ final class PermissionOnboardingTests: XCTestCase {
     }
 
     func testLateInitialGrantStartsTheTaskbarOnceWithoutEverOpeningTheGuide() {
-        var clock: TimeInterval = 0
         let spy = PermissionSpy(trusted: false)
         let handler = EffectSpy()
-        let model = AccessibilityPermissionModel(permissionService: spy.service, installLocation: .applications, now: { clock })
+        let model = AccessibilityPermissionModel(permissionService: spy.service, installLocation: .applications)
         let coordinator = PermissionRecoveryCoordinator(handler: handler, permissionService: spy.service,
-                                                        installLocation: .applications, makeModel: { _, _ in model })
+                                                        installLocation: .applications, makeModel: { model })
         defer { coordinator.quit() }
         coordinator.launched(trusted: false)
-        clock = 120
         model.checkNow()
         spy.trusted = true
         coordinator.applicationDidBecomeActive()
-        coordinator.recheck()
         model.checkNow()
         XCTAssertEqual(coordinator.phase, .running)
-        XCTAssertNil(coordinator.presentation)
         XCTAssertEqual(handler.calls.filter { $0 == "startApp" }.count, 1)
         XCTAssertFalse(handler.calls.contains("showGuide"))
         XCTAssertFalse(handler.calls.contains("launchNewInstance"))
@@ -236,7 +196,6 @@ final class PermissionOnboardingTests: XCTestCase {
         defer { coordinator.quit() }
         coordinator.launched(trusted: false)
         XCTAssertEqual(coordinator.phase, .running)
-        XCTAssertNil(coordinator.presentation)
         XCTAssertFalse(handler.calls.contains("showGuide"))
         XCTAssertEqual(handler.calls.filter { $0 == "startApp" }.count, 1)
         XCTAssertEqual(spy.promptCount, 0)
@@ -247,14 +206,13 @@ final class PermissionOnboardingTests: XCTestCase {
         let handler = EffectSpy()
         let model = AccessibilityPermissionModel(permissionService: spy.service, installLocation: .applications)
         let coordinator = PermissionRecoveryCoordinator(handler: handler, permissionService: spy.service,
-                                                        installLocation: .applications, makeModel: { _, _ in model })
+                                                        installLocation: .applications, makeModel: { model })
         coordinator.launched(trusted: false)
         coordinator.quit()
         spy.trusted = true
         model.checkNow()
         coordinator.applicationDidBecomeActive()
         XCTAssertEqual(coordinator.phase, .terminating)
-        XCTAssertNil(coordinator.presentation)
         XCTAssertFalse(handler.calls.contains("showGuide"))
         XCTAssertFalse(handler.calls.contains("startApp"))
         XCTAssertEqual(handler.calls.filter { $0 == "terminateSelf" }.count, 1)
@@ -281,7 +239,8 @@ final class PermissionOnboardingTests: XCTestCase {
 
         coordinator.launched(trusted: false)
 
-        XCTAssertEqual(coordinator.presentation, .moveToApplications(.appTranslocation))
+        XCTAssertEqual(coordinator.phase, .transientShell(.appTranslocation))
+        XCTAssertEqual(handler.calls, ["policy:regular", "showGuide"])
         XCTAssertEqual(spy.promptCount, 0)
         XCTAssertFalse(handler.calls.contains("startApp"))
     }
@@ -299,20 +258,17 @@ final class PermissionOnboardingTests: XCTestCase {
 @MainActor
 private final class EffectSpy: PermissionEffectHandler {
     var calls: [String] = []
-    var onGuideUpdate: (() -> Void)?
 
     func startApp() { calls.append("startApp") }
     func setActivationPolicy(_ policy: PermissionActivationPolicy) { calls.append("policy:\(policy)") }
     func showGuideWindow() { calls.append("showGuide") }
-    func updateGuideWindow() { calls.append("updateGuide"); onGuideUpdate?() }
-    func closeGuideWindow() { calls.append("closeGuide") }
-    func openAccessibilitySettings() { calls.append("openSettings") }
     func openApplicationsFolder() { calls.append("openApplications") }
     func terminateSelf() { calls.append("terminateSelf") }
 }
 
 private final class PermissionSpy {
     var trusted: Bool
+    private(set) var checks = 0
     private(set) var promptCount = 0
 
     init(trusted: Bool) {
@@ -321,7 +277,7 @@ private final class PermissionSpy {
 
     var service: PermissionService {
         PermissionService(
-            trustCheck: { self.trusted },
+            trustCheck: { self.checks += 1; return self.trusted },
             promptRequest: {
                 self.promptCount += 1
                 return self.trusted

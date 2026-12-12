@@ -44,29 +44,3 @@ enum AppInstallLocation: String, Equatable {
         }
     }
 }
-
-
-enum PermissionOnboardingState: Equatable {
-    case moveToApplications(AppInstallLocation)
-    case waiting
-    case stalled
-    case granted
-
-    static func initial(installLocation: AppInstallLocation, isTrusted: Bool) -> Self {
-        guard installLocation.allowsAccessibilityPrompt else {
-            return .moveToApplications(installLocation)
-        }
-        return isTrusted ? .granted : .waiting
-    }
-
-    func updated(isTrusted: Bool, elapsed: TimeInterval, stallAfter: TimeInterval) -> Self {
-        if case .moveToApplications = self { return self }
-        if isTrusted { return .granted }
-        return elapsed >= stallAfter ? .stalled : .waiting
-    }
-}
-
-
-enum AccessibilitySettingsLink {
-    static let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
-}

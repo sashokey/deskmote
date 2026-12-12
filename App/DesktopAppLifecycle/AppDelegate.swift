@@ -54,7 +54,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var startupTask: Task<Void, Never>?
     private var spaceCompatibilityAlert: NSAlert?
     private var permissionWindow: NSWindow?
-    private var permissionHostingView: NSHostingView<PermissionOnboardingWindowContent>?
     private var permissionService: PermissionService { environment.permissionService }
     private var installLocation: AppInstallLocation = .other
     private var permissionCoordinator: PermissionRecoveryCoordinator?
@@ -272,7 +271,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.isReleasedWhenClosed = false
         window.contentView = hosting
         permissionWindow = window
-        permissionHostingView = hosting
         resizePermissionWindowToFit()
         window.center()
         window.makeKeyAndOrderFront(nil)
@@ -299,13 +297,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             x: before.midX - after.width / 2,
             y: before.midY - after.height / 2
         ))
-    }
-
-    private func closePermissionWindow() {
-        permissionWindow?.orderOut(nil)
-        permissionWindow?.close()
-        permissionWindow = nil
-        permissionHostingView = nil
     }
 
     private func startTaskbarRuntime() {
@@ -369,14 +360,6 @@ extension AppDelegate: PermissionEffectHandler {
     }
 
     func showGuideWindow() { showPermissionWindow() }
-    func updateGuideWindow() { resizePermissionWindowToFit() }
-    func closeGuideWindow() { closePermissionWindow() }
-
-    func openAccessibilitySettings() {
-        guard let url = AccessibilitySettingsLink.url else { return }
-        NSWorkspace.shared.open(url)
-    }
-
     func openApplicationsFolder() {
         NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications", isDirectory: true))
     }
