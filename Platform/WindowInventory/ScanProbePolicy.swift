@@ -8,6 +8,7 @@ enum ScanProbeGateDecision {
         var identity: ScanAdmissionDecision.ProcessIdentity
         var lastCGIDs: Set<CGWindowID>
         var lastCGParents: [CGWindowID: CGWindowID] = [:]
+        var pollExpiry: TimeInterval? = nil
     }
 
     struct Input {

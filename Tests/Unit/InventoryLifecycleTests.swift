@@ -5109,3 +5109,130 @@ extension InventoryLifecycleTests {
         XCTAssertEqual(after.windowsByID[88]?.priorTabWindowNumbers, [])
     }
 }
+
+extension InventoryLifecycleTests {
+    @MainActor
+    private final class FloatingWindowScan {
+        let reader = AdmissionWindowReader()
+        final class Measurements: Sendable {
+            let uptime = Mutex(1000.0)
+            let captures = Mutex(0)
+        }
+
+        let measurements = Measurements()
+        var captureCount: Int { measurements.captures.withLock { $0 } }
+        let window: AppTrackerCGWindowSnapshot
+        let tracker: AppTracker
+        let app = FamilyRunningApplication(pid: 45321, identifier: "test.scan", policy: .regular, path: "/Applications/Scan.app")
+
+        init() {
+            let snapshot = AppTrackerCGWindowSnapshot(allWindowIDs: [77], onScreenWindowIDs: [77],
+                windowIDsByPID: [45321: [77]], alphaByWindowID: [77: 1], parentWindowIDs: [77: 0])
+            window = snapshot
+            tracker = AppTracker(reader: reader, processProvider: LifecycleProcess(),
+                cgSnapshotProvider: { [measurements] in
+                    measurements.captures.withLock { $0 += 1 }
+                    return snapshot
+                }, onScreenWindowIDsProvider: { [77] }, scanGateEnabled: true,
+                uptimeProvider: { [measurements] in measurements.uptime.withLock { $0 } }, frontmostPIDProvider: { nil },
+                makeWindowObserver: { AppWindowObserver(pid: $0, makeSession: { _, _ in nil }) })
+        }
+
+        func poll(after interval: Double, snapshot: AppTrackerCGWindowSnapshot? = nil) async {
+            measurements.uptime.withLock { $0 += interval }
+            let sample = AppTrackerCGWindowSnapshot.timedCapture { snapshot ?? window }
+            guard let time = sample.capturedAt else { return XCTFail("Missing capture time") }
+            tracker.acceptOnScreenInventory(sample, capturedAt: time)
+            for task in tracker.pendingInventoryWorkForTesting { await task.value }
+        }
+    }
+
+    func testStableFloatingWindowSkipsRedundantPollReadsUntilRevalidation() async {
+        let scan = FloatingWindowScan()
+        defer { scan.tracker.stop() }
+        scan.reader.state.withLock { $0.subrole = kAXFloatingWindowSubrole as String }
+        scan.tracker.runAdmissionForTesting(source: "scan", app: scan.app)
+        await drainInventory(scan.tracker)
+        scan.tracker.runPeriodicReconcileForTesting()
+        await drainInventory(scan.tracker)
+        let captures = scan.captureCount
+        let reads = scan.reader.state.withLock { $0.reads }
+        for interval in [0.2, 0.2, 0.4, 1, 2, 5, 5] { await scan.poll(after: interval) }
+        XCTAssertEqual(scan.captureCount, captures)
+        XCTAssertEqual(scan.reader.state.withLock { $0.reads }, reads)
+        XCTAssertTrue(scan.tracker.snapshot.windows.isEmpty)
+        scan.reader.state.withLock { $0.subrole = kAXStandardWindowSubrole as String }
+        await scan.poll(after: 47)
+        XCTAssertEqual(scan.tracker.snapshot.windows.values.first?.cgWindowID, 77)
+    }
+
+    func testReusedWindowNumberIsEligibleAfterFloatingWindowLeavesScreen() async {
+        let scan = FloatingWindowScan()
+        defer { scan.tracker.stop() }
+        scan.reader.state.withLock { $0.subrole = kAXFloatingWindowSubrole as String }
+        scan.tracker.runAdmissionForTesting(source: "scan", app: scan.app)
+        await drainInventory(scan.tracker)
+        await scan.poll(after: 0.2)
+        let reads = scan.reader.state.withLock { $0.reads }
+        await scan.poll(after: 1)
+        XCTAssertEqual(scan.reader.state.withLock { $0.reads }, reads)
+        await scan.poll(after: 0.2, snapshot: .init(allWindowIDs: [], onScreenWindowIDs: [],
+            windowIDsByPID: [:], alphaByWindowID: [:]))
+        scan.reader.state.withLock {
+            $0.subrole = kAXStandardWindowSubrole as String
+            $0.elementPIDOffset = 1
+        }
+        await scan.poll(after: 0.2)
+        XCTAssertEqual(scan.tracker.snapshot.windows.values.first?.cgWindowID, 77)
+    }
+
+    func testEmptyOrUnreadObservationCannotSuppressLateWindowDiscovery() async {
+        for error: AXError? in [nil, .cannotComplete] {
+            let scan = FloatingWindowScan()
+            defer { scan.tracker.stop() }
+            scan.reader.state.withLock {
+                $0.windowID = nil
+                $0.readError = error
+            }
+            scan.tracker.runAdmissionForTesting(source: "scan", app: scan.app)
+            await drainInventory(scan.tracker)
+            scan.tracker.runPeriodicReconcileForTesting()
+            await drainInventory(scan.tracker)
+            XCTAssertTrue(scan.tracker.snapshot.windows.isEmpty)
+            scan.reader.state.withLock {
+                $0.windowID = 77
+                $0.readError = nil
+            }
+            await scan.poll(after: 0.6)
+            XCTAssertEqual(scan.tracker.snapshot.windows.values.first?.cgWindowID, 77)
+        }
+    }
+}
+
+extension InventoryLifecycleTests {
+    func testOlderPeriodicFloatingReadCannotSuppressAnOnScreenReplacement() async {
+        let scan = FloatingWindowScan()
+        let gate = LaunchInventoryReadGate()
+        defer { gate.open(); scan.tracker.stop() }
+        scan.reader.state.withLock { $0.subrole = kAXFloatingWindowSubrole as String }
+        scan.tracker.runAdmissionForTesting(source: "scan", app: scan.app)
+        await drainInventory(scan.tracker)
+        scan.reader.state.withLock { $0.returnGate = gate }
+        scan.tracker.runPeriodicReconcileForTesting()
+        await waitForFocus { gate.isWaiting }
+        XCTAssertTrue(gate.isWaiting)
+        let empty = AppTrackerCGWindowSnapshot.timedCapture {
+            AppTrackerCGWindowSnapshot(allWindowIDs: [], onScreenWindowIDs: [], windowIDsByPID: [:], alphaByWindowID: [:])
+        }
+        if let time = empty.capturedAt { scan.tracker.acceptOnScreenInventory(empty, capturedAt: time) }
+        scan.reader.state.withLock {
+            $0.returnGate = nil
+            $0.subrole = kAXStandardWindowSubrole as String
+            $0.elementPIDOffset = 1
+        }
+        gate.open()
+        await drainInventory(scan.tracker)
+        await scan.poll(after: 0.2)
+        XCTAssertEqual(scan.tracker.snapshot.windows.values.first?.cgWindowID, 77)
+    }
+}

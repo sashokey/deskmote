@@ -777,6 +777,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     }
 
     private var pendingCGDisplayKeys: [CGWindowID: CGDisplayEvidence] = [:]
+    private var pollRevision: UInt64 = 0
     private var lastOnScreenPollAt: ContinuousClock.Instant?
     private var onScreenProbes: [pid_t: OnScreenProbe] = [:]
 
@@ -797,9 +798,10 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     func acceptOnScreenInventory(_ snapshot: AppTrackerCGWindowSnapshot, capturedAt: ContinuousClock.Instant) {
         guard work.isActive, lastOnScreenPollAt.map({ $0 < capturedAt }) ?? true,
               isInCurrentOverlapEpoch(capturedAt) else { return }
+        pollRevision &+= 1
         lastOnScreenPollAt = capturedAt
         guard !snapshot.captureFailed else {
-            pendingCGDisplayKeys.removeAll()
+            clearPollEvidence()
             return
         }
         if refreshDisplayAttributionFromCG(snapshot, onScreenPoll: true) {
@@ -821,17 +823,46 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     }
 
     func resetOnScreenInventory() {
+        pollRevision &+= 1
         lastOnScreenPollAt = nil
+        clearPollEvidence()
+    }
+
+    private func clearPollEvidence() {
         pendingCGDisplayKeys.removeAll()
         onScreenProbes.removeAll()
+        scanMemos = scanMemos.filter { $0.value.pollExpiry == nil }
+    }
+
+    private func validatePollExclusions(in snapshot: AppTrackerCGWindowSnapshot, now: TimeInterval) {
+        for (pid, memo) in scanMemos {
+            guard let expiry = memo.pollExpiry else { continue }
+            let ids = snapshot.windowIDsByPID[pid] ?? []
+            let visible = ids == memo.lastCGIDs && ids.allSatisfy {
+                snapshot.ownerPIDByWindowID[$0] == pid && snapshot.alphaByWindowID[$0] != 0
+            }
+            if visible, now < expiry, !scanDirtyPIDs.contains(pid),
+               let app = applicationForAdmission(pid: pid) {
+                let current = processIdentity(pid: pid, bundleID: app.bundleIdentifier)
+                let decision = ScanProbeGateDecision.decisionFromEvidence(.init(
+                    captureFailed: snapshot.captureFailed, cgWindowIDs: ids,
+                    cgParents: ScanProbeGateDecision.parents(for: ids, in: snapshot.parentWindowIDs),
+                    memo: memo, currentIdentity: current, workspaceDirty: false, slowFullScanDue: false))
+                if decision == .skipMemoized { continue }
+            }
+            scanMemos[pid] = nil
+            onScreenProbes[pid] = nil
+        }
     }
 
     private func probeNewOnScreenWindows(in snapshot: AppTrackerCGWindowSnapshot) {
         let now = uptimeProvider()
         var untracked: Set<pid_t> = []
         var remaining: [pid_t: OnScreenProbe] = [:]
+        if scanGateEnabled { validatePollExclusions(in: snapshot, now: now) }
         for (pid, ids) in snapshot.windowIDsByPID {
             let app = apps[pid]
+            if app == nil, scanGateEnabled, scanMemos[pid]?.pollExpiry != nil { continue }
             guard app?.isHidden != true else { continue }
             let unresolved = ids.filter { id in
                 guard snapshot.alphaByWindowID[id] != 0, snapshot.ownerPIDByWindowID[id] == pid else { return false }
@@ -862,7 +893,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
             remaining[pid] = OnScreenProbe(windows: unresolved, previous: previous, now: now)
         }
         onScreenProbes = remaining
-        if !untracked.isEmpty { scanNonAdmittedApps(onScreenPIDs: untracked) }
+        if !untracked.isEmpty { scanNonAdmittedApps(onScreenPIDs: untracked, poll: snapshot) }
     }
 
     @discardableResult
@@ -2829,7 +2860,8 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         }
     }
 
-    private func scanNonAdmittedApps(cgSnapshot: AppTrackerCGWindowSnapshot? = nil, onScreenPIDs: Set<pid_t>? = nil) {
+    private func scanNonAdmittedApps(cgSnapshot: AppTrackerCGWindowSnapshot? = nil, onScreenPIDs: Set<pid_t>? = nil,
+                                     poll: AppTrackerCGWindowSnapshot? = nil) {
         guard work.isActive, !isScanningCandidates else { return }
         var slowFullScanDue = false
         if cgSnapshot != nil, scanGateEnabled {
@@ -2875,6 +2907,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         guard !candidates.isEmpty else { return }
 
         isScanningCandidates = true
+        let observationRevision = pollRevision
         let reader = self.reader
         let processProvider = processProvider
         let embeddedPIDs = Set(candidates.compactMap { candidate -> pid_t? in
@@ -2905,7 +2938,8 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
             await MainActor.run { [weak self] in
                 guard let self, self.work.isCurrent(generation) else { return }
                 self.isScanningCandidates = false
-                self.admitScannedApps(results, tickSnapshot: cgSnapshot, probeElapsed: probeElapsed)
+                self.admitScannedApps(results, tickSnapshot: cgSnapshot, probeElapsed: probeElapsed,
+                                      poll: poll, observationRevision: observationRevision)
             }
         }
     }
@@ -2918,14 +2952,31 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         }
     }
 
+    private func containsOnlyFloatingWindows(_ probe: ApplicationProbe, in snapshot: AppTrackerCGWindowSnapshot) -> Bool {
+        guard !snapshot.captureFailed, case let .success(rows) = probe.result, !rows.isEmpty,
+              let ids = snapshot.windowIDsByPID[probe.pid], ids.count == rows.count,
+              Set(rows.compactMap(\.cgWindowID)) == ids else { return false }
+        return rows.allSatisfy { row in
+            guard let id = row.cgWindowID, row.pid == probe.pid, row.role == kAXWindowRole as String,
+                  row.subrole == kAXFloatingWindowSubrole as String else { return false }
+            return snapshot.ownerPIDByWindowID[id] == probe.pid && snapshot.parentWindowIDs[id] != nil
+                && snapshot.onScreenWindowIDs.contains(id) && snapshot.alphaByWindowID[id] != 0
+        }
+    }
+
     private func admitScannedApps(
         _ probed: [ApplicationProbe],
         tickSnapshot: AppTrackerCGWindowSnapshot? = nil,
-        probeElapsed: TimeInterval = .infinity
+        probeElapsed: TimeInterval = .infinity,
+        poll: AppTrackerCGWindowSnapshot? = nil,
+        observationRevision: UInt64? = nil
     ) {
         guard !probed.isEmpty else { return }
         let cgSnapshot: AppTrackerCGWindowSnapshot
-        if let tickSnapshot, probeElapsed <= 1.0 {
+        if let poll, probeElapsed <= 1, poll.capturedAt == lastOnScreenPollAt,
+           probed.allSatisfy({ containsOnlyFloatingWindows($0, in: poll) }) {
+            cgSnapshot = poll
+        } else if let tickSnapshot, probeElapsed <= 1.0 {
             cgSnapshot = currentCGSnapshot(tickSnapshot)
         } else {
             cgSnapshot = currentCGSnapshot(cgSnapshotProvider())
@@ -2966,14 +3017,17 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
             )
             let windowIDs = cgSnapshot.windowIDsByPID[entry.pid] ?? []
             let parents = ScanProbeGateDecision.parents(for: windowIDs, in: cgSnapshot.parentWindowIDs)
-            if verdict == .skipNoEligible, let tickSnapshot,
+            if verdict == .skipNoEligible, prepared.rawCount > 0, let tickSnapshot = tickSnapshot ?? poll,
+               poll == nil || tickSnapshot.capturedAt == lastOnScreenPollAt,
                !tickSnapshot.captureFailed, !cgSnapshot.captureFailed,
                tickSnapshot.windowIDsByPID[entry.pid, default: []] == windowIDs,
                ScanProbeGateDecision.parents(for: windowIDs, in: tickSnapshot.parentWindowIDs) == parents {
                 scanMemos[entry.pid] = ScanProbeGateDecision.Memo(
                     identity: entry.identity,
                     lastCGIDs: windowIDs,
-                    lastCGParents: parents
+                    lastCGParents: parents,
+                    pollExpiry: observationRevision == pollRevision && containsOnlyFloatingWindows(entry, in: cgSnapshot)
+                        ? uptimeProvider() + ScanProbeGateDecision.defaultFullScanInterval : nil
                 )
             } else {
                 scanMemos.removeValue(forKey: entry.pid)
