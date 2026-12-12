@@ -182,14 +182,6 @@ struct AccessibilityWindowActionExecutor: Sendable {
         var success: Bool { self == .confirmed }
     }
 
-    struct WindowTarget {
-        let pid: Int32
-        let title: String?
-        let bounds: CGRect?
-        var cgWindowID: CGWindowID? = nil
-        var expectedElement: AXElementKey? = nil
-    }
-
     struct WindowHandle {
         let pid: Int32
         let title: String?
@@ -246,11 +238,11 @@ struct AccessibilityWindowActionExecutor: Sendable {
         ) else { return nil }
         return Self.fastHandle(
             from: handle,
-            target: WindowTarget(pid: pid, title: title, bounds: bounds, cgWindowID: cgWindowID)
+            target: AXWindowTarget(pid: pid, title: title, bounds: bounds, cgWindowID: cgWindowID)
         )
     }
 
-    static func fastHandle(from handle: AXWindowHandle, target: WindowTarget) -> WindowHandle {
+    static func fastHandle(from handle: AXWindowHandle, target: AXWindowTarget) -> WindowHandle {
         return WindowHandle(
             pid: target.pid,
             title: target.title,
@@ -276,13 +268,12 @@ struct AccessibilityWindowActionExecutor: Sendable {
     }
 
     func captureHandle(
-        for target: WindowTarget,
+        for target: AXWindowTarget,
         attempts: Int = 1,
         retryIntervalMicroseconds: useconds_t = 0
     ) -> WindowHandle? {
         guard let handle = reader.captureHandle(
-            for: AXWindowTarget(pid: target.pid, title: target.title, bounds: target.bounds,
-                                cgWindowID: target.cgWindowID, expectedElement: target.expectedElement),
+            for: target,
             attempts: attempts,
             retryIntervalMicroseconds: retryIntervalMicroseconds,
             messagingTimeout: 0.5,
@@ -880,7 +871,7 @@ struct PlatformActionExecutor: WindowActionExecuting {
 
         let hiddenFinder = isFinderWindow && system.app(record.pid)?.isHidden == true
 
-        let target = AccessibilityWindowActionExecutor.WindowTarget(
+        let target = AXWindowTarget(
             pid: record.pid, title: record.title, bounds: record.bounds, cgWindowID: record.cgWindowID,
             expectedElement: record.actionTarget?.element)
         let capture = WindowHandleCapturePlan.capture(
@@ -909,10 +900,10 @@ struct PlatformActionExecutor: WindowActionExecuting {
                 return WindowHandleCaptureOutcome(h, accessDenied: reader.wasDenied)
             },
             fallback: { expectedCGWindowID in
+                var fallbackTarget = target
+                fallbackTarget.cgWindowID = expectedCGWindowID
                 let h = windowExecutor.captureHandle(
-                    for: AccessibilityWindowActionExecutor.WindowTarget(pid: target.pid, title: target.title,
-                                                                         bounds: target.bounds, cgWindowID: expectedCGWindowID,
-                                                                         expectedElement: target.expectedElement),
+                    for: fallbackTarget,
                     attempts: isFinderWindow ? 3 : 1,
                     retryIntervalMicroseconds: isFinderWindow ? 150_000 : 0
                 )
