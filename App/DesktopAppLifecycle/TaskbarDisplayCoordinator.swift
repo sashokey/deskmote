@@ -29,18 +29,19 @@ final class TaskbarScreenOrchestrator: NSObject {
         let primary: String?
         let borderlessWindow: BorderlessWindow?
 
-        init(snapshot: DockSnapshot, table: WindowDisplayAttribution.Table) {
+        init(snapshot: DockSnapshot, table: WindowDisplayAttribution.Table, presentation: SystemPresentation) {
             primary = table.primaryUUID
-            let game = snapshot.windows.values.first {
-                $0.status == .active && $0.bundleIdentifier == BorderlessFullscreenGame.bundleIdentifier
-                    && $0.borderlessFullscreenFrame != nil
-            }
-            if let game, let frame = game.borderlessFullscreenFrame,
-               let display = BorderlessFullscreenGame.display(for: frame, in: table) {
-                borderlessWindow = BorderlessWindow(target: game.actionIdentity, frame: frame, display: display)
-            } else {
+            guard let owner = presentation.fullscreenPID,
+                  let window = snapshot.windows.values.first(where: {
+                      $0.status == .active && $0.isOnDesktop && $0.cgWindowID != nil &&
+                      ($0.pid == owner || $0.owningApplication?.pid == owner)
+                  }),
+                  let frame = window.borderlessFullscreenFrame,
+                  let display = DisplayCoverage.display(for: frame, in: table) else {
                 borderlessWindow = nil
+                return
             }
+            borderlessWindow = BorderlessWindow(target: window.actionIdentity, frame: frame, display: display)
         }
     }
 
@@ -64,6 +65,8 @@ final class TaskbarScreenOrchestrator: NSObject {
     private var lifecycle = Lifecycle.idle
     private var topologyRefreshController: DisplayTopologyRefreshController?
     var windowAdjustmentAllowed: () -> Bool = { true }
+    private let presentationChanges: AnyPublisher<SystemPresentation, Never>?
+    private var presentation = SystemPresentation(pid: nil, options: [])
     private let windowPoller: OnScreenWindowPoller?
     private var windowHeightFallback: WindowHeightFallback?
     private var windowPolling: (mode: PollingMode, startedAt: ContinuousClock.Instant)?
@@ -96,6 +99,7 @@ final class TaskbarScreenOrchestrator: NSObject {
         windowAdjustmentAccessibility: any AccessibilityOperations = NativeAccessibilityOperations(),
         windowAdjustmentDisplays: (() -> [WindowAdjustmentDisplay])? = nil,
         windowAdjustmentEnabled: Bool = true,
+        presentationChanges: AnyPublisher<SystemPresentation, Never>? = nil,
         windowPoller: OnScreenWindowPoller? = nil,
         makeHeightFallback: ((@escaping @Sendable () -> WindowHeightFallbackContext?) -> WindowHeightFallback)? = nil
     ) {
@@ -107,6 +111,7 @@ final class TaskbarScreenOrchestrator: NSObject {
         self.topologyRetryScheduler = topologyRetryScheduler
         self.startCoordinator = startCoordinator
         self.windowAdjustmentDisplays = windowAdjustmentDisplays
+        self.presentationChanges = presentationChanges
         self.windowPoller = windowPoller ?? (windowAdjustmentEnabled ? OnScreenWindowPoller() : nil)
         super.init()
         if windowAdjustmentEnabled {
@@ -224,7 +229,8 @@ final class TaskbarScreenOrchestrator: NSObject {
             return unit
         }
         applySpaceLayouts(spaceStore.activeLayouts,
-                          displays: PanelDisplayState(snapshot: runtime.snapshot, table: snapshot.attributionTable))
+                          displays: PanelDisplayState(snapshot: runtime.snapshot, table: snapshot.attributionTable,
+                                                      presentation: presentation))
         scheduleWindowHeightPollingReconciliation()
     }
 
@@ -433,8 +439,10 @@ final class TaskbarScreenOrchestrator: NSObject {
     }
 
     private func startSpaceObservation() {
-        let displays = runtime.$snapshot.combineLatest(displayTopologyStore.$table)
-            .map { PanelDisplayState(snapshot: $0, table: $1) }
+        let presentation = (presentationChanges ?? SystemPresentation.changes())
+            .handleEvents(receiveOutput: { [weak self] in self?.presentation = $0 })
+        let displays = runtime.$snapshot.combineLatest(displayTopologyStore.$table, presentation)
+            .map { PanelDisplayState(snapshot: $0, table: $1, presentation: $2) }
             .removeDuplicates()
         spaceStore.$activeLayouts.combineLatest(displays).sink { [weak self] layouts, displays in
             self?.applySpaceLayouts(layouts, displays: displays)
@@ -442,7 +450,7 @@ final class TaskbarScreenOrchestrator: NSObject {
         spaceStore.panelLayoutConfirmations.sink { [weak self] layouts in
             guard let self else { return }
             self.applySpaceLayouts(layouts, displays: PanelDisplayState(
-                snapshot: self.runtime.snapshot, table: self.displayTopologyStore.table))
+                snapshot: self.runtime.snapshot, table: self.displayTopologyStore.table, presentation: self.presentation))
         }.store(in: &spaceSubscriptions)
         spaceStore.activeSpaceChanges.sink { [weak self] _ in
             guard let self else { return }

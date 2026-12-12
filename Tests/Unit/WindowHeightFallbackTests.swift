@@ -469,7 +469,7 @@ final class WindowHeightFallbackTests: XCTestCase {
                 displayTableProvider: { table }, workspaceNotifications: NotificationCenter())
             let seat = WindowEntry(cgWindowID: 73, token: "game", title: "Game", bounds: frame,
                 isMinimized: false, isFocused: true, everSeenVisible: true, displayUUID: display)
-            tracker.installFixtureForTesting(AppEntry(pid: 42, bundleIdentifier: BorderlessFullscreenGame.bundleIdentifier,
+            tracker.installFixtureForTesting(AppEntry(pid: 42, bundleIdentifier: "test.viewer",
                 appName: "Game", activationPolicy: .regular, executablePath: nil, windowsByID: [73: seat],
                 windowOrder: [73], isHidden: false, processGeneration: ProcessGeneration(timeval(tv_sec: 1, tv_usec: 2))))
             tracker.rebuildSnapshotForTesting(onScreenCGIDs: [73])
@@ -486,7 +486,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         }
     }
 
-    func testBorderlessGameReleasesLastPanelOnResizeWithoutFullPollOrHeightAdjustment() async throws {
+    func testBorderlessWindowReleasesLastPanelOnResizeWithoutFullPollOrHeightAdjustment() async throws {
         _ = NSApplication.shared
         let screen = try XCTUnwrap(NSScreen.screens.first)
         let display = try XCTUnwrap(DisplayIdentity.uuidString(for: screen))
@@ -521,7 +521,8 @@ final class WindowHeightFallbackTests: XCTestCase {
                     contentRect: TaskbarMetrics.panelFrame(on: screen.frame),
                     styleMask: .borderless, backing: .buffered, defer: true)
                 return true
-            }, windowPoller: poller, makeHeightFallback: { _ in fixture.controller })
+            }, presentationChanges: Just(SystemPresentation(pid: 42, options: [.hideDock, .hideMenuBar])).eraseToAnyPublisher(),
+            windowPoller: poller, makeHeightFallback: { _ in fixture.controller })
         defer { orchestrator.stop(); runtime.stop() }
         runtime.start()
         orchestrator.start()

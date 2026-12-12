@@ -87,7 +87,7 @@ final class PanelLifecycleTests: XCTestCase {
         XCTAssertEqual(coordinator.visibilityState, .unknown)
     }
 
-    func testBorderlessWoWHidesOnlyItsDisplayUntilItLeavesFullscreenOrLosesFocus() async throws {
+    func testBorderlessWindowOnlyHidesItsDisplayUntilResizeOrFocusLoss() async throws {
         let leftFrame = CGRect(x: 0, y: 0, width: 2560, height: 1440)
         let rightFrame = leftFrame.offsetBy(dx: leftFrame.width, dy: 0)
         let topology = ScreenTopologySnapshot(
@@ -103,10 +103,12 @@ final class PanelLifecycleTests: XCTestCase {
         let store = TaskbarSpaceStore(read: { _ in .init(layouts: layouts) }, notifications: notifications)
         let inventory = PanelInventory()
         let runtime = AppRuntime(tracker: inventory)
+        let presentation = CurrentValueSubject<SystemPresentation, Never>(.init(pid: 42, options: []))
         let orchestrator = TaskbarScreenOrchestrator(
             runtime: runtime, stripOrderStore: StripOrderStore(defaults: TaskbarMemoryDefaults()),
             displayTopologyStore: DisplayTopologyStore(initialSnapshot: topology), spaceStore: store,
-            topologySnapshotProvider: { topology }, startCoordinator: { _ in true }
+            topologySnapshotProvider: { topology }, startCoordinator: { _ in true },
+            presentationChanges: presentation.eraseToAnyPublisher()
         )
         defer {
             orchestrator.stop()
@@ -120,18 +122,31 @@ final class PanelLifecycleTests: XCTestCase {
         XCTAssertEqual(left.visibilityState, .desktop)
         XCTAssertEqual(right.visibilityState, .desktop)
 
-        let bundle = "com.blizzard.worldofwarcraft"
+        let bundle = "test.presentation"
         var game = WindowRecord(id: .init(rawValue: "cgw-4687"), appID: .init(rawValue: bundle), pid: 42,
-                                bundleIdentifier: bundle, title: "World of Warcraft", bounds: leftFrame,
+                                bundleIdentifier: bundle, title: "Presentation", bounds: leftFrame,
                                 status: .active, cgWindowID: 4687, isOnDesktop: true, displayUUID: "left",
                                 borderlessFullscreenFrame: leftFrame)
         inventory.subject.send(.init(windows: [game.id: game], orderedWindowIDs: [game.id]))
         await waitUntil { runtime.snapshot.windows[game.id] == game }
+        XCTAssertEqual(left.visibilityState, .desktop)
+        for options: NSApplication.PresentationOptions in [.hideDock, [.autoHideDock, .autoHideMenuBar]] {
+            presentation.send(.init(pid: 42, options: options))
+            XCTAssertEqual(left.visibilityState, .desktop)
+        }
+        let immersive = SystemPresentation(pid: 42, options: [.hideDock, .hideMenuBar])
+        presentation.send(.init(pid: 23, options: [.hideDock, .hideMenuBar]))
+        XCTAssertEqual(left.visibilityState, .desktop)
+        presentation.send(immersive)
         XCTAssertEqual(left.visibilityState, .fullscreen)
         XCTAssertEqual(right.visibilityState, .desktop)
+        presentation.send(.init(pid: 42, options: []))
+        XCTAssertEqual(left.visibilityState, .desktop)
+        presentation.send(immersive)
+        XCTAssertEqual(left.visibilityState, .fullscreen)
 
         game.bounds = CGRect(x: 0, y: 30, width: 2560, height: 1410)
-        game.borderlessFullscreenFrame = nil
+        game.borderlessFullscreenFrame = game.bounds
         inventory.subject.send(.init(windows: [game.id: game], orderedWindowIDs: [game.id]))
         await waitUntil { runtime.snapshot.windows[game.id] == game }
         XCTAssertEqual(left.visibilityState, .desktop)
@@ -142,6 +157,11 @@ final class PanelLifecycleTests: XCTestCase {
         inventory.subject.send(.init(windows: [game.id: game], orderedWindowIDs: [game.id]))
         await waitUntil { runtime.snapshot.windows[game.id] == game }
         XCTAssertEqual(left.visibilityState, .desktop)
+        XCTAssertEqual(right.visibilityState, .fullscreen)
+
+        presentation.send(.init(pid: 23, options: [.hideDock, .hideMenuBar]))
+        XCTAssertEqual(right.visibilityState, .desktop)
+        presentation.send(.init(pid: 42, options: .fullScreen))
         XCTAssertEqual(right.visibilityState, .fullscreen)
 
         game.status = .inactive

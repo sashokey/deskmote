@@ -76,6 +76,13 @@ struct WindowEntry {
 
     var isRecheckingDisplayOverlap: Bool { needsOverlapRecovery && displayOverlap == nil }
 
+    mutating func invalidateDisplayEvidence(at time: ContinuousClock.Instant) {
+        displayEvidenceInvalidatedAt = time
+        displayOverlap = nil
+        borderlessFullscreenFrame = nil
+        borderlessFullscreenSampleAt = time
+    }
+
     func matchesAXElement(_ element: AXUIElement) -> Bool {
         actionTarget?.element == AXElementKey(e: element)
     }
@@ -596,13 +603,22 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         var newByID = plan.windows
         for id in newOrder {
             guard var seat = newByID[id] else { continue }
+            if let previous = app.windowsByID[id], previous.token == seat.token,
+               previous.actionTarget?.id == seat.actionTarget?.id {
+                seat.borderlessFullscreenFrame = previous.borderlessFullscreenFrame
+                seat.borderlessFullscreenSampleAt = previous.borderlessFullscreenSampleAt
+            }
             if seat.isMinimized || app.isHidden {
                 seat.displayOverlap = nil
-            } else if let capturedAt = cgSnapshot.capturedAt, isInCurrentOverlapEpoch(capturedAt),
-                      seat.acceptsDisplayEvidence(capturedAt), cgSnapshot.hasVisibleRoot(id, pid: pid),
-                      !cgSnapshot.belowNormalLayerWindowIDs.contains(id), let bounds = cgSnapshot.boundsByWindowID[id],
-                      matchesExactSource(bounds, seat: seat) {
-                recordExactFrame(bounds, at: capturedAt, on: &seat)
+                seat.borderlessFullscreenFrame = nil
+            } else if !cgSnapshot.captureFailed {
+                let visible = cgSnapshot.hasVisibleRoot(id, pid: pid) && !cgSnapshot.belowNormalLayerWindowIDs.contains(id)
+                let bounds = visible ? cgSnapshot.boundsByWindowID[id] : nil
+                _ = updateBorderlessFullscreen(in: &seat, frame: bounds, at: cgSnapshot.capturedAt)
+                if let bounds, let time = cgSnapshot.capturedAt, isInCurrentOverlapEpoch(time),
+                   seat.acceptsDisplayEvidence(time), matchesExactSource(bounds, seat: seat) {
+                    recordExactFrame(bounds, at: time, on: &seat)
+                }
             }
             newByID[id] = seat
         }
@@ -635,15 +651,6 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         }
         app.windowOrder = newOrder
         app.windowsByID = newByID
-        if app.bundleIdentifier == BorderlessFullscreenGame.bundleIdentifier {
-            for id in newOrder {
-                guard let previous = previousWindows[id], let current = app.windowsByID[id],
-                      previous.token == current.token, previous.actionTarget?.id == current.actionTarget?.id else { continue }
-                app.windowsByID[id]?.borderlessFullscreenFrame = previous.borderlessFullscreenFrame
-                app.windowsByID[id]?.borderlessFullscreenSampleAt = previous.borderlessFullscreenSampleAt
-            }
-            refreshBorderlessFullscreen(in: &app, from: cgSnapshot)
-        }
         apps[pid] = app
         if focusTracker.requiresSystemRefresh(pid: pid, previous: previousWindows, current: newByID) {
             requestSystemFocusedWindowRead(invalidate: false)
@@ -813,7 +820,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     func acceptBorderlessFrame(_ frame: CGRect?, for target: WindowActionIdentity, capturedAt: ContinuousClock.Instant) {
         guard work.isActive, isInCurrentOverlapEpoch(capturedAt), let id = target.cgWindowID,
               let record = snapshot.windows[target.windowID], record.actionIdentity == target,
-              record.status == .active, record.bundleIdentifier == BorderlessFullscreenGame.bundleIdentifier,
+              record.status == .active,
               let app = apps[target.pid], app.processGeneration == target.processGeneration,
               var seat = app.windowsByID[id], seat.token == target.groupID,
               seat.actionTarget?.id == target.targetID, seat.borderlessFullscreenFrame != nil,
@@ -901,10 +908,14 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
                                     pid: pid_t, id: CGWindowID,
                                     updatesConfirmedBounds: Bool = true) -> Bool {
         guard seat.acceptsDisplayEvidence(sample.capturedAt), var app = apps[pid] else { return false }
+        var updated = seat
+        let fullscreenChanged = sample.isVisibleRoot
+            && updateBorderlessFullscreen(in: &updated, frame: sample.bounds, at: sample.capturedAt)
+        if fullscreenChanged { app.windowsByID[id] = updated }
         let changed = applyDisplaySample(sample, in: &app, id: id, updatesConfirmedBounds: updatesConfirmedBounds)
         apps[pid] = app
         pendingCGDisplayKeys.removeValue(forKey: id)
-        return changed
+        return changed || fullscreenChanged
     }
 
     private func applyDisplaySample(_ sample: DisplaySample, in app: inout AppEntry, id: CGWindowID,
@@ -921,11 +932,8 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         } else if displayChanged {
             updated.displayOverlap = nil
         }
-        let fullscreenChanged = sample.isVisibleRoot
-            && app.bundleIdentifier == BorderlessFullscreenGame.bundleIdentifier
-            && updateBorderlessFullscreen(in: &updated, frame: sample.bounds, at: sample.capturedAt)
         app.windowsByID[id] = updated
-        return displayChanged || fullscreenChanged || updated.displayOverlap != oldOverlap
+        return displayChanged || updated.displayOverlap != oldOverlap
             || updated.isRecheckingDisplayOverlap != wasRecheckingOverlap
     }
 
@@ -958,28 +966,13 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
 
     private func updateBorderlessFullscreen(in seat: inout WindowEntry, frame: CGRect?,
                                             at time: ContinuousClock.Instant?) -> Bool {
-        guard seat.acceptsDisplayEvidence(time) else { return false }
+        guard time.map(isInCurrentOverlapEpoch) ?? (overlapInvalidatedAt == nil),
+              seat.acceptsDisplayEvidence(time) else { return false }
         if let prior = seat.borderlessFullscreenSampleAt, time.map({ $0 >= prior }) != true { return false }
-        let fullscreenFrame = BorderlessFullscreenGame.display(for: frame, in: displayTable) == nil ? nil : frame
+        let fullscreenFrame = DisplayCoverage.display(for: frame, in: displayTable) == nil ? nil : frame
         let changed = fullscreenFrame != seat.borderlessFullscreenFrame
         seat.borderlessFullscreenSampleAt = time
         seat.borderlessFullscreenFrame = fullscreenFrame
-        return changed
-    }
-
-    @discardableResult
-    private func refreshBorderlessFullscreen(in app: inout AppEntry, from snapshot: AppTrackerCGWindowSnapshot) -> Bool {
-        guard !snapshot.captureFailed else { return false }
-        var changed = false
-        for id in app.windowOrder {
-            guard var seat = app.windowsByID[id] else { continue }
-            let visible = !app.isHidden && !seat.isMinimized
-                && snapshot.onScreenWindowIDs.contains(id) && snapshot.isNormalRoot(windowID: id, pid: app.pid)
-                && snapshot.alphaByWindowID[id] != 0
-            let frame = visible ? snapshot.boundsByWindowID[id] : nil
-            changed = updateBorderlessFullscreen(in: &seat, frame: frame, at: snapshot.capturedAt) || changed
-            app.windowsByID[id] = seat
-        }
         return changed
     }
 
@@ -992,7 +985,8 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     private func refreshDisplayAttributionFromCG(_ cgSnapshot: AppTrackerCGWindowSnapshot, onScreenPoll: Bool = false) -> Bool {
         guard !displayTable.displays.isEmpty,
               cgSnapshot.capturedAt.map(isInCurrentOverlapEpoch) ?? (overlapInvalidatedAt == nil) else { return false }
-        guard !cgSnapshot.captureFailed, !cgSnapshot.boundsByWindowID.isEmpty else {
+        guard !cgSnapshot.captureFailed,
+              !cgSnapshot.boundsByWindowID.isEmpty || cgSnapshot.allWindowIDs.isEmpty else {
             if let capturedAt = cgSnapshot.capturedAt {
                 pendingCGDisplayKeys = pendingCGDisplayKeys.filter {
                     $0.value.capturedAt.map { $0 > capturedAt } == true
@@ -1007,19 +1001,20 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         var moved: Set<CGWindowID> = []
         for pid in appOrder {
             guard var app = apps[pid], !app.isHidden else { continue }
-            if app.bundleIdentifier == BorderlessFullscreenGame.bundleIdentifier {
-                changed = refreshBorderlessFullscreen(in: &app, from: cgSnapshot) || changed
-            }
             for cgID in app.windowOrder {
-                guard let seat = app.windowsByID[cgID], !seat.isMinimized,
+                guard var seat = app.windowsByID[cgID], !seat.isMinimized,
                       seat.acceptsDisplayEvidence(cgSnapshot.capturedAt) else { continue }
+                let exactRoot = cgSnapshot.hasVisibleRoot(cgID, pid: pid)
+                    && !cgSnapshot.belowNormalLayerWindowIDs.contains(cgID)
+                let bounds = exactRoot ? cgSnapshot.boundsByWindowID[cgID] : nil
+                if updateBorderlessFullscreen(in: &seat, frame: bounds, at: cgSnapshot.capturedAt) {
+                    changed = true
+                }
+                app.windowsByID[cgID] = seat
                 pending[cgID] = nil
                 guard cgSnapshot.ownerPIDByWindowID[cgID] == pid,
                       let rect = cgSnapshot.boundsByWindowID[cgID],
                       let key = WindowDisplayAttribution.displayUUID(for: rect, table: displayTable) else { continue }
-                let exactRoot = cgSnapshot.onScreenWindowIDs.contains(cgID)
-                    && cgSnapshot.parentWindowIDs[cgID] == 0 && !cgSnapshot.belowNormalLayerWindowIDs.contains(cgID)
-                    && cgSnapshot.alphaByWindowID[cgID] != 0
                 if onScreenPoll, !exactRoot { continue }
                 let sample = DisplaySample(bounds: rect, display: key, capturedAt: cgSnapshot.capturedAt,
                                                      isVisibleRoot: exactRoot)
@@ -1090,7 +1085,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
                 }
             }
         }
-        invalidateOverlapEvidence()
+        invalidateDisplayEvidence()
         if changed { rebuildSnapshot(onScreenCGIDs: lastOnScreenCGIDs) }
     }
 
@@ -1199,7 +1194,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
             MainActor.assumeIsolated {
                 guard let self, self.work.isCurrent(generation) else { return }
                 self.spaceRevision &+= 1
-                self.invalidateOverlapEvidence()
+                self.invalidateDisplayEvidence()
             }
         })
 
@@ -1444,8 +1439,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         clearPendingCGDisplayKeys(pid: pid)
         let changedAt = ContinuousClock.now
         for id in apps[pid]?.windowOrder ?? [] {
-            apps[pid]?.windowsByID[id]?.displayEvidenceInvalidatedAt = changedAt
-            apps[pid]?.windowsByID[id]?.displayOverlap = nil
+            apps[pid]?.windowsByID[id]?.invalidateDisplayEvidence(at: changedAt)
         }
         apps[pid]?.isHidden = true
         rebuildSnapshot()
@@ -1727,10 +1721,9 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         markReconcileGateDirty(pid: pid)
         clearFirstHiddenMarks(pid: pid)
         invalidateEventReads(pid: pid)
-        apps[pid]?.windowsByID[cgWindowID]?.displayEvidenceInvalidatedAt = ContinuousClock.now
+        apps[pid]?.windowsByID[cgWindowID]?.invalidateDisplayEvidence(at: .now)
         pendingCGDisplayKeys.removeValue(forKey: cgWindowID)
         apps[pid]?.windowsByID[cgWindowID]?.isMinimized = true
-        apps[pid]?.windowsByID[cgWindowID]?.displayOverlap = nil
         apps[pid]?.windowsByID[cgWindowID]?.isFocused = false
         rebuildSnapshot()
         spaceInvalidations.send(cgWindowID)
@@ -1751,17 +1744,18 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         scheduleOverlapCapture(pid: pid, id: cgWindowID)
     }
 
-    private func invalidateOverlapEvidence() {
+    private func invalidateDisplayEvidence() {
         let invalidatedAt = ContinuousClock.now
         overlapInvalidatedAt = invalidatedAt
         var changed = false
         for pid in appOrder {
             guard let app = apps[pid] else { continue }
-            for id in app.windowOrder where app.windowsByID[id]?.needsOverlapRecovery == true {
-                changed = app.windowsByID[id]?.displayOverlap != nil || changed
-                apps[pid]?.windowsByID[id]?.displayOverlap = nil
-                apps[pid]?.windowsByID[id]?.displayEvidenceInvalidatedAt = invalidatedAt
-                scheduleOverlapCapture(pid: pid, id: id)
+            for id in app.windowOrder {
+                guard let seat = app.windowsByID[id],
+                      seat.needsOverlapRecovery || seat.borderlessFullscreenFrame != nil else { continue }
+                changed = changed || seat.displayOverlap != nil || seat.borderlessFullscreenFrame != nil
+                apps[pid]?.windowsByID[id]?.invalidateDisplayEvidence(at: invalidatedAt)
+                if seat.needsOverlapRecovery { scheduleOverlapCapture(pid: pid, id: id) }
             }
         }
         if changed { rebuildSnapshot(onScreenCGIDs: lastOnScreenCGIDs) }

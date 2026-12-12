@@ -453,9 +453,9 @@ final class AppTrackerDisplayAttributionTests: XCTestCase {
         }
     }
 
-    func testPeriodicWoWFullscreenEvidenceChangesOnTheSameDisplay() throws {
+    func testPeriodicFullscreenEvidenceWorksForAnArbitraryApplication() throws {
         let tracker = makeTracker()
-        var game = makeApp(displayUUID: "A", bundleIdentifier: "com.blizzard.worldofwarcraft")
+        var game = makeApp(displayUUID: "A")
         game.windowsByID[cgWindow]?.confirmedCGDisplayBounds = frameOnA
         tracker.installFixtureForTesting(game)
         let fullFrame = try XCTUnwrap(tableAB.displays.first?.cgFrame)
@@ -481,6 +481,49 @@ final class AppTrackerDisplayAttributionTests: XCTestCase {
         XCTAssertTrue(tracker.refreshDisplayAttributionFromCGForTesting(cgSnapshot: sample(fullFrame, onScreen: false)))
         tracker.rebuildSnapshotForTesting(onScreenCGIDs: [])
         XCTAssertNil(tracker.snapshot.windows[id]?.borderlessFullscreenFrame)
+    }
+
+    func testEmptyOnScreenListRevokesCoverageButFailedCaptureDoesNot() throws {
+        let tracker = makeTracker()
+        tracker.installFixtureForTesting(makeApp(displayUUID: "A"))
+        let frame = try XCTUnwrap(tableAB.displays.first?.cgFrame)
+        let root = AppTrackerCGWindowSnapshot(allWindowIDs: [cgWindow], onScreenWindowIDs: [cgWindow],
+            windowIDsByPID: [pid: [cgWindow]], alphaByWindowID: [cgWindow: 1],
+            boundsByWindowID: [cgWindow: frame], parentWindowIDs: [cgWindow: 0])
+        XCTAssertTrue(tracker.refreshDisplayAttributionFromCGForTesting(cgSnapshot: root))
+        XCTAssertFalse(tracker.refreshDisplayAttributionFromCGForTesting(cgSnapshot: .failed))
+        XCTAssertEqual(tracker.fixtureAppForTesting(pid: pid)?.windowsByID[cgWindow]?.borderlessFullscreenFrame, frame)
+        let empty = AppTrackerCGWindowSnapshot(allWindowIDs: [], onScreenWindowIDs: [],
+            windowIDsByPID: [:], alphaByWindowID: [:])
+        XCTAssertTrue(tracker.refreshDisplayAttributionFromCGForTesting(cgSnapshot: empty))
+        XCTAssertNil(tracker.fixtureAppForTesting(pid: pid)?.windowsByID[cgWindow]?.borderlessFullscreenFrame)
+    }
+
+    func testRearrangingDisplaysRejectsFullscreenEvidenceCapturedBeforeTheSwap() throws {
+        let tracker = makeTracker()
+        tracker.installFixtureForTesting(makeApp(displayUUID: "A"))
+        let a = tableAB.displays[0].cgFrame
+        let b = tableAB.displays[1].cgFrame
+        func capture(_ frame: CGRect) -> AppTrackerCGWindowSnapshot {
+            .timedCapture {
+                .init(allWindowIDs: [cgWindow], onScreenWindowIDs: [cgWindow],
+                      windowIDsByPID: [pid: [cgWindow]], alphaByWindowID: [cgWindow: 1],
+                      boundsByWindowID: [cgWindow: frame], parentWindowIDs: [cgWindow: 0])
+            }
+        }
+        let old = capture(a)
+        XCTAssertTrue(tracker.refreshDisplayAttributionFromCGForTesting(cgSnapshot: old))
+        tracker.updateDisplayTopology(WindowDisplayAttribution.Table(displays: [
+            .init(uuid: "A", cgFrame: b), .init(uuid: "B", cgFrame: a)
+        ], primaryUUID: "B"))
+        XCTAssertNil(tracker.fixtureAppForTesting(pid: pid)?.windowsByID[cgWindow]?.borderlessFullscreenFrame)
+        tracker.reconcileFixtureForTesting(pid: pid, cgSnapshot: old, now: Date(),
+            eligible: [makeSnapshot(bounds: a, isMinimized: false)], readOutcome: .success)
+        XCTAssertNil(tracker.fixtureAppForTesting(pid: pid)?.windowsByID[cgWindow]?.borderlessFullscreenFrame)
+        XCTAssertTrue(tracker.refreshDisplayAttributionFromCGForTesting(cgSnapshot: capture(b)))
+        XCTAssertEqual(tracker.fixtureAppForTesting(pid: pid)?.windowsByID[cgWindow]?.borderlessFullscreenFrame, b)
+        tracker.minimizeForTesting(pid: pid, cgWindowID: cgWindow)
+        XCTAssertNil(tracker.fixtureAppForTesting(pid: pid)?.windowsByID[cgWindow]?.borderlessFullscreenFrame)
     }
 
     func testATickDuringTheMinimizeAnimationDoesNotMoveTheSeat() {
