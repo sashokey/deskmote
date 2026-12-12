@@ -5,6 +5,22 @@ import XCTest
 
 @MainActor
 final class AppsMenuViewTests: XCTestCase {
+    func testRetainedReorderCannotMoveANewFolderWithTheOriginalPinID() async throws {
+        let fixture = try makeCatalog()
+        defer { fixture.cleanUp() }
+        let snapshot = await fixture.store.loadCatalog()
+        for app in snapshot.installed { fixture.store.pin(app) }
+        let id = fixture.store.pins[0].id
+        let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
+            frame: CGRect(x: 0, y: 0, width: 642, height: 676), store: fixture.store, reduceMotion: { true }) {}
+        view.prepareForPresentation(size: view.frame.size)
+        let tile = try XCTUnwrap(viewWithIdentifier("pin-\(id)", in: view) as? NSButton)
+        let move = try runningMenuItem("Move Later", on: tile)
+        _ = fixture.store.createFolder(from: id)
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(move.action), to: move.target, from: move))
+        XCTAssertEqual(fixture.store.pins.first?.id, id)
+    }
+
     private final class FocusView: NSView {
         override var acceptsFirstResponder: Bool { true }
     }

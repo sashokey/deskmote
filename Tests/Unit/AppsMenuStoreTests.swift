@@ -49,6 +49,30 @@ final class AppsMenuStoreTests: XCTestCase {
         XCTAssertEqual(third.applications(in: store.pins[0]).first?.url, moved.resolvingSymlinksInPath())
     }
 
+    func testCurrentCatalogMenuCanRemoveAnUnresolvedPin() async throws {
+        let root = TestFileSystem.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let roots = ["User", "Local"].map { root.appendingPathComponent($0) }
+        let hidden = roots[0].appendingPathComponent("Hidden.app", isDirectory: true)
+        let visible = roots[1].appendingPathComponent("Visible.app", isDirectory: true)
+        for url in [hidden, visible] { try createApplication(at: url, identifier: "test.copy") }
+        let store = makeAppsFixtureStore(applicationDirectories: roots, readIndex: { _ in
+            [.init(url: visible, displayName: "Visible", hiddenBySystem: false)]
+        })
+        store.pin(application("test.copy"))
+        let snapshot = await store.loadCatalog()
+        let selected = try XCTUnwrap(snapshot.all?.first)
+        XCTAssertTrue(snapshot.applications(in: store.pins[0]).isEmpty)
+        let catalog = AppsCatalogPresentation()
+        catalog.replace(with: snapshot)
+        let commands = AppsMenuCommands(factory: TaskbarNativeMenuFactory.actionItem)
+        let pins = AppsPinnedItems(store: store, catalog: catalog, commands: commands)
+        let menu = pins.appMenu(for: selected)
+        let unpin = try XCTUnwrap(menu.item(withTitle: "Unpin"))
+        XCTAssertTrue(NSApplication.shared.sendAction(try XCTUnwrap(unpin.action), to: unpin.target, from: unpin))
+        XCTAssertTrue(store.pins.isEmpty)
+    }
+
     func testPinPreservesTheSelectedCopyAcrossFoldersAndRestart() async throws {
         let root = TestFileSystem.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

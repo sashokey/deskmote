@@ -81,7 +81,8 @@ final class AppsPinnedItems {
         let isCurrent = { [weak self] in
             guard let self, bindingIsCurrent(),
                   self.store.pins.first(where: { $0.applicationIDs.contains(app.id) }) == membership else { return false }
-            if membership != nil { return self.store.matchesPinnedTarget(app) }
+            if membership != nil, self.store.matchesPinnedTarget(app) { return true }
+            guard topLevelPin == nil else { return false }
             return self.store.catalogSnapshot?.all?.contains { $0.id == app.id && $0.url == app.url } == true
         }
         if membership == nil {
@@ -146,25 +147,17 @@ final class AppsPinnedItems {
 
     private func addReordering(to menu: NSMenu, for id: UUID) {
         let pins = visiblePinIDs
-        guard let index = pins.firstIndex(of: id), pins.count > 1 else { return }
+        guard let pin = store.pins.first(where: { $0.id == id }),
+              let index = pins.firstIndex(of: id), pins.count > 1 else { return }
+        func addMove(_ title: String, destination: Int) {
+            menu.addItem(commands.item(title) { [weak self] in
+                guard let self, store.pins.contains(pin), visiblePinIDs == pins else { return }
+                updatePins(reveal: id) { $0.movePin(id, to: destination, among: pins) }
+            })
+        }
         menu.addItem(.separator())
-        if index > 0 {
-            menu.addItem(commands.item(String(localized: "Move Earlier", table: "Apps")) { [weak self] in
-                self?.movePin(id, offset: -1)
-            })
-        }
-        if index < pins.count - 1 {
-            menu.addItem(commands.item(String(localized: "Move Later", table: "Apps")) { [weak self] in
-                self?.movePin(id, offset: 1)
-            })
-        }
-    }
-
-    private func movePin(_ id: UUID, offset: Int) {
-        let pins = visiblePinIDs
-        guard commands.isActive, let index = pins.firstIndex(of: id),
-              pins.indices.contains(index + offset) else { return }
-        updatePins(reveal: id) { $0.movePin(id, to: index + offset, among: pins) }
+        if index > 0 { addMove(String(localized: "Move Earlier", table: "Apps"), destination: index - 1) }
+        if index < pins.count - 1 { addMove(String(localized: "Move Later", table: "Apps"), destination: index + 1) }
     }
 
     private func updatePins(reveal: UUID? = nil, _ update: (AppsMenuStore) -> Void) {
