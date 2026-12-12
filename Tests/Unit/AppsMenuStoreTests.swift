@@ -644,6 +644,57 @@ extension AppsMenuStoreTests {
 }
 
 extension AppsMenuStoreTests {
+    func testDirectoryAndIndexShareOnePinnedCopyWithItsOriginalMetadata() async throws {
+        let root = try makeCatalogDirectory()
+        let roots = ["New","Old"].map { root.appendingPathComponent($0) }
+        let a = roots[1].appendingPathComponent("A.app", isDirectory: true)
+        let b = roots[0].appendingPathComponent("B.app", isDirectory: true)
+        try createApplication(at: a, identifier: "test.dupe", name: "Original", category: "public.app-category.utilities")
+        var now = ContinuousClock.now
+        let store = makeAppsFixtureStore(applicationDirectories: roots, readIndex: { _ in
+            [a, b].map { .init(url: $0, displayName: $0.lastPathComponent, hiddenBySystem: false) }
+        }, catalogNow: { now })
+        let initial = await store.loadCatalog()
+        store.pin(try XCTUnwrap(initial.installed.first))
+        try createApplication(at: b, identifier: "test.dupe", name: "Newer")
+        now += .seconds(6)
+        let refreshed = await store.loadCatalog()
+        let chosen = try XCTUnwrap(refreshed.applications(in: store.pins[0]).first)
+        XCTAssertEqual(chosen.name, "Original")
+        XCTAssertEqual(chosen.category, "utilities")
+        XCTAssertEqual(chosen.url, a.resolvingSymlinksInPath())
+        XCTAssertEqual(refreshed.additionalCopies.filter { $0.url == chosen.url }.count, 1)
+    }
+
+    func testPinnedIndexAlternateKeepsItsDisplayName() async throws {
+        let root = try makeCatalogDirectory()
+        let first = root.appendingPathComponent("Z.app", isDirectory: true)
+        let preferred = root.appendingPathComponent("A.app", isDirectory: true)
+        try createApplication(at: first, identifier: "test.alternate", name: "Original Internal")
+        try createApplication(at: preferred, identifier: "test.alternate", name: "Alternate Internal")
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let initial = makeAppsFixtureStore(defaults: defaults, applicationDirectories: [], readIndex: { _ in
+            [.init(url: first, displayName: "Original Visible", hiddenBySystem: false)]
+        })
+        let original = await initial.loadCatalog()
+        initial.pin(try XCTUnwrap(original.all?.first))
+        let updated = makeAppsFixtureStore(defaults: defaults, applicationDirectories: [], readIndex: { _ in
+            [.init(url: preferred, displayName: "Alternate Visible", hiddenBySystem: false),
+             .init(url: first, displayName: "Original Visible", hiddenBySystem: false)]
+        })
+        let catalog = await updated.loadCatalog()
+        let pin = try XCTUnwrap(updated.pins.first)
+        let current = try XCTUnwrap(catalog.applications(in: pin).first)
+        XCTAssertEqual(current.url, first.resolvingSymlinksInPath())
+        XCTAssertEqual(current.name, "Original Visible")
+        let cached = makeAppsFixtureStore(defaults: defaults, applicationDirectories: [], readIndex: { _ in nil })
+        XCTAssertEqual(cached.catalogSnapshot?.applications(in: pin).first?.name, "Original Visible")
+    }
+}
+
+extension AppsMenuStoreTests {
     func testFailedIndexAllowsFinderAndEligibleIndexedPackages() async throws {
         let root = try makeCatalogDirectory()
         let finder = root.appendingPathComponent("Finder.app", isDirectory: true)
@@ -708,5 +759,58 @@ extension AppsMenuStoreTests {
         _ = await refresh.value
         XCTAssertTrue(opened.isEmpty)
         XCTAssertEqual(dismissals, 0)
+    }
+}
+
+extension AppsMenuStoreTests {
+    func testChangingOnlyTheIndexedCopySetSurvivesRestart() async throws {
+        for retained in [true, false] {
+            let root = try makeCatalogDirectory()
+            let directories = ["Primary", "Links"].map { root.appendingPathComponent($0) }
+            let primary = directories[0].appendingPathComponent("A.app", isDirectory: true)
+            let other = root.appendingPathComponent("Z.app", isDirectory: true)
+            let link = directories[1].appendingPathComponent("Link.app", isDirectory: true)
+            for url in [primary, other] { try createApplication(at: url, identifier: "test.provenance", name: "Directory") }
+            try FileManager.default.createDirectory(at: directories[1], withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: other)
+            let suite = UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            var responses = [!retained, retained].makeIterator()
+            var now = ContinuousClock.now
+            let store = makeAppsFixtureStore(defaults: defaults, applicationDirectories: directories, readIndex: { _ in
+                var entries = [AppsMenuIndexedApplication(url: primary, displayName: "Primary", hiddenBySystem: false)]
+                if responses.next() == true { entries.append(.init(url: other, displayName: "Indexed Z", hiddenBySystem: false)) }
+                return entries
+            }, catalogNow: { now })
+            store.pin(.init(id: "test.provenance", name: "Directory", url: other.resolvingSymlinksInPath(), category: "other"))
+            let before = await store.loadCatalog()
+            now += .seconds(6)
+            let after = await store.loadCatalog()
+            XCTAssertEqual(before.installed, after.installed)
+            XCTAssertEqual(before.all, after.all)
+            try FileManager.default.removeItem(at: link)
+            let reopened = makeAppsFixtureStore(defaults: defaults, applicationDirectories: directories, readIndex: { _ in nil })
+            let cached = await reopened.loadCatalog()
+            let pin = try XCTUnwrap(reopened.pins.first)
+            XCTAssertEqual(cached.applications(in: pin).map(\.name), retained ? ["Indexed Z"] : [])
+        }
+    }
+
+    func testPreferredPinDoesNotMaterializeMetadataForUnselectedAlternates() async throws {
+        let root = try makeCatalogDirectory()
+        let roots = ["Primary", "Other", "Third"].map { root.appendingPathComponent($0) }
+        for directory in roots {
+            try createApplication(at: directory.appendingPathComponent("Tools.app"), identifier: "test.tools", name: "Tools")
+        }
+        var now = ContinuousClock.now
+        let store = makeAppsFixtureStore(applicationDirectories: roots, catalogNow: { now })
+        let catalog = await store.loadCatalog()
+        store.pin(try XCTUnwrap(catalog.installed.first))
+        now += .seconds(6)
+        let refreshed = await store.loadCatalog()
+        XCTAssertEqual(refreshed.additionalCopies.count, 2)
+        XCTAssertTrue(refreshed.additionalCopies.allSatisfy { $0.name == nil && $0.category == nil })
+        XCTAssertEqual(refreshed.applications(in: store.pins[0]).first?.name, "Tools")
     }
 }

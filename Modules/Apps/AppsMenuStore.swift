@@ -7,24 +7,38 @@ struct AppsMenuApplication: Codable, Equatable, Sendable, Identifiable {
     let category: String
 }
 
+struct AppsMenuCopy: Codable, Equatable, Sendable {
+    let id: String
+    let url: URL
+    var name: String?
+    var category: String?
+
+    var application: AppsMenuApplication {
+        .init(id: id, name: name ?? url.deletingPathExtension().lastPathComponent,
+              url: url, category: category ?? "other")
+    }
+}
+
 struct AppsMenuCatalog: Equatable, Sendable {
     let installed: [AppsMenuApplication]
     let all: [AppsMenuApplication]?
     let allUnavailable: Bool
-    let additionalCopies: [AppsMenuApplication]
+    let additionalCopies: [AppsMenuCopy]
+    private let alternateByURL: [URL: AppsMenuCopy]
     private let copiesByID: [String: [URL: AppsMenuApplication]]
     private let preferredByID: [String: AppsMenuApplication]
 
     init(installed: [AppsMenuApplication], all: [AppsMenuApplication]?, allUnavailable: Bool,
-         additionalCopies: [AppsMenuApplication] = []) {
+         additionalCopies: [AppsMenuCopy] = []) {
         self.installed = installed
         self.all = all
         self.allUnavailable = allUnavailable
         self.additionalCopies = additionalCopies
+        alternateByURL = Dictionary(additionalCopies.map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first })
         let preferred = installed + (all ?? [])
         preferredByID = Dictionary(preferred.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var copies: [String: [URL: AppsMenuApplication]] = [:]
-        for app in (preferred + additionalCopies).reversed() {
+        for app in preferred.reversed() {
             copies[app.id, default: [:]][app.url] = app
         }
         copiesByID = copies
@@ -36,7 +50,13 @@ struct AppsMenuCatalog: Equatable, Sendable {
 
     func application(_ id: String, in pin: AppsMenuPin) -> AppsMenuApplication? {
         guard let url = pin.urls?[id] else { return preferredByID[id] }
-        return copiesByID[id]?[url]
+        return application(id, at: url)
+    }
+
+    private func application(_ id: String, at url: URL) -> AppsMenuApplication? {
+        if let app = copiesByID[id]?[url] { return app }
+        guard let alternate = alternateByURL[url], alternate.id == id else { return nil }
+        return alternate.application
     }
 
     @concurrent
@@ -44,7 +64,7 @@ struct AppsMenuCatalog: Equatable, Sendable {
         guard !allUnavailable else { return [] }
         return references.compactMap { reference in
             guard let destination = reference.destination(),
-                  let match = copiesByID[reference.id]?.values.first(where: { $0.url.path == destination.path }),
+                  let match = application(reference.id, at: destination),
                   let data = try? match.url.bookmarkData() else { return nil }
             return PinnedFileReference.Move(source: reference, destination: match.url, bookmark: data)
         }
@@ -115,19 +135,39 @@ final class AppsMenuStore {
         let directories: [URL]?
         let applications: [AppsMenuApplication]
         let allApplications: [AppsMenuApplication]?
-        var additionalCopies: [AppsMenuApplication]?
-        var indexedCopies: [AppsMenuApplication]?
+        var additionalCopies: [AppsMenuCopy]?
+        var indexedCopies: [AppsMenuCopy]?
     }
 
     private struct Discovery: Sendable {
         var listed: [AppsMenuApplication] = []
-        var duplicates: [AppsMenuApplication] = []
+        var duplicates: [AppsMenuCopy] = []
         private var identifiers = Set<String>()
 
-        mutating func add(_ app: AppsMenuApplication) {
-            if identifiers.insert(app.id).inserted { listed.append(app) }
-            else { duplicates.append(app) }
+        mutating func add(id: String, url: URL, indexedName: String? = nil, application: @autoclosure () -> AppsMenuApplication) {
+            if identifiers.insert(id).inserted { listed.append(application()) }
+            else { duplicates.append(AppsMenuCopy(id: id, url: url, name: indexedName)) }
         }
+    }
+
+    @concurrent
+    nonisolated private static func resolveCopies(_ candidates: [AppsMenuCopy], preferred: [AppsMenuApplication],
+                                                   pins: [AppsMenuPin]) async -> [AppsMenuCopy] {
+        let pinned = Set(pins.flatMap { ($0.urls ?? [:]).values })
+        var seen = Set(preferred.map(\.url))
+        var resolved: [AppsMenuCopy] = []
+        for var copy in candidates where seen.insert(copy.url).inserted {
+            if pinned.contains(copy.url), let bundle = Bundle(url: copy.url), let metadata = bundle.infoDictionary {
+                copy.name = nonEmpty(copy.name).map(displayTitle)
+                    ?? bundleDisplayTitle(bundle, metadata: metadata, url: copy.url)
+                copy.category = applicationCategory(metadata)
+            } else if !pinned.contains(copy.url) {
+                copy.name = nil
+                copy.category = nil
+            }
+            resolved.append(copy)
+        }
+        return resolved
     }
 
     typealias ReadIndex = @MainActor ([URL]) async -> [AppsMenuIndexedApplication]?
@@ -147,7 +187,7 @@ final class AppsMenuStore {
     private var activeIconReads = 0
     private var catalogRead: Task<AppsMenuCatalog, Never>?
     private var lastCatalogRefresh: ContinuousClock.Instant?
-    private var lastIndexDuplicates: [AppsMenuApplication] = []
+    private var lastIndexDuplicates: [AppsMenuCopy] = []
     private(set) var catalogSnapshot: AppsMenuCatalog?
 
     private(set) var pins: [AppsMenuPin]
@@ -245,12 +285,21 @@ final class AppsMenuStore {
             let scan = await installed
             let all = readIndex == nil ? scan.listed : indexedApps?.listed
             let alternatives = indexedApps?.duplicates ?? self?.lastIndexDuplicates ?? []
-            let snapshot = AppsMenuCatalog(installed: scan.listed, all: all ?? self?.catalogSnapshot?.all,
-                allUnavailable: all == nil, additionalCopies: scan.duplicates + alternatives)
+            let visible = all ?? self?.catalogSnapshot?.all
+            let candidates = scan.duplicates + alternatives
+            let preferred = scan.listed + (visible ?? [])
+            func makeSnapshot(for pins: [AppsMenuPin]) async -> AppsMenuCatalog {
+                let copies = candidates.isEmpty ? [] : await Self.resolveCopies(candidates, preferred: preferred, pins: pins)
+                return AppsMenuCatalog(installed: scan.listed, all: visible, allUnavailable: all == nil, additionalCopies: copies)
+            }
+            var snapshot = await makeSnapshot(for: self?.pins ?? [])
             let references = self?.missingReferences(in: snapshot) ?? []
             if !references.isEmpty {
                 let moves = await snapshot.relocatedPins(references)
-                self?.applyRelocations(moves)
+                if !moves.isEmpty {
+                    self?.applyRelocations(moves)
+                    snapshot = await makeSnapshot(for: self?.pins ?? [])
+                }
             }
             self?.updateCatalogSnapshot(snapshot, indexedCopies: alternatives)
             return snapshot
@@ -288,7 +337,7 @@ final class AppsMenuStore {
         }
     }
 
-    private func updateCatalogSnapshot(_ snapshot: AppsMenuCatalog, indexedCopies: [AppsMenuApplication]) {
+    private func updateCatalogSnapshot(_ snapshot: AppsMenuCatalog, indexedCopies: [AppsMenuCopy]) {
         catalogRead = nil
         lastCatalogRefresh = catalogNow()
         guard snapshot != catalogSnapshot || indexedCopies != lastIndexDuplicates else { return }
@@ -337,9 +386,9 @@ final class AppsMenuStore {
                   (metadata["LSBackgroundOnly"] as? Bool != true || metadata["LSUIElement"] as? Bool == true) else { continue }
             let identifier = nonEmpty(bundle.bundleIdentifier) ?? url.path
             guard identifier != "com.apple.apps.launcher", !isDeskMote(identifier) else { continue }
-            let name = nonEmpty(entry.displayName) ?? FileManager.default.displayName(atPath: url.path)
-            result.add(.init(id: identifier, name: displayTitle(name), url: url,
-                                      category: applicationCategory(metadata)))
+            result.add(id: identifier, url: url, indexedName: entry.displayName, application: .init(id: identifier,
+                name: displayTitle(nonEmpty(entry.displayName) ?? FileManager.default.displayName(atPath: url.path)),
+                url: url, category: applicationCategory(metadata)))
         }
         result.listed = sortedCatalog(result.listed)
         return result
@@ -376,14 +425,14 @@ final class AppsMenuStore {
                   metadata["CFBundlePackageType"] as? String == "APPL",
                   metadata["LSBackgroundOnly"] as? Bool != true else { return }
             let identifier = nonEmpty(bundle.bundleIdentifier) ?? url.path
-            result.add(.init(id: identifier, name: bundleDisplayTitle(bundle, metadata: metadata, url: url), url: url,
+            result.add(id: identifier, url: url, application: .init(id: identifier, name: bundleDisplayTitle(bundle, metadata: metadata, url: url), url: url,
                                       category: applicationCategory(metadata)))
         }
 
         guard !Task.isCancelled else { return Discovery() }
         if let fileManagerApplication {
             paths.insert(fileManagerApplication.url)
-            result.add(fileManagerApplication)
+            result.add(id: fileManagerApplication.id, url: fileManagerApplication.url, application: fileManagerApplication)
         }
         let applicationDirectories = directories ?? defaultApplicationDirectories()
         for directory in applicationDirectories {
