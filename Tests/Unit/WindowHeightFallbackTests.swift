@@ -610,12 +610,12 @@ final class WindowHeightFallbackTests: XCTestCase {
         await fixture.tick()
         XCTAssertEqual(fixture.inputs.withLock { $0.leftMouseButtonReads }, 0)
 
-        left.applySpaceFullscreen(false, source: "left-desktop")
+        left.applySpaceFullscreen(false)
         await Self.flushPanelChanges()
         XCTAssertTrue(left.panelsAreVisible)
         XCTAssertEqual(fixture.clock.installs.withLock { $0 }, 1)
-        left.applySpaceFullscreen(true, source: "left-fullscreen")
-        right.applySpaceFullscreen(false, source: "right-desktop")
+        left.applySpaceFullscreen(true)
+        right.applySpaceFullscreen(false)
         await Self.flushPanelChanges()
         XCTAssertFalse(left.panelsAreVisible)
         XCTAssertTrue(right.panelsAreVisible)
@@ -633,7 +633,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         await fixture.tick()
         XCTAssertEqual(fixture.inputs.withLock { $0.resolutions.map(\.windowID) }, [1002])
 
-        right.applySpaceFullscreen(true, source: "right-fullscreen")
+        right.applySpaceFullscreen(true)
         await Self.flushPanelChanges()
         XCTAssertEqual(fixture.clock.cancellations.withLock { $0 }, 1)
         let mouseReads = fixture.inputs.withLock { $0.leftMouseButtonReads }
@@ -642,12 +642,12 @@ final class WindowHeightFallbackTests: XCTestCase {
         XCTAssertEqual(fixture.inputs.withLock { $0.leftMouseButtonReads }, mouseReads)
         XCTAssertEqual(fixture.inputs.withLock { $0.snapshots }, captures)
 
-        right.applySpaceFullscreen(false, source: "right-desktop-again")
+        right.applySpaceFullscreen(false)
         await Self.flushPanelChanges()
         XCTAssertEqual(fixture.clock.installs.withLock { $0 }, 2)
         orchestrator.stop()
-        right.applySpaceFullscreen(true, source: "terminal-hide")
-        right.applySpaceFullscreen(false, source: "terminal-show")
+        right.applySpaceFullscreen(true)
+        right.applySpaceFullscreen(false)
         await Self.flushPanelChanges()
         XCTAssertEqual(fixture.clock.installs.withLock { $0 }, 2)
         XCTAssertEqual(fixture.clock.cancellations.withLock { $0 }, 2)
@@ -664,7 +664,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         runtime.start()
         orchestrator.start()
         let panel = try XCTUnwrap(orchestrator.units.first?.coordinator)
-        panel.applySpaceFullscreen(false, source: "desktop")
+        panel.applySpaceFullscreen(false)
         await Self.flushPanelChanges()
         XCTAssertTrue(panel.panelsAreVisible)
         XCTAssertEqual(fixture.clock.installs.withLock { $0 }, 1)
@@ -686,9 +686,9 @@ final class WindowHeightFallbackTests: XCTestCase {
             let previousResolutions = fixture.inputs.withLock { $0.resolutions.count }
             let tick = Task { await fixture.clock.tick() }
             await fulfillment(of: [entered], timeout: 1)
-            panel.applySpaceFullscreen(true, source: "fullscreen")
+            panel.applySpaceFullscreen(true)
             XCTAssertFalse(panel.panelsAreVisible)
-            panel.applySpaceFullscreen(false, source: "same-desktop")
+            panel.applySpaceFullscreen(false)
             XCTAssertTrue(panel.panelsAreVisible)
             release.signal()
             await tick.value
@@ -724,7 +724,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         orchestrator.start()
         let unit = try XCTUnwrap(orchestrator.units.first?.coordinator)
         let panel = try XCTUnwrap(unit.dockPanel as? PanelLifecycleTests.DetachedDockPanel)
-        unit.applySpaceFullscreen(false, source: "desktop")
+        unit.applySpaceFullscreen(false)
         XCTAssertTrue(unit.hasPendingPanelShow)
         unit.dockPanel = nil
         await Self.flushPanelChanges()
@@ -754,7 +754,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         orchestrator.start()
         orchestrator.start()
         let panel = try XCTUnwrap(orchestrator.units.first?.coordinator)
-        panel.applySpaceFullscreen(false, source: "desktop")
+        panel.applySpaceFullscreen(false)
         await Self.flushPanelChanges()
         XCTAssertTrue(panel.panelsAreVisible)
         XCTAssertEqual(fixture.clock.installs.withLock { $0 }, 1)
@@ -795,7 +795,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         guard let panel = orchestrator?.units.first?.coordinator else {
             return XCTFail("The application must start the detached height fixture")
         }
-        panel.applySpaceFullscreen(false, source: "desktop")
+        panel.applySpaceFullscreen(false)
         await flushPanelChanges()
         XCTAssertTrue(panel.panelsAreVisible)
         await height.tick()

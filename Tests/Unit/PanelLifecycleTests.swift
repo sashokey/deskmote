@@ -331,7 +331,7 @@ final class PanelLifecycleTests: XCTestCase {
         var frontOrders = 0
         panel.onOrderFront = { frontOrders += 1 }
 
-        coordinator.applySpaceFullscreen(false, source: "desktop")
+        coordinator.applySpaceFullscreen(false)
         connected.removeAll()
         await flushPanelPresentation()
         XCTAssertEqual(frontOrders, 0)
@@ -344,9 +344,9 @@ final class PanelLifecycleTests: XCTestCase {
         XCTAssertEqual(frontOrders, 1)
         XCTAssertTrue(panel.ordered)
 
-        coordinator.applySpaceFullscreen(true, source: "fullscreen")
-        coordinator.applySpaceFullscreen(false, source: "desktop")
-        coordinator.applySpaceFullscreen(true, source: "fullscreen-again")
+        coordinator.applySpaceFullscreen(true)
+        coordinator.applySpaceFullscreen(false)
+        coordinator.applySpaceFullscreen(true)
         await flushPanelPresentation()
         XCTAssertEqual(frontOrders, 1)
         XCTAssertFalse(panel.ordered)
@@ -419,7 +419,7 @@ final class PanelLifecycleTests: XCTestCase {
             await waitUntil { reading.withLock { $0 } && !injectEvent }
             XCTAssertTrue(reading.withLock { $0 })
             XCTAssertFalse(injectEvent)
-            unit.applyPanelVisibility(source: "while-layout-is-held")
+            unit.applyPanelVisibility()
             await flushPanelPresentation()
             XCTAssertEqual(frontOrders, 0)
             XCTAssertFalse(unit.panelsAreVisible)
@@ -497,7 +497,7 @@ final class PanelLifecycleTests: XCTestCase {
         defer { coordinator.tearDown() }
         XCTAssertTrue(coordinator.setupDockPanel(makeDockPanel: detached))
         coordinator.presentInitialPanels()
-        coordinator.applySpaceFullscreen(false, source: "desktop")
+        coordinator.applySpaceFullscreen(false)
         await flushPanelPresentation()
         XCTAssertTrue(coordinator.panelsAreVisible)
         let content = try XCTUnwrap(coordinator.taskbarView?.taskbarContent)
@@ -536,14 +536,14 @@ final class PanelLifecycleTests: XCTestCase {
         let firstMenu = try XCTUnwrap(firstTrigger.menu)
         NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: firstMenu)
         let beforeHide = firstPanel.responderRequests.count
-        coordinator.applySpaceFullscreen(true, source: "fullscreen")
+        coordinator.applySpaceFullscreen(true)
         XCTAssertFalse(content.hasExplicitPopup)
         XCTAssertFalse(popup.isPresented)
         XCTAssertNil(firstTrigger.window)
         XCTAssertFalse(firstPanel.responderRequests.dropFirst(beforeHide).contains(ObjectIdentifier(searchFocus)))
         XCTAssertFalse(firstPanel.responderRequests.dropFirst(beforeHide).contains(ObjectIdentifier(search)))
 
-        coordinator.applySpaceFullscreen(false, source: "desktop-return")
+        coordinator.applySpaceFullscreen(false)
         await flushPanelPresentation()
         let (reopened, panel, trigger) = try await openApps()
         XCTAssertTrue(reopened === first)
@@ -572,11 +572,11 @@ final class PanelLifecycleTests: XCTestCase {
 
     func testSuspendedPanelRejectsLaterSpaceVerdict() {
         let coordinator = coordinator()
-        coordinator.applySpaceFullscreen(true, source: "managed-space")
+        coordinator.applySpaceFullscreen(true)
         XCTAssertEqual(coordinator.visibilityState, .fullscreen)
 
         coordinator.tearDown()
-        coordinator.applySpaceFullscreen(false, source: "late-event")
+        coordinator.applySpaceFullscreen(false)
 
         XCTAssertEqual(coordinator.visibilityState, .unknown)
         XCTAssertFalse(coordinator.panelsAreVisible)
@@ -584,14 +584,14 @@ final class PanelLifecycleTests: XCTestCase {
 
     func testUnavailableSpaceCannotShowPanelAndFreshDesktopRestoresDecision() {
         let coordinator = coordinator()
-        coordinator.applySpaceFullscreen(false, source: "managed-space")
+        coordinator.applySpaceFullscreen(false)
         XCTAssertEqual(coordinator.visibilityState, .desktop)
 
-        coordinator.applySpaceUnavailable(source: "layout-unavailable")
+        coordinator.applySpaceUnavailable()
         XCTAssertEqual(coordinator.visibilityState, .unknown)
         XCTAssertFalse(coordinator.visibilityState.isVisible)
 
-        coordinator.applySpaceFullscreen(false, source: "managed-space")
+        coordinator.applySpaceFullscreen(false)
         XCTAssertEqual(coordinator.visibilityState, .desktop)
     }
 
@@ -607,8 +607,8 @@ final class PanelLifecycleTests: XCTestCase {
         popup.onDismiss = { effects.append("cancel interaction") }
         panel.onOrderOut = { effects.append("order out") }
 
-        coordinator.applySpaceFullscreen(true, source: "managed-space")
-        coordinator.applySpaceFullscreen(true, source: "duplicate")
+        coordinator.applySpaceFullscreen(true)
+        coordinator.applySpaceFullscreen(true)
 
         XCTAssertEqual(effects, ["cancel interaction", "order out"])
     }
@@ -653,7 +653,7 @@ final class PanelLifecycleTests: XCTestCase {
         coordinator.relayout()
         XCTAssertEqual(coordinator.currentScreen, screen)
 
-        coordinator.applySpaceFullscreen(false, source: "managed-space")
+        coordinator.applySpaceFullscreen(false)
 
         XCTAssertEqual(coordinator.visibilityState, .desktop)
         XCTAssertFalse(panel.ordered)
@@ -679,7 +679,7 @@ final class PanelLifecycleTests: XCTestCase {
         let coordinator = coordinator()
         let popup = BehaviorPopup()
         coordinator.taskbarView = TaskbarView(frame: .zero, popup: popup, contextMenu: BehaviorMenu())
-        coordinator.applySpaceFullscreen(false, source: "managed-space")
+        coordinator.applySpaceFullscreen(false)
         popup.present(content: NSView(), frame: .zero, anchorWindow: nil)
         XCTAssertTrue(popup.isPresented)
 
@@ -696,7 +696,7 @@ final class PanelLifecycleTests: XCTestCase {
         let frame = CGRect(x: 0, y: 0, width: 800, height: TaskbarMetrics.height)
         let panel = DetachedDockPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: true)
         coordinator.dockPanel = panel
-        coordinator.applySpaceFullscreen(false, source: "managed-space")
+        coordinator.applySpaceFullscreen(false)
         coordinator.panelsAreVisible = true
         panel.ordered = true
 
@@ -709,7 +709,7 @@ final class PanelLifecycleTests: XCTestCase {
         panel.activeSpace = false
         XCTAssertNil(coordinator.visibleTaskbarFrame)
         panel.activeSpace = true
-        coordinator.applySpaceFullscreen(true, source: "managed-space")
+        coordinator.applySpaceFullscreen(true)
         XCTAssertNil(coordinator.visibleTaskbarFrame)
     }
 

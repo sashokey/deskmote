@@ -174,7 +174,7 @@ final class TaskbarScreenOrchestrator: NSObject {
         startSpaceObservation()
         spaceStore.start(snapshots: runtime.$snapshot.eraseToAnyPublisher(),
                          windowInvalidations: runtime.windowSpaceInvalidations)
-        rebuildUnits(reason: "start", snapshot: snapshot)
+        rebuildUnits(snapshot: snapshot)
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(screenParametersChanged),
@@ -193,7 +193,7 @@ final class TaskbarScreenOrchestrator: NSObject {
         spaceSubscriptions.removeAll()
         spaceStore.stop()
         for unit in units {
-            unit.coordinator.tearDown(source: "runtime-stopped")
+            unit.coordinator.tearDown()
         }
         units = []
         topologyRefreshController?.cancel()
@@ -201,7 +201,7 @@ final class TaskbarScreenOrchestrator: NSObject {
         NotificationCenter.default.removeObserver(self)
     }
 
-    private func rebuildUnits(reason: String, snapshot: ScreenTopologySnapshot) {
+    private func rebuildUnits(snapshot: ScreenTopologySnapshot) {
         guard lifecycle == .running else { return }
         let desired = TaskbarDisplaySet.desiredUnitKeys(
             connectedKeys: snapshot.identifiedDisplayUUIDs, physicalDisplayCount: snapshot.physicalDisplayCount,
@@ -215,7 +215,7 @@ final class TaskbarScreenOrchestrator: NSObject {
             if desiredSet.contains(unit.key ?? "") {
                 survivors[unit.key] = unit
             } else {
-                unit.coordinator.tearDown(source: "topology-\(reason)")
+                unit.coordinator.tearDown()
             }
         }
         units = desired.compactMap { key in
@@ -256,7 +256,7 @@ final class TaskbarScreenOrchestrator: NSObject {
             snapshot = topologySnapshotProvider()
             applyTopologySnapshot(snapshot)
         }
-        rebuildUnits(reason: "screens", snapshot: snapshot)
+        rebuildUnits(snapshot: snapshot)
         units.forEach { $0.coordinator.screenParametersChanged() }
     }
 
@@ -267,10 +267,7 @@ final class TaskbarScreenOrchestrator: NSObject {
                 self?.applyTopologySnapshot(snapshot)
             },
             onRetrySnapshot: { [weak self] snapshot in
-                self?.rebuildUnits(
-                    reason: "topology-retry",
-                    snapshot: snapshot
-                )
+                self?.rebuildUnits(snapshot: snapshot)
                 self?.units.forEach { $0.coordinator.screenParametersChanged() }
             },
             scheduleAfter: topologyRetryScheduler
@@ -468,14 +465,13 @@ final class TaskbarScreenOrchestrator: NSObject {
             let shared = layouts.count == 1 ? layouts["Main"] : nil
             let primaryFallback = key == nil && units.count == 1 && layouts.count == 1 ? layouts.values.first : nil
             guard let layout = local ?? shared ?? primaryFallback else {
-                unit.coordinator.applySpaceUnavailable(source: "space-layout")
+                unit.coordinator.applySpaceUnavailable()
                 continue
             }
             let fullscreen = layout.fullscreenSpaceIDs.contains(layout.currentSpaceID)
             let borderless = key.map { $0 == displays.borderlessWindow?.display } ?? false
             if borderless, !fullscreen, unit.coordinator.dockPanel != nil { watch = displays.borderlessWindow }
-            unit.coordinator.applySpaceFullscreen(fullscreen || borderless,
-                                                   source: borderless && !fullscreen ? "borderless-fullscreen" : "space-layout")
+            unit.coordinator.applySpaceFullscreen(fullscreen || borderless)
         }
         if borderlessWatch != watch {
             borderlessWatch = watch

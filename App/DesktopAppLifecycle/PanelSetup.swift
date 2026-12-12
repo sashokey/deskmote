@@ -42,11 +42,11 @@ extension PanelCoordinator {
         return true
     }
 
-    func orderDockSurfaceFront(source: String) {
+    func orderDockSurfaceFront() {
         dockPanel?.orderFrontRegardless()
     }
 
-    func orderDockSurfaceOut(source: String) {
+    func orderDockSurfaceOut() {
         taskbarView?.taskbarContent.prepareForHiding()
         dockPanel?.orderOut(nil)
     }
@@ -56,7 +56,7 @@ extension PanelCoordinator {
         dock.layoutIfNeeded()
         relayout()
         dockContentHost?.layoutContent()
-        applyPanelVisibility(source: "initial")
+        applyPanelVisibility()
     }
 
     func configurePanel(_ panel: NSPanel, backgroundColor: NSColor) {

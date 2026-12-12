@@ -15,7 +15,7 @@ extension PanelCoordinator {
         guard let panel = dockPanel else { return }
         let primary = fixedUnitDisplayUUID == nil ? screenProvider().first : nil
         guard let screen = resolvedPinnedScreen() ?? primary ?? panelCurrentScreen(panel: panel) else {
-            hidePanel(source: "screen-unavailable")
+            hidePanel()
             return
         }
         let frame = TaskbarMetrics.panelFrame(on: screen.frame)
@@ -29,6 +29,6 @@ extension PanelCoordinator {
         guard !isSuspendedForPermissionLoss else { return }
         taskbarView?.taskbarContent.prepareForHiding()
         relayout()
-        applyPanelVisibility(source: "screen-parameters-changed")
+        applyPanelVisibility()
     }
 }

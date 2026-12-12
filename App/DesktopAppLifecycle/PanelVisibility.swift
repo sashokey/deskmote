@@ -18,38 +18,38 @@ extension PanelCoordinator {
         }
     }
 
-    func applySpaceFullscreen(_ fullscreen: Bool, source: String) {
-        setSpaceVisibility(fullscreen ? .fullscreen : .desktop, source: source)
+    func applySpaceFullscreen(_ fullscreen: Bool) {
+        setSpaceVisibility(fullscreen ? .fullscreen : .desktop)
     }
 
-    func applySpaceUnavailable(source: String) {
-        setSpaceVisibility(.unknown, source: source)
+    func applySpaceUnavailable() {
+        setSpaceVisibility(.unknown)
     }
 
     func spaceWillChange() {
         guard !isSuspendedForPermissionLoss else { return }
-        if hasPendingPanelShow { hidePanel(source: "space-change") }
+        if hasPendingPanelShow { hidePanel() }
         else { taskbarView?.taskbarContent.prepareForHiding() }
     }
 
-    private func setSpaceVisibility(_ next: PanelVisibilityState, source: String) {
+    private func setSpaceVisibility(_ next: PanelVisibilityState) {
         guard !isSuspendedForPermissionLoss else { return }
         if visibilityState != next {
             visibilityState = next
             if next == .fullscreen { lastHideWasForFullscreen = true }
         }
-        applyPanelVisibility(source: source)
+        applyPanelVisibility()
     }
 
-    func applyPanelVisibility(source: String = "visibility-reconcile") {
+    func applyPanelVisibility() {
         guard !isSuspendedForPermissionLoss else { return }
         guard let panel = dockPanel, canShowPanel(panel) else {
-            if panelsAreVisible || hasPendingPanelShow { hidePanel(source: source) }
+            if panelsAreVisible || hasPendingPanelShow { hidePanel() }
             return
         }
         guard !spaceStore.isAwaitingPanelLayout, !panelsAreVisible, !hasPendingPanelShow else { return }
         guard taskbarPresenter != nil else {
-            orderPreparedPanelFront(panel, source: source)
+            orderPreparedPanelFront(panel)
             setPanelPresentation(visible: canShowPanel(panel), pending: nil)
             return
         }
@@ -65,19 +65,19 @@ extension PanelCoordinator {
             self.taskbarPresenter?.setPanelVisible(true)
             guard self.pendingPanelShowToken == token else { return }
             guard !self.spaceStore.isAwaitingPanelLayout, self.canShowPanel(panel) else {
-                self.hidePanel(source: source)
+                self.hidePanel()
                 return
             }
-            self.orderPreparedPanelFront(panel, source: source)
+            self.orderPreparedPanelFront(panel)
             guard self.pendingPanelShowToken == token else { return }
             self.setPanelPresentation(visible: true, pending: nil)
         }
     }
 
-    func hidePanel(source: String) {
+    func hidePanel() {
         setPanelPresentation(visible: false, pending: nil)
         taskbarPresenter?.setPanelVisible(false)
-        orderDockSurfaceOut(source: source)
+        orderDockSurfaceOut()
         dockPanel?.alphaValue = 1
     }
 
@@ -95,11 +95,11 @@ extension PanelCoordinator {
         return DisplayIdentity.uuidString(for: currentScreen) == fixedUnitDisplayUUID
     }
 
-    private func orderPreparedPanelFront(_ panel: NSPanel, source: String) {
+    private func orderPreparedPanelFront(_ panel: NSPanel) {
         let fadeIn = lastHideWasForFullscreen && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         lastHideWasForFullscreen = false
         if fadeIn { panel.alphaValue = 0 }
-        orderDockSurfaceFront(source: source)
+        orderDockSurfaceFront()
         if fadeIn, canShowPanel(panel) {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.32

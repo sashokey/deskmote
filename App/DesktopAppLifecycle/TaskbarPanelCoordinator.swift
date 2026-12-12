@@ -71,13 +71,13 @@ final class PanelCoordinator: NSObject {
         taskbarView?.taskbarContent.prepareForHiding()
     }
 
-    func tearDown(source: String = "teardown") {
+    func tearDown() {
         guard !isSuspendedForPermissionLoss else { return }
         isSuspendedForPermissionLoss = true
         visibilityState = .unknown
         displayTopologySubscription?.cancel()
         displayTopologySubscription = nil
-        hidePanel(source: source)
+        hidePanel()
         taskbarPresenter = nil
         dockContentHost = nil
         taskbarView = nil
