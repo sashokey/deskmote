@@ -117,7 +117,7 @@ final class AppsMenuViewTests: XCTestCase {
         store.pin(last)
         let catalog = AppsCatalogPresentation()
         catalog.replace(with: snapshot)
-        let pins = AppsPinnedItems(store: store, catalog: catalog, makeMenuItem: TaskbarNativeMenuFactory.actionItem)
+        let pins = AppsPinnedItems(store: store, catalog: catalog, commands: AppsMenuCommands(factory: TaskbarNativeMenuFactory.actionItem))
         let original = store.pins
         let drag = try XCTUnwrap(pins.beginDrag(original[2].id, frames: [original[0].id: .zero, original[2].id: .zero]))
         pins.finishDrag(drag, drop: .insert(beside: original[0].id, after: true))
@@ -881,6 +881,44 @@ final class AppsMenuViewTests: XCTestCase {
         running = [first]
         view.refreshRunningApps()
         XCTAssertTrue(button(first.name, in: view) === original)
+    }
+
+    func testRetiredQuitCannotTerminateTheSameProcessOnReopen() throws {
+        let process = RunningFixture()
+        let fixture = footerFixture([process])
+        defer { fixture.panel.close() }
+        let view = fixture.view
+        let old = try runningMenuItem("Quit", on: XCTUnwrap(button(process.name, in: view)))
+        view.stopMenuActions()
+        view.prepareForPresentation(size: view.frame.size)
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(old.action), to: old.target, from: old))
+        XCTAssertEqual(process.terminateRequests, 0)
+        let current = try runningMenuItem("Quit", on: XCTUnwrap(button(process.name, in: view)))
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(current.action), to: current.target, from: current))
+        XCTAssertEqual(process.terminateRequests, 1)
+    }
+
+    func testRetiredPinMenusCannotUnpinDuringDismissalOrOnReopen() async throws {
+        let fixture = try makeCatalog()
+        defer { fixture.cleanUp() }
+        let catalog = await fixture.store.loadCatalog()
+        for app in catalog.installed { fixture.store.pin(app) }
+        _ = fixture.store.createFolder(from: fixture.store.pins[1].id)
+        let original = fixture.store.pins
+        let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
+            frame: CGRect(x: 0, y: 0, width: 642, height: 676), store: fixture.store, reduceMotion: { true }) {}
+        view.prepareForPresentation(size: view.frame.size)
+        let unpins = try original.map { pin in
+            try runningMenuItem("Unpin", on: XCTUnwrap(viewWithIdentifier("pin-\(pin.id)", in: view) as? NSButton))
+        }
+        view.stopMenuActions()
+        let first = unpins[0]
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(first.action), to: first.target, from: first))
+        XCTAssertEqual(fixture.store.pins, original)
+        view.prepareForPresentation(size: view.frame.size)
+        let second = unpins[1]
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(second.action), to: second.target, from: second))
+        XCTAssertEqual(fixture.store.pins, original)
     }
 
     func testStaleFooterMenuCannotQuitReplacement() throws {

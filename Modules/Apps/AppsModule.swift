@@ -3,6 +3,32 @@ import AppKit
 public typealias AppsMenuItemFactory = @MainActor (String, @escaping @MainActor () -> Void) -> NSMenuItem
 
 @MainActor
+final class AppsMenuCommands {
+    private let factory: AppsMenuItemFactory
+    private(set) var revision: UInt64 = 0
+    private(set) var isActive = true
+
+    init(factory: @escaping AppsMenuItemFactory) {
+        self.factory = factory
+    }
+
+    func begin() {
+        revision &+= 1
+        isActive = true
+    }
+
+    func stop() { isActive = false }
+
+    func item(_ title: String, action: @escaping @MainActor () -> Void) -> NSMenuItem {
+        let issued = revision
+        return factory(title) { [weak self] in
+            guard let self, isActive, revision == issued else { return }
+            action()
+        }
+    }
+}
+
+@MainActor
 public struct AppsAppearance {
     let buttonCornerRadius: CGFloat
     let buttonTransition: TimeInterval

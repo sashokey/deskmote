@@ -297,7 +297,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     private let store: AppsMenuStore
     private let reduceMotion: () -> Bool
     private let runningWindows: (pid_t) -> [AppsWindowAction]
-    private let makeMenuItem: AppsMenuItemFactory
+    private let commands: AppsMenuCommands
     private let buttonTransition: TimeInterval
     private let reorderTransition: TimeInterval
     private let icons: AppsMenuIcons
@@ -354,9 +354,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     private weak var hoveredButton: AppsMenuButton?
     private var pointer = AppsPointerPosition()
     private var pointerFrame: NSRect?
-    private(set) var acceptsMenuActions = true {
-        didSet { pinnedItems.acceptsMenuActions = acceptsMenuActions }
-    }
+    var acceptsMenuActions: Bool { commands.isActive }
     private(set) var catalogDeferredUntilFrame: Bool
     private var hasPresented = false
 
@@ -380,9 +378,10 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
                                    reorderTransition: reorderTransition, frameSource: runningFooterFrameSource)
         self.store = store
         self.reduceMotion = reduceMotion
-        pinnedItems = AppsPinnedItems(store: store, catalog: catalog, makeMenuItem: makeMenuItem)
+        let commands = AppsMenuCommands(factory: makeMenuItem)
+        self.commands = commands
+        pinnedItems = AppsPinnedItems(store: store, catalog: catalog, commands: commands)
         self.runningWindows = runningWindows
-        self.makeMenuItem = makeMenuItem
         self.buttonTransition = buttonTransition
         self.reorderTransition = reorderTransition
         self.quitFocusEnvironment = quitFocusEnvironment
@@ -513,15 +512,14 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     }
     #endif
 
-    fileprivate private(set) var presentationRevision: UInt64 = 0
+    fileprivate var presentationRevision: UInt64 { commands.revision }
 
     func prepareForPresentation(size: CGSize) {
         invalidateCatalogModeControl()
         invalidateRunningQuitIntent()
-        presentationRevision &+= 1
+        commands.begin()
         clearPointer()
         allViewport.clearAccessibilityItems()
-        acceptsMenuActions = true
         footer.resetPresentation(settle: false)
         var rebuild = false
         if hasPresented {
@@ -578,7 +576,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     }
 
     func stopMenuActions() {
-        acceptsMenuActions = false
+        commands.stop()
         invalidateCatalogModeControl()
         invalidateRunningQuitIntent()
         clearPointer()
@@ -1437,7 +1435,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     private func completeAppSelection(from button: AppsMenuButton, open: () -> Void) {
         guard acceptsMenuActions, button.isEnabled, !button.isHiddenOrHasHiddenAncestor,
               button.isDescendant(of: self), folderGlass.map({ button.isDescendant(of: $0) }) ?? true else { return }
-        acceptsMenuActions = false
+        commands.stop()
         invalidateRunningQuitIntent()
         footer.stopMotion(settle: false)
         dismiss()
@@ -1690,7 +1688,7 @@ extension AppsMenuView: AppsRunningFooterDelegate {
         menu.onClose = { [weak self] menu in self?.runningMenuClosed(menu) }
         let windows = runningWindows(app.processIdentifier)
         for window in windows {
-            let entry = makeMenuItem(window.title) { [weak self] in
+            let entry = commands.item(window.title) { [weak self] in
                 guard let self, isCurrent() else { return }
                 dismiss()
                 window.activate()
@@ -1702,7 +1700,7 @@ extension AppsMenuView: AppsRunningFooterDelegate {
         if let url = app.bundleURL {
             let options = NSMenu(title: String(localized: "Options", table: "Apps"))
             options.autoenablesItems = false
-            options.addItem(makeMenuItem(String(localized: "Show in Finder", table: "Apps")) { [weak self] in
+            options.addItem(commands.item(String(localized: "Show in Finder", table: "Apps")) { [weak self] in
                 guard let self, isCurrent() else { return }
                 dismiss()
                 NSWorkspace.shared.activateFileViewerSelecting([url])
@@ -1713,13 +1711,13 @@ extension AppsMenuView: AppsRunningFooterDelegate {
         }
         let show = app.isHidden
         let visibilityTitle = show ? String(localized: "Show", table: "Apps") : String(localized: "Hide", table: "Apps")
-        menu.addItem(makeMenuItem(visibilityTitle) { [weak self] in
+        menu.addItem(commands.item(visibilityTitle) { [weak self] in
             guard let self, isCurrent(), app.isHidden == show else { return }
             dismiss()
             if show { app.activate(options: []) } else { app.hide() }
         })
         if key != .fileManager {
-            menu.addItem(makeMenuItem(String(localized: "Quit", table: "Apps")) { [weak self, weak menu] in
+            menu.addItem(commands.item(String(localized: "Quit", table: "Apps")) { [weak self, weak menu] in
                 guard let self, isCurrent() else { return }
                 quitRunningApplication(app, from: menu)
             })

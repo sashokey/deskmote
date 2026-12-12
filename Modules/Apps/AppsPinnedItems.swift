@@ -20,16 +20,15 @@ final class AppsPinnedItems {
 
     private let store: AppsMenuStore
     private let catalog: AppsCatalogPresentation
-    private let makeMenuItem: AppsMenuItemFactory
+    private let commands: AppsMenuCommands
     private let collapsedCount = 12
     private(set) var folderID: UUID?
     var onChange: ((Change) -> Void)?
-    var acceptsMenuActions = true
 
-    init(store: AppsMenuStore, catalog: AppsCatalogPresentation, makeMenuItem: @escaping AppsMenuItemFactory) {
+    init(store: AppsMenuStore, catalog: AppsCatalogPresentation, commands: AppsMenuCommands) {
         self.store = store
         self.catalog = catalog
-        self.makeMenuItem = makeMenuItem
+        self.commands = commands
     }
 
     private func tile(_ pin: AppsMenuPin) -> Tile? {
@@ -75,23 +74,29 @@ final class AppsPinnedItems {
     }
 
     func appMenu(for app: AppsMenuApplication, topLevelPin: UUID? = nil,
-                 isCurrent: @escaping () -> Bool = { true }) -> NSMenu {
+                 isCurrent bindingIsCurrent: @escaping () -> Bool = { true }) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
         let membership = store.pins.first { $0.applicationIDs.contains(app.id) }
+        let isCurrent = { [weak self] in
+            guard let self, bindingIsCurrent(),
+                  self.store.pins.first(where: { $0.applicationIDs.contains(app.id) }) == membership else { return false }
+            if membership != nil { return self.store.matchesPinnedTarget(app) }
+            return self.store.catalogSnapshot?.all?.contains { $0.id == app.id && $0.url == app.url } == true
+        }
         if membership == nil {
-            menu.addItem(makeMenuItem(String(localized: "Pin", table: "Apps")) { [weak self] in
+            menu.addItem(commands.item(String(localized: "Pin", table: "Apps")) { [weak self] in
                 guard isCurrent() else { return }
                 self?.updatePins { $0.pin(app) }
             })
         } else {
-            menu.addItem(makeMenuItem(String(localized: "Unpin", table: "Apps")) { [weak self] in
+            menu.addItem(commands.item(String(localized: "Unpin", table: "Apps")) { [weak self] in
                 guard isCurrent() else { return }
                 self?.updatePins { $0.unpin(app.id) }
             })
         }
         if let pin = membership, pin.name == nil {
-            menu.addItem(makeMenuItem(String(localized: "Create Folder", table: "Apps")) { [weak self] in
+            menu.addItem(commands.item(String(localized: "Create Folder", table: "Apps")) { [weak self] in
                 guard isCurrent(), let self, let folder = store.createFolder(from: pin.id) else { return }
                 onChange?(.pins(reveal: nil))
                 openFolder(folder)
@@ -103,7 +108,7 @@ final class AppsPinnedItems {
             let submenu = NSMenu(title: name)
             submenu.autoenablesItems = false
             for folder in destinations {
-                submenu.addItem(makeMenuItem(displayName(for: folder)) { [weak self] in
+                submenu.addItem(commands.item(displayName(for: folder)) { [weak self] in
                     guard isCurrent() else { return }
                     self?.updatePins { $0.moveApp(app.id, to: folder.id) }
                 })
@@ -113,7 +118,7 @@ final class AppsPinnedItems {
             menu.addItem(item)
         }
         if membership?.name != nil {
-            menu.addItem(makeMenuItem(String(localized: "Remove from Folder", table: "Apps")) { [weak self] in
+            menu.addItem(commands.item(String(localized: "Remove from Folder", table: "Apps")) { [weak self] in
                 guard isCurrent() else { return }
                 self?.updatePins { $0.removeFromFolder(app.id) }
             })
@@ -125,11 +130,13 @@ final class AppsPinnedItems {
     func folderMenu(_ pin: AppsMenuPin) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        menu.addItem(makeMenuItem(String(localized: "Rename Folder", table: "Apps")) { [weak self] in
-            self?.openFolder(pin.id, rename: true)
+        menu.addItem(commands.item(String(localized: "Rename Folder", table: "Apps")) { [weak self] in
+            guard let self, store.pins.contains(pin) else { return }
+            openFolder(pin.id, rename: true)
         })
-        menu.addItem(makeMenuItem(String(localized: "Unpin", table: "Apps")) { [weak self] in
-            self?.updatePins { $0.unpinEntry(pin.id) }
+        menu.addItem(commands.item(String(localized: "Unpin", table: "Apps")) { [weak self] in
+            guard let self, store.pins.contains(pin) else { return }
+            updatePins { $0.unpinEntry(pin.id) }
         })
         addReordering(to: menu, for: pin.id)
         return menu
@@ -142,12 +149,12 @@ final class AppsPinnedItems {
         guard let index = pins.firstIndex(of: id), pins.count > 1 else { return }
         menu.addItem(.separator())
         if index > 0 {
-            menu.addItem(makeMenuItem(String(localized: "Move Earlier", table: "Apps")) { [weak self] in
+            menu.addItem(commands.item(String(localized: "Move Earlier", table: "Apps")) { [weak self] in
                 self?.movePin(id, offset: -1)
             })
         }
         if index < pins.count - 1 {
-            menu.addItem(makeMenuItem(String(localized: "Move Later", table: "Apps")) { [weak self] in
+            menu.addItem(commands.item(String(localized: "Move Later", table: "Apps")) { [weak self] in
                 self?.movePin(id, offset: 1)
             })
         }
@@ -155,7 +162,7 @@ final class AppsPinnedItems {
 
     private func movePin(_ id: UUID, offset: Int) {
         let pins = visiblePinIDs
-        guard acceptsMenuActions, let index = pins.firstIndex(of: id),
+        guard commands.isActive, let index = pins.firstIndex(of: id),
               pins.indices.contains(index + offset) else { return }
         updatePins(reveal: id) { $0.movePin(id, to: index + offset, among: pins) }
     }
@@ -195,7 +202,7 @@ final class AppsPinnedItems {
     }
 
     func finishDrag(_ drag: Drag, drop: Drop?) {
-        guard acceptsMenuActions, visiblePinIDs == drag.order else { return }
+        guard commands.isActive, visiblePinIDs == drag.order else { return }
         let id = drag.source
         switch drop {
         case .group(let target):
