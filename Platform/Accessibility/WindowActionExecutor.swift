@@ -320,10 +320,9 @@ struct AccessibilityWindowActionExecutor: Sendable {
         guard budget != nil else {
             return withBudget(OperationReadBudget(maximumDuration: 3, cancellation: cancellation)).minimize(handle)
         }
-        guard canAct(on: handle) else { return .buttonUnavailable }
-        if setMinimized(true, for: handle),
-           reader.boolAttribute(kAXMinimizedAttribute as CFString, from: handle.element) == true {
-            return .confirmed
+        guard let write = setMinimized(true, for: handle) else { return .buttonUnavailable }
+        if write == .success || write == .cannotComplete {
+            return verifyMinimization(handle)
         }
 
         guard let button = minimizeButton(for: handle) else {
@@ -334,10 +333,10 @@ struct AccessibilityWindowActionExecutor: Sendable {
         guard canAct(on: handle), prepare(button), canAct(on: handle) else { return .buttonUnavailable }
         let reply = reader.accessibility.perform(button, kAXPressAction as CFString)
         guard reply == .success || reply == .cannotComplete else { return .rejected }
-        return verifyMinimizePress(handle)
+        return verifyMinimization(handle)
     }
 
-    fileprivate func verifyMinimizePress(_ handle: WindowHandle) -> MinimizeResult {
+    fileprivate func verifyMinimization(_ handle: WindowHandle) -> MinimizeResult {
         guard canAct(on: handle), prepare(handle.element) else { return .awaitingConfirmation }
         let verified = reader.boolAttribute(kAXMinimizedAttribute as CFString, from: handle.element)
         return verified == true && isCurrent ? .confirmed : .awaitingConfirmation
@@ -404,7 +403,7 @@ struct AccessibilityWindowActionExecutor: Sendable {
             if preActivateForRestore, let wid = knownCGWindowID {
                 postSkyLightFrontSwitchOnly(pid: handle.pid, windowID: wid, element: handle.element)
             }
-            let restored = setMinimized(false, for: handle)
+            let restored = setMinimized(false, for: handle) == .success
             if rebindAfterRestore, isCurrent {
                 let readBudget = OperationReadBudget(maximumDuration: 0.05, cancellation: cancellation)
                 canRebind = restored || reader.withOperationBudget(readBudget)
@@ -674,14 +673,11 @@ struct AccessibilityWindowActionExecutor: Sendable {
         return postSkyLightWindowFocus(pid: handle.pid, windowID: windowID, element: handle.element)
     }
 
-    private func setMinimized(_ minimized: Bool, for handle: WindowHandle) -> Bool {
-        guard canAct(on: handle) else { return false }
-        if budget != nil, !prepare(handle.element) { return false }
-        guard canAct(on: handle) else { return false }
-        return reader.setMinimized(
-            minimized,
-            for: AXWindowHandle(pid: handle.pid, title: handle.title, bounds: handle.bounds, element: handle.element)
-        )
+    private func setMinimized(_ minimized: Bool, for handle: WindowHandle) -> AXError? {
+        guard canAct(on: handle) else { return nil }
+        if budget != nil, !prepare(handle.element) { return nil }
+        guard canAct(on: handle) else { return nil }
+        return reader.setMinimized(minimized, on: handle.element)
     }
 
 }
@@ -994,7 +990,7 @@ struct PlatformActionExecutor: WindowActionExecuting {
                 if wait > 0 { usleep(useconds_t(wait * 1_000_000)) }
                 guard windowExecutor.isCurrent, commandBudget?.canContinue != false else { return false }
                 if result == .awaitingConfirmation {
-                    result = windowExecutor.verifyMinimizePress(current)
+                    result = windowExecutor.verifyMinimization(current)
                     continue
                 }
                 if recover, let replacement = windowExecutor.captureHandle(

@@ -1103,14 +1103,9 @@ struct AXWindowReader: AppTrackerWindowReading, Sendable {
         return accessibility.set(element, kAXPositionAttribute as CFString, value)
     }
 
-    func setMinimized(_ minimized: Bool, for handle: AXWindowHandle) -> Bool {
+    func setMinimized(_ minimized: Bool, on element: AXUIElement) -> AXError {
         let value: CFTypeRef = minimized ? kCFBooleanTrue : kCFBooleanFalse
-        let result = accessibility.set(
-            handle.element,
-            kAXMinimizedAttribute as CFString,
-            value
-        )
-        return result == .success
+        return accessibility.set(element, kAXMinimizedAttribute as CFString, value)
     }
 
     func copyAttributeValue(

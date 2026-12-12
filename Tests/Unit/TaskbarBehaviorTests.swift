@@ -340,6 +340,8 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
                 window.bounds?.origin = position
             }
             storage.windows[id] = window
+            if window.status == .minimized, attribute as String == kAXMinimizedAttribute as String,
+               storage.lostMinimizeReply { return .cannotComplete }
             return .success
         }
         publish()
@@ -1834,6 +1836,24 @@ final class TaskbarBehaviorTests: XCTestCase {
                 snapshot: desktop.values.value, forcedMinimizedPrior: false, cancellation: OperationCancellation(),
                 onHandoffTarget: nil))
             XCTAssertNil(desktop.values.value.windows[independent])
+        }
+    }
+
+    func testDelayedMinimizedAttributeDoesNotPressTheButtonAfterWriting() throws {
+        for lostReply in [false, true] {
+            let desktop = BehaviorDesktop()
+            desktop.state.withLock {
+                $0.lostMinimizeReply = lostReply
+                $0.delayedMinimizeReads = 1
+            }
+            let target = try XCTUnwrap(desktop.state.withLock { $0.windows[1001] })
+            let executor = PlatformActionExecutor(switches: .init(axElementCacheEnabled: false),
+                reader: AXWindowReader(accessibility: desktop), system: desktop, focusBackend: desktop)
+            XCTAssertTrue(executor.execute(.init(kind: .minimizeWindow, windowID: target.id),
+                snapshot: desktop.values.value, forcedMinimizedPrior: false, cancellation: OperationCancellation(),
+                onHandoffTarget: nil))
+            XCTAssertEqual(desktop.state.withLock { $0.writes }, ["1001:AXMinimized"])
+            XCTAssertEqual(desktop.state.withLock { $0.minimizeButtonReads }, 0)
         }
     }
 
