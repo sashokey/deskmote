@@ -178,6 +178,39 @@ private final class StampRefreshFixture {
 
 @MainActor
 final class TaskbarSpaceStoreTests: XCTestCase {
+    func testMinimizeAndRestoreEachReadMembershipOnceWithTheUpdatedState() async {
+        let desktop = BehaviorDesktop()
+        let tracker = BehaviorInventory(desktop)
+        let runtime = AppRuntime(tracker: tracker)
+        let reads = Mutex<[Bool]>([])
+        let store = TaskbarSpaceStore(notifications: NotificationCenter(), readLayouts: {
+            .success(["left": .init(orderedSpaceIDs: [1], fullscreenSpaceIDs: [], currentSpaceID: 1)])
+        }, readMemberships: { requests, _, _ in
+            for request in requests where request.identity.windowID == 1001 {
+                reads.withLock { $0.append(request.isParked) }
+            }
+            return .success(.init(memberships: Dictionary(uniqueKeysWithValues: requests.map { ($0.identity, [1]) }),
+                                  failures: []))
+        })
+        runtime.start()
+        store.start(snapshots: runtime.$snapshot.eraseToAnyPublisher(), windowInvalidations: runtime.windowSpaceInvalidations)
+        defer { store.stop(); runtime.stop() }
+        await waitUntil { store.snapshot.memberships.count == 3 }
+        reads.withLock { $0.removeAll() }
+        for status in [WindowStatus.minimized, .active] {
+            desktop.state.withLock {
+                $0.windows[1001]?.status = status
+                $0.windows[1001]?.isOnDesktop = status == .active
+            }
+            desktop.publish()
+            tracker.invalidations.send(1001)
+            await waitUntil { reads.withLock { $0.last } == (status == .minimized) }
+            await flushSnapshotDelivery()
+            await waitUntil { store.pendingWorkForTesting.isEmpty }
+        }
+        XCTAssertEqual(reads.withLock { $0 }, [true, false])
+    }
+
     func testTransientMembershipFailureRechecksOnlyTheMissingWindow() async {
         let reads = Mutex<[[CGWindowID]]>([])
         let store = TaskbarSpaceStore(notifications: NotificationCenter(), readLayouts: {

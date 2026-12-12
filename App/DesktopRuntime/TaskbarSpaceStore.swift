@@ -399,11 +399,12 @@ final class TaskbarSpaceStore: ObservableObject {
             if request.displayOverlap != nil { next.recordOverlapMembership(for: request, spaces: nil) }
         }
         revise(matching.map(\.identity))
+        let revision = nextWindowRevision
         publish(next)
-        refreshExactMemberships(matching)
+        refreshExactMemberships(matching, revision: revision)
     }
 
-    private func refreshExactMemberships(_ matching: [WindowSpaceRequest]) {
+    private func refreshExactMemberships(_ matching: [WindowSpaceRequest], revision: UInt64) {
         let transfers = snapshot.transfers(in: matching, attachedDisplays: attachedDisplays)
         var withdrawn: [UInt64] = []
         for request in transfers {
@@ -421,7 +422,13 @@ final class TaskbarSpaceStore: ObservableObject {
         requestTransfers(transfers)
         let transferring = Set(transfers.map(\.identity))
         let ordinary = Set(matching.lazy.map(\.identity).filter { !transferring.contains($0) })
-        if !ordinary.isEmpty { requestMembership(ordinary) }
+        guard !ordinary.isEmpty else { return }
+        let generation = work.generation
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.work.isCurrent(generation) else { return }
+            let unchanged = ordinary.filter { self.windowRevisions[$0] == revision }
+            if !unchanged.isEmpty { self.requestMembership(unchanged) }
+        }
     }
 
     private func revise(_ identities: [WindowSpaceIdentity]) {
