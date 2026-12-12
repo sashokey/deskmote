@@ -60,6 +60,7 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
         var unreadSettableAttributes = Set<String>()
         var afterAttributeWrite: (@Sendable (CGWindowID, String) -> Void)?
         var rejectMinimizedAttribute = false
+        var closeNeedsConfirmation = false
         var lostMinimizeReply = false
         var delayedMinimizeReads = 0
         var transientMinimizeReads = 0
@@ -354,7 +355,10 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
         let result = state.withLock { value -> AXError in
             guard value.windows[id] != nil else { return .invalidUIElement }
             if action as String == kAXPressAction as String {
-                if close != nil { value.windows.removeValue(forKey: id); value.writes.append("\(id):close") }
+                if close != nil {
+                    if !value.closeNeedsConfirmation { value.windows.removeValue(forKey: id) }
+                    value.writes.append("\(id):close")
+                }
                 else if minimize != nil {
                     value.windows[id]?.status = .minimized
                     if value.focused == id { value.focused = nil }
@@ -1749,6 +1753,47 @@ final class TaskbarBehaviorTests: XCTestCase {
         XCTAssertTrue(calls.contains(.action(1001, raise)))
         XCTAssertEqual(fixture.runtime.feedbackTestProbe.feedbackEntriesByWindowID["editor-a"]?.phase, .failure)
         XCTAssertEqual(fixture.inventory.frontmostRefreshes, refreshes)
+    }
+
+    func testDeniedWindowMutationKeepsTheOriginalFocus() {
+        let cases: [(PlatformActionRequest.ActionKind, BehaviorDesktop.NativeCall)] = [
+            (.closeWindow, .action(1001, kAXPressAction as String)),
+            (.minimizeWindow, .write(1001, kAXMinimizedAttribute as String))
+        ]
+        for (command, denied) in cases {
+            let desktop = BehaviorDesktop()
+            desktop.state.withLock {
+                $0.windows[1002]?.status = .minimized
+                $0.supportsFrontmostAttribute = true
+                $0.commandDenial = { call, _ in call == denied }
+            }
+            desktop.publish()
+            let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop),
+                system: desktop, focusBackend: desktop)
+            let result = executor.executeWithFocusConfirmation(.init(kind: command, windowID: .init(rawValue: "editor-a")),
+                snapshot: desktop.values.value, forcedMinimizedPrior: false, cancellation: OperationCancellation(),
+                onHandoffTarget: nil)
+            XCTAssertTrue(result.accessDenied)
+            XCTAssertEqual(desktop.state.withLock { $0.focused }, 1001)
+            XCTAssertFalse(desktop.state.withLock { $0.commandCalls.contains(.focus(2001)) })
+        }
+    }
+
+    func testCloseWaitingForUserConfirmationDoesNotHandOffFocus() {
+        let desktop = BehaviorDesktop()
+        desktop.state.withLock {
+            $0.windows[1002]?.status = .minimized
+            $0.supportsFrontmostAttribute = true
+            $0.closeNeedsConfirmation = true
+        }
+        desktop.publish()
+        let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop),
+            system: desktop, focusBackend: desktop)
+        XCTAssertTrue(executor.execute(.init(kind: .closeWindow, windowID: .init(rawValue: "editor-a")),
+            snapshot: desktop.values.value, forcedMinimizedPrior: false, cancellation: OperationCancellation(),
+            onHandoffTarget: nil))
+        XCTAssertEqual(desktop.state.withLock { $0.writes }, ["1001:close"])
+        XCTAssertEqual(desktop.state.withLock { $0.focused }, 1001)
     }
 
     func testDeniedHandoffConfirmationFailsOnlyTheCurrentCommand() {
