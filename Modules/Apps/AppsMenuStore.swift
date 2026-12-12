@@ -116,6 +116,7 @@ final class AppsMenuStore {
         let applications: [AppsMenuApplication]
         let allApplications: [AppsMenuApplication]?
         var additionalCopies: [AppsMenuApplication]?
+        var indexedCopies: [AppsMenuApplication]?
     }
 
     private struct Discovery: Sendable {
@@ -146,6 +147,7 @@ final class AppsMenuStore {
     private var activeIconReads = 0
     private var catalogRead: Task<AppsMenuCatalog, Never>?
     private var lastCatalogRefresh: ContinuousClock.Instant?
+    private var lastIndexDuplicates: [AppsMenuApplication] = []
     private(set) var catalogSnapshot: AppsMenuCatalog?
 
     private(set) var pins: [AppsMenuPin]
@@ -192,6 +194,9 @@ final class AppsMenuStore {
            let catalog = try? JSONDecoder().decode(StoredCatalog.self, from: data),
            catalog.directories == applicationDirectories {
             let installed = Self.disambiguatedCatalog(catalog.applications) ?? catalog.applications
+            if catalogIndex != nil, catalog.allApplications != nil {
+                lastIndexDuplicates = catalog.indexedCopies ?? catalog.additionalCopies ?? []
+            }
             catalogSnapshot = AppsMenuCatalog(installed: installed,
                 all: catalogIndex == nil ? installed : catalog.allApplications, allUnavailable: false,
                 additionalCopies: catalog.additionalCopies ?? [])
@@ -239,14 +244,15 @@ final class AppsMenuStore {
             }
             let scan = await installed
             let all = readIndex == nil ? scan.listed : indexedApps?.listed
+            let alternatives = indexedApps?.duplicates ?? self?.lastIndexDuplicates ?? []
             let snapshot = AppsMenuCatalog(installed: scan.listed, all: all ?? self?.catalogSnapshot?.all,
-                allUnavailable: all == nil, additionalCopies: scan.duplicates + (indexedApps?.duplicates ?? []))
+                allUnavailable: all == nil, additionalCopies: scan.duplicates + alternatives)
             let references = self?.missingReferences(in: snapshot) ?? []
             if !references.isEmpty {
                 let moves = await snapshot.relocatedPins(references)
                 self?.applyRelocations(moves)
             }
-            self?.updateCatalogSnapshot(snapshot)
+            self?.updateCatalogSnapshot(snapshot, indexedCopies: alternatives)
             return snapshot
         }
         catalogRead = read
@@ -282,14 +288,17 @@ final class AppsMenuStore {
         }
     }
 
-    private func updateCatalogSnapshot(_ snapshot: AppsMenuCatalog) {
+    private func updateCatalogSnapshot(_ snapshot: AppsMenuCatalog, indexedCopies: [AppsMenuApplication]) {
         catalogRead = nil
         lastCatalogRefresh = catalogNow()
-        guard snapshot != catalogSnapshot else { return }
+        guard snapshot != catalogSnapshot || indexedCopies != lastIndexDuplicates else { return }
+        lastIndexDuplicates = indexedCopies
         catalogSnapshot = snapshot
+        guard !snapshot.allUnavailable else { return }
         let catalog = StoredCatalog(directories: applicationDirectories, applications: snapshot.installed,
                                     allApplications: readIndex == nil ? nil : snapshot.all,
-                                    additionalCopies: snapshot.additionalCopies)
+                                    additionalCopies: snapshot.additionalCopies,
+                                    indexedCopies: indexedCopies)
         if let data = try? JSONEncoder().encode(catalog), data.count <= Self.maxCatalogCacheBytes {
             defaults.set(data, forKey: Self.catalogKey)
         }
@@ -558,8 +567,29 @@ final class AppsMenuStore {
         case foreground
     }
 
-    func launch(_ application: AppsMenuApplication, intent: OpenIntent) {
+    func launch(_ application: AppsMenuApplication, intent: OpenIntent, beforeOpening: () -> Void = {}) {
+        if readIndex != nil || matchesPinnedTarget(application) {
+            guard isCurrentBundle(application) else { return }
+        }
+        beforeOpening()
         openApplication(application.url, intent)
+    }
+
+    private func isCurrentBundle(_ application: AppsMenuApplication) -> Bool {
+        let url = application.url
+        guard url.isFileURL, url.pathExtension.lowercased() == "app",
+              url.resolvingSymlinksInPath().standardizedFileURL.path == url.path,
+              let info = CFBundleCopyInfoDictionaryForURL(url as CFURL) as? [String: Any],
+              (Self.nonEmpty(info["CFBundleIdentifier"] as? String) ?? url.path) == application.id else { return false }
+        let package = info["CFBundlePackageType"] as? String
+        if package == "FNDR" {
+            return systemFileManager?.url == url && systemFileManager?.id == application.id
+        }
+        let background = info["LSBackgroundOnly"] as? Bool == true
+        if package == "APPL", !background { return true }
+        guard !background || info["LSUIElement"] as? Bool == true else { return false }
+        return catalogSnapshot?.all?.contains { $0.id == application.id && $0.url == url } == true ||
+            lastIndexDuplicates.contains { $0.id == application.id && $0.url == url }
     }
 
     func reopen(_ application: NSRunningApplication) {

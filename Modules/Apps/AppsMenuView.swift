@@ -1309,17 +1309,20 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     }
 
     private func openApplication(_ app: AppsMenuApplication, from button: AppsMenuButton) {
-        completeAppSelection(from: button) { store.launch(app, intent: .foreground) }
+        guard canSelect(button) else { return }
+        store.launch(app, intent: .foreground, beforeOpening: dismissSelection)
     }
 
-    private func completeAppSelection(from button: AppsMenuButton, open: () -> Void) {
-        guard acceptsMenuActions, button.isEnabled, !button.isHiddenOrHasHiddenAncestor,
-              button.isDescendant(of: self), folderGlass.map({ button.isDescendant(of: $0) }) ?? true else { return }
+    private func canSelect(_ button: AppsMenuButton) -> Bool {
+        acceptsMenuActions && button.isEnabled && !button.isHiddenOrHasHiddenAncestor &&
+            button.isDescendant(of: self) && (folderGlass.map { button.isDescendant(of: $0) } ?? true)
+    }
+
+    private func dismissSelection() {
         commands.stop()
         runningMenu.invalidate()
         footer.stopMotion(settle: false)
         dismiss()
-        open()
     }
 }
 
@@ -1542,8 +1545,9 @@ extension AppsMenuView: AppsRunningFooterDelegate {
             guard let self, acceptsMenuActions, let content = footer.content(for: key, button: button) else { return }
             if let manager = content.fileManager {
                 openApplication(manager, from: button)
-            } else if let process = content.process, !process.isTerminated {
-                completeAppSelection(from: button) { store.reopen(process) }
+            } else if let process = content.process, !process.isTerminated, canSelect(button) {
+                dismissSelection()
+                store.reopen(process)
             }
         }
         button.presentContextMenu = runningMenu.presentMenu

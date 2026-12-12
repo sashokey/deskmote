@@ -585,3 +585,128 @@ extension AppsMenuStoreTests {
         XCTAssertNil(defaults.data(forKey: referenceKey))
     }
 }
+
+extension AppsMenuStoreTests {
+    func testFailedIndexRetainsAlternateCopyAcrossRestart() async throws {
+        let root = try makeCatalogDirectory()
+        let first = root.appendingPathComponent("Z.app", isDirectory: true)
+        let preferred = root.appendingPathComponent("A.app", isDirectory: true)
+        try createApplication(at: first, identifier: "test.copy")
+        try createApplication(at: preferred, identifier: "test.copy")
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let original = makeAppsFixtureStore(defaults: defaults, applicationDirectories: [], readIndex: { _ in
+            [.init(url: first, displayName: "Z", hiddenBySystem: false)]
+        })
+        let initial = await original.loadCatalog()
+        original.pin(try XCTUnwrap(initial.all?.first))
+        let both = makeAppsFixtureStore(defaults: defaults, applicationDirectories: [], readIndex: { _ in
+            [preferred, first].map { .init(url: $0, displayName: $0.lastPathComponent, hiddenBySystem: false) }
+        })
+        let healthy = await both.loadCatalog()
+        let failing = makeAppsFixtureStore(defaults: defaults, applicationDirectories: [], readIndex: { _ in nil })
+        let cached = try XCTUnwrap(failing.catalogSnapshot)
+        let failed = await failing.loadCatalog()
+        let pin = try XCTUnwrap(failing.pins.first)
+        let paths = [healthy, cached, failed].map { $0.applications(in: pin).map { $0.url.lastPathComponent } }
+        XCTAssertEqual(paths, [["Z.app"], ["Z.app"], ["Z.app"]])
+        let after = makeAppsFixtureStore(defaults: defaults, applicationDirectories: [], readIndex: { _ in nil })
+        XCTAssertEqual(after.catalogSnapshot?.applications(in: pin).first?.url, first.resolvingSymlinksInPath())
+    }
+
+    func testCachedLaunchRequiresTheOriginalBundleIdentifier() async throws {
+        let root = try makeCatalogDirectory()
+        let a = root.appendingPathComponent("Pinned.app", isDirectory: true)
+        try createApplication(at: a, identifier: "test.good")
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = makeAppsFixtureStore(defaults: defaults, applicationDirectories: [], readIndex: { _ in
+            [.init(url: a, displayName: "Pinned", hiddenBySystem: false)]
+        })
+        let initial = await store.loadCatalog()
+        let app = try XCTUnwrap(initial.all?.first)
+        store.pin(app)
+        var opened: [URL] = []
+        let failing = makeAppsFixtureStore(defaults: defaults, applicationDirectories: [], readIndex: { _ in nil },
+            openApplication: { url, _ in opened.append(url) })
+        let failed = await failing.loadCatalog()
+        XCTAssertTrue(failed.allUnavailable)
+        failing.launch(app, intent: .foreground)
+        XCTAssertEqual(opened, [app.url])
+        try FileManager.default.moveItem(at: a, to: root.appendingPathComponent("Offline"))
+        failing.launch(app, intent: .foreground)
+        try createApplication(at: a, identifier: "test.replacement")
+        failing.launch(app, intent: .foreground)
+        XCTAssertEqual(opened, [app.url])
+    }
+}
+
+extension AppsMenuStoreTests {
+    func testFailedIndexAllowsFinderAndEligibleIndexedPackages() async throws {
+        let root = try makeCatalogDirectory()
+        let finder = root.appendingPathComponent("Finder.app", isDirectory: true)
+        let indexed = root.appendingPathComponent("Indexed.app", isDirectory: true)
+        try createApplication(at: finder, identifier: "test.finder", attributes: ["CFBundlePackageType": "FNDR"])
+        try createApplication(at: indexed, identifier: "test.indexed", attributes: ["CFBundlePackageType": "XPC!"])
+        let manager = AppsMenuApplication(id: "test.finder", name: "Finder", url: finder.resolvingSymlinksInPath(), category: "utilities")
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = makeAppsFixtureStore(defaults: defaults, applicationDirectories: [], readIndex: { _ in
+            [.init(url: indexed, displayName: "Indexed", hiddenBySystem: false)]
+        }, systemFileManager: manager)
+        let initial = await first.loadCatalog()
+        let selected = try XCTUnwrap(initial.all?.first)
+        var opened: [URL] = []
+        let failing = makeAppsFixtureStore(defaults: defaults, applicationDirectories: [], readIndex: { _ in nil },
+            systemFileManager: manager, openApplication: { url, _ in opened.append(url) })
+        let failed = await failing.loadCatalog()
+        XCTAssertTrue(failed.allUnavailable)
+        var dismissals = 0
+        let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
+            frame: CGRect(x: 0, y: 0, width: 642, height: 676), store: failing) { dismissals += 1 }
+        func findManager(_ view: NSView) -> NSButton? {
+            if let button = view as? NSButton, button.title == manager.name { return button }
+            return view.subviews.lazy.compactMap(findManager).first
+        }
+        let button = try XCTUnwrap(findManager(view))
+        XCTAssertTrue(NSApplication.shared.sendAction(try XCTUnwrap(button.action), to: button.target, from: button))
+        failing.launch(selected, intent: .foreground)
+        XCTAssertEqual(opened, [manager.url, selected.url])
+        XCTAssertEqual(dismissals, 1)
+    }
+
+    func testWarmCatalogRejectsSamePathReplacementBeforeDismissal() async throws {
+        let root = try makeCatalogDirectory()
+        let url = root.appendingPathComponent("Warm.app", isDirectory: true)
+        try createApplication(at: url, identifier: "test.warm")
+        var opened: [URL] = []
+        var dismissals = 0
+        var now = ContinuousClock.now
+        var pending: CheckedContinuation<[AppsMenuIndexedApplication]?, Never>?
+        var readCount = 0
+        let store = makeAppsFixtureStore(applicationDirectories: [], readIndex: { _ in
+            readCount += 1
+            if readCount == 1 { return [.init(url: url, displayName: "Warm", hiddenBySystem: false)] }
+            return await withCheckedContinuation { pending = $0 }
+        }, catalogNow: { now }, openApplication: { url, _ in opened.append(url) })
+        let catalog = await store.loadCatalog()
+        let app = try XCTUnwrap(catalog.all?.first)
+        store.pin(app)
+        try FileManager.default.moveItem(at: url, to: root.appendingPathComponent("Offline"))
+        try createApplication(at: url, identifier: "test.substitute")
+        store.launch(app, intent: .foreground) { dismissals += 1 }
+        now += .seconds(6)
+        let refresh = Task { await store.loadCatalog() }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while pending == nil, ContinuousClock.now < deadline { await Task.yield() }
+        guard let pending else { return XCTFail("No pending catalog refresh") }
+        store.launch(app, intent: .foreground) { dismissals += 1 }
+        pending.resume(returning: nil)
+        _ = await refresh.value
+        XCTAssertTrue(opened.isEmpty)
+        XCTAssertEqual(dismissals, 0)
+    }
+}
