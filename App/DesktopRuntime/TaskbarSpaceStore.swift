@@ -113,6 +113,7 @@ final class TaskbarSpaceStore: ObservableObject {
     private var nextLayoutSource: LayoutTrigger?
     private var membershipInFlight = false
     private var pendingMemberships: Set<WindowSpaceIdentity> = []
+    private var pendingRetries: Set<WindowSpaceIdentity> = []
     private var needsMembershipRead = false
     private var isRunning = false
     private var receivedInventory = false
@@ -191,6 +192,7 @@ final class TaskbarSpaceStore: ObservableObject {
         revokeHeightMemberships()
         membershipInFlight = false
         pendingMemberships.removeAll()
+        pendingRetries.removeAll()
         needsMembershipRead = false
         receivedInventory = false
         if !activeLayouts.isEmpty { activeLayouts = [:] }
@@ -790,9 +792,38 @@ final class TaskbarSpaceStore: ObservableObject {
 
     private func requestMembership(_ identities: Set<WindowSpaceIdentity>) {
         guard isRunning else { return }
+        pendingRetries.subtract(identities)
         pendingMemberships.formUnion(identities)
         needsMembershipRead = true
         beginMembership()
+    }
+
+    private func retryMissingMemberships(_ sample: MembershipSample?, requested: [WindowSpaceRequest],
+                                         windowRevision: UInt64, retries: Set<WindowSpaceIdentity>) {
+        let failed: [WindowSpaceRequest]
+        switch sample {
+        case let .success((observation, failures)) where !failures.isEmpty && failures.allSatisfy({ $0.reason == .nullResponse }):
+            failed = requested.filter { observation?.memberships[$0.identity] == nil }
+        case let .failure(error) where error.reason == .deadlineExceeded || error.reason == .nullResponse:
+            failed = requested
+        default:
+            return
+        }
+        let missing = failed.filter { !retries.contains($0.identity) }
+        guard !missing.isEmpty else { return }
+        let revision = membershipRevision
+        work.launch(after: 0.15) { [weak self] generation in
+            await MainActor.run { [weak self] in
+                guard let self, self.work.isCurrent(generation), self.membershipRevision == revision else { return }
+                let current = self.currentIdentities(missing, windowRevision: windowRevision)
+                    .subtracting(self.pendingMemberships)
+                guard !current.isEmpty else { return }
+                self.pendingMemberships.formUnion(current)
+                self.pendingRetries.formUnion(current)
+                self.needsMembershipRead = true
+                self.beginMembership()
+            }
+        }
     }
 
     private func beginMembership() {
@@ -810,6 +841,8 @@ final class TaskbarSpaceStore: ObservableObject {
         let readMemberships = readMemberships
         let readSnapshot = readSnapshot
         let queue = membershipQueue
+        let retries = pendingRetries
+        pendingRetries.removeAll()
         pendingMemberships.removeAll()
         let cancellation = OperationCancellation()
         work.launch { [weak self] generation in
@@ -824,6 +857,8 @@ final class TaskbarSpaceStore: ObservableObject {
                     let observation = self.acceptSample(sampled, source: "window-membership")
                     self.applyMembership(observation, requested: requested, windowRevision: windowRevision,
                                          eventRevision: eventRevision, requestedLayout: requestedLayout)
+                    self.retryMissingMemberships(sampled, requested: requested, windowRevision: windowRevision,
+                                                 retries: retries)
                 } else {
                     self.pendingMemberships.formUnion(requested.lazy.map(\.identity))
                     self.needsMembershipRead = true

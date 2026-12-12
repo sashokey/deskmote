@@ -178,6 +178,44 @@ private final class StampRefreshFixture {
 
 @MainActor
 final class TaskbarSpaceStoreTests: XCTestCase {
+    func testTransientMembershipFailureRechecksOnlyTheMissingWindow() async {
+        let reads = Mutex<[[CGWindowID]]>([])
+        let store = TaskbarSpaceStore(notifications: NotificationCenter(), readLayouts: {
+            .success(["left": .init(orderedSpaceIDs: [1], fullscreenSpaceIDs: [], currentSpaceID: 1)])
+        }, readMemberships: { requests, _, _ in
+            let first = reads.withLock { history in
+                history.append(requests.map(\.identity.windowID))
+                return history.count == 1
+            }
+            let confirmed = requests.filter { !first || $0.identity.windowID == 1 }
+            return .success(.init(memberships: Dictionary(uniqueKeysWithValues: confirmed.map { ($0.identity, [1]) }),
+                                  failures: first ? [.init(api: "membership", reason: .nullResponse)] : []))
+        })
+        store.start(snapshots: Just(inventory()).eraseToAnyPublisher())
+        defer { store.stop() }
+        await waitUntil { store.snapshot.memberships.count == 2 }
+        XCTAssertEqual(reads.withLock { $0 }, [[1, 2], [2]])
+    }
+
+    func testPersistentMembershipFailureStopsRetryingAndStopCancelsRecovery() async {
+        for stopEarly in [false, true] {
+            let reads = Mutex(0)
+            let store = TaskbarSpaceStore(notifications: NotificationCenter(), readLayouts: {
+                .success(["left": .init(orderedSpaceIDs: [1], fullscreenSpaceIDs: [], currentSpaceID: 1)])
+            }, readMemberships: { _, _, _ in
+                reads.withLock { $0 += 1 }
+                return .failure(.init(api: "membership", reason: .deadlineExceeded))
+            })
+            store.start(snapshots: Just(inventory()).eraseToAnyPublisher())
+            await waitUntil { reads.withLock { $0 >= 1 } }
+            if stopEarly { store.stop() }
+            await waitUntil { store.pendingWorkForTesting.isEmpty }
+            XCTAssertEqual(reads.withLock { $0 }, stopEarly ? 1 : 2)
+            XCTAssertFalse(store.canUseProjection(on: "left", renderedSpaceRevision: store.confirmedSpaceRevision))
+            store.stop()
+        }
+    }
+
     func testHeightStampChangesDoNotPrepareEitherTaskbar() async throws {
         let (snapshot, identity) = try stampInventory()
         let fixture = try StampRefreshFixture(snapshot: snapshot, twoDisplays: true)
