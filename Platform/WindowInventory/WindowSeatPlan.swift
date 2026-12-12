@@ -340,7 +340,7 @@ final class WindowSeatPlan {
         let now = context.observedAt
         if seat.minAbsentSince == nil { seat.minAbsentSince = now }
         let absentFor = now.timeIntervalSince(seat.minAbsentSince ?? now)
-        let evaluation = PhantomSeatDecision.evaluate(
+        let release = PhantomSeatDecision.permitsSeatRelease(
             everSeenVisible: seat.everSeenVisible,
             axAbsentFor: absentFor,
             threshold: Self.phantomReapGrace,
@@ -352,7 +352,7 @@ final class WindowSeatPlan {
                 axPresentSeatsForMerge(excluding: id).contains { frameKey($0.bounds) == key }
             } ?? false
         )
-        if evaluation.permitsSeatRelease {
+        if release {
             healedSeats.append(id)
         } else {
             seat.isFocused = false

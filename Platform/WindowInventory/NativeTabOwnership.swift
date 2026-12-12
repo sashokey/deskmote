@@ -82,44 +82,6 @@ enum TabMergeDecision {
 }
 
 enum PhantomSeatDecision {
-    enum HoldReason: String, Hashable {
-        case everSeenVisible
-        case absenceGraceNotElapsed
-        case cgMissing
-        case noEligibleWindows
-        case noAXPresentSibling
-        case dormantWindowUnconfirmed
-        case noCoframedAXSibling
-    }
-
-    struct Evaluation: Equatable {
-        let permitsSeatRelease: Bool
-    }
-
-    static func evaluate(
-        everSeenVisible: Bool,
-        axAbsentFor: TimeInterval,
-        threshold: TimeInterval,
-        cgStillPresent: Bool,
-        axReadSawWindows: Bool,
-        axPresentSiblingCount: Int,
-        confirmedDormantWindow: Bool,
-        hasCoframedAXSibling: Bool
-    ) -> Evaluation {
-        var permitsSeatRelease = true
-        func hold(_ reason: HoldReason) {
-            permitsSeatRelease = false
-        }
-        if everSeenVisible { hold(.everSeenVisible) }
-        if axAbsentFor < threshold { hold(.absenceGraceNotElapsed) }
-        if !cgStillPresent { hold(.cgMissing) }
-        if !axReadSawWindows { hold(.noEligibleWindows) }
-        if axPresentSiblingCount < 1 { hold(.noAXPresentSibling) }
-        if !confirmedDormantWindow { hold(.dormantWindowUnconfirmed) }
-        if !hasCoframedAXSibling { hold(.noCoframedAXSibling) }
-        return Evaluation(permitsSeatRelease: permitsSeatRelease)
-    }
-
     static func permitsSeatRelease(
         everSeenVisible: Bool,
         axAbsentFor: TimeInterval,
@@ -130,16 +92,7 @@ enum PhantomSeatDecision {
         confirmedDormantWindow: Bool,
         hasCoframedAXSibling: Bool
     ) -> Bool {
-        evaluate(
-            everSeenVisible: everSeenVisible,
-            axAbsentFor: axAbsentFor,
-            threshold: threshold,
-            cgStillPresent: cgStillPresent,
-            axReadSawWindows: axReadSawWindows,
-            axPresentSiblingCount: axPresentSiblingCount,
-            confirmedDormantWindow: confirmedDormantWindow,
-            hasCoframedAXSibling: hasCoframedAXSibling
-        ).permitsSeatRelease
+        !everSeenVisible && axAbsentFor >= threshold && cgStillPresent && axReadSawWindows
+            && axPresentSiblingCount > 0 && confirmedDormantWindow && hasCoframedAXSibling
     }
 }
-

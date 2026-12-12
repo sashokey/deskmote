@@ -89,85 +89,20 @@ final class PhantomSeatDecisionTests: XCTestCase {
 
     func testUnconfirmedDormantWindowCannotHealFromAbsenceAndSiblingAlone() {
         XCTAssertFalse(release(confirmedDormantWindow: false))
-        let evaluation = PhantomSeatDecision.evaluate(
-            everSeenVisible: false, axAbsentFor: 12, threshold: 10,
-            cgStillPresent: true, axReadSawWindows: true, axPresentSiblingCount: 1,
-            confirmedDormantWindow: false, hasCoframedAXSibling: true
-        )
-        XCTAssertFalse(evaluation.permitsSeatRelease)
     }
 
     func testDormantWindowWithoutCoframedSiblingCannotHeal() {
         XCTAssertFalse(release(hasCoframedAXSibling: false))
-        let evaluation = PhantomSeatDecision.evaluate(
-            everSeenVisible: false, axAbsentFor: 12, threshold: 10,
-            cgStillPresent: true, axReadSawWindows: true, axPresentSiblingCount: 1,
-            confirmedDormantWindow: true, hasCoframedAXSibling: false
-        )
-        XCTAssertFalse(evaluation.permitsSeatRelease)
     }
 
-    func testEvaluationRejectsWhenEveryGateFails() {
-        let evaluation = PhantomSeatDecision.evaluate(
-            everSeenVisible: true,
-            axAbsentFor: 9.9,
-            threshold: 10,
-            cgStillPresent: false,
-            axReadSawWindows: false,
-            axPresentSiblingCount: 0, confirmedDormantWindow: false, hasCoframedAXSibling: false
-        )
-
-        XCTAssertFalse(evaluation.permitsSeatRelease)
+    func testThresholdIsInclusive() {
+        XCTAssertTrue(release(axAbsentFor: 10))
     }
 
-    func testEvaluationExportsEachFailedGate() {
-        let cases: [(PhantomSeatDecision.HoldReason, PhantomSeatDecision.Evaluation)] = [
-            (.everSeenVisible, PhantomSeatDecision.evaluate(
-                everSeenVisible: true, axAbsentFor: 10, threshold: 10,
-                cgStillPresent: true, axReadSawWindows: true, axPresentSiblingCount: 1, confirmedDormantWindow: true, hasCoframedAXSibling: true
-            )),
-            (.absenceGraceNotElapsed, PhantomSeatDecision.evaluate(
-                everSeenVisible: false, axAbsentFor: 9.9, threshold: 10,
-                cgStillPresent: true, axReadSawWindows: true, axPresentSiblingCount: 1, confirmedDormantWindow: true, hasCoframedAXSibling: true
-            )),
-            (.cgMissing, PhantomSeatDecision.evaluate(
-                everSeenVisible: false, axAbsentFor: 10, threshold: 10,
-                cgStillPresent: false, axReadSawWindows: true, axPresentSiblingCount: 1, confirmedDormantWindow: true, hasCoframedAXSibling: true
-            )),
-            (.noEligibleWindows, PhantomSeatDecision.evaluate(
-                everSeenVisible: false, axAbsentFor: 10, threshold: 10,
-                cgStillPresent: true, axReadSawWindows: false, axPresentSiblingCount: 1, confirmedDormantWindow: true, hasCoframedAXSibling: true
-            )),
-            (.noAXPresentSibling, PhantomSeatDecision.evaluate(
-                everSeenVisible: false, axAbsentFor: 10, threshold: 10,
-                cgStillPresent: true, axReadSawWindows: true, axPresentSiblingCount: 0, confirmedDormantWindow: true, hasCoframedAXSibling: true
-            )),
-            (.dormantWindowUnconfirmed, PhantomSeatDecision.evaluate(
-                everSeenVisible: false, axAbsentFor: 10, threshold: 10,
-                cgStillPresent: true, axReadSawWindows: true, axPresentSiblingCount: 1, confirmedDormantWindow: false, hasCoframedAXSibling: true
-            )),
-            (.noCoframedAXSibling, PhantomSeatDecision.evaluate(
-                everSeenVisible: false, axAbsentFor: 10, threshold: 10,
-                cgStillPresent: true, axReadSawWindows: true, axPresentSiblingCount: 1, confirmedDormantWindow: true, hasCoframedAXSibling: false
-            )),
-        ]
-
-        for (_, evaluation) in cases {
-            XCTAssertFalse(evaluation.permitsSeatRelease)
-        }
-    }
-
-    func testEvaluationPermitsReleaseWhenAllGatesPass() {
-        let evaluation = PhantomSeatDecision.evaluate(
-            everSeenVisible: false,
-            axAbsentFor: 10,
-            threshold: 10,
-            cgStillPresent: true,
-            axReadSawWindows: true,
-            axPresentSiblingCount: 1, confirmedDormantWindow: true, hasCoframedAXSibling: true
-        )
-
-        XCTAssertTrue(evaluation.permitsSeatRelease)
+    func testEveryGateFailingKeepsTheWindow() {
+        XCTAssertFalse(release(everSeenVisible: true, axAbsentFor: 9.9, cgStillPresent: false,
+                               axReadSawWindows: false, siblings: 0, confirmedDormantWindow: false,
+                               hasCoframedAXSibling: false))
     }
 }
 
