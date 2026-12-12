@@ -478,7 +478,8 @@ struct AccessibilityWindowActionExecutor: Sendable {
     }
 
     private func pressCloseButton(_ button: AXUIElement, for handle: WindowHandle) -> Bool {
-        guard canAct(on: handle), prepare(button), canAct(on: handle) else { return false }
+        guard canAct(on: handle), prepare(button), canAct(on: handle),
+              cancellation.beginConfirmation() else { return false }
         let status = reader.accessibility.perform(button, kAXPressAction as CFString)
         if status == .success { return true }
         guard status == .cannotComplete, prepare(handle.element) else { return false }
@@ -1006,12 +1007,22 @@ struct PlatformActionExecutor: WindowActionExecuting {
                 usleep(100_000)
                 return windowExecutor.captureHandle(for: target, attempts: 2, retryIntervalMicroseconds: 100_000)
             }
-            if closed, let handoff, let id = record.cgWindowID, windowExecutor.isCurrent,
-               let remaining = system.windowDescriptions(for: [id]), remaining.isEmpty {
+            if closed, let handoff, let id = record.cgWindowID,
+               windowDidClose(id, executor: windowExecutor) {
                 finishHandoff(handoff, executor: windowExecutor)
             }
             return closed
         }
+    }
+
+    private func windowDidClose(_ id: CGWindowID, executor: AccessibilityWindowActionExecutor) -> Bool {
+        let deadline = ContinuousClock.now + .milliseconds(200)
+        while executor.isCurrent, ContinuousClock.now < deadline {
+            guard let remaining = system.windowDescriptions(for: [id]) else { return false }
+            if remaining.isEmpty { return true }
+            usleep(20_000)
+        }
+        return false
     }
 
     private struct Handoff {

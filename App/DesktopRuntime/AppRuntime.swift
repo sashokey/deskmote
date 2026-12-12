@@ -271,7 +271,9 @@ final class AppRuntime: ObservableObject {
         var retainedActionIDs = Set<String>()
         var replacedIDs = Set<String>()
         for (id, window) in newSnapshot.windows {
-            if let previous = snapshot.windows[id], previous.actionIdentity != window.actionIdentity {
+            let replaced = snapshot.windows[id].map { $0.actionIdentity != window.actionIdentity }
+                ?? work.isConfirmingClose(key: id.rawValue)
+            if replaced {
                 replacedIDs.insert(id.rawValue)
             } else {
                 retainedActionIDs.insert(id.rawValue)
@@ -289,6 +291,10 @@ final class AppRuntime: ObservableObject {
         }
         for key in actionTokens.keys where !retainedActionIDs.contains(key) {
             let closed = !replacedIDs.contains(key) && work.contains(key: key, kind: .closeWindow)
+            if closed && work.isConfirmingClose(key: key) {
+                retainedActionIDs.insert(key)
+                continue
+            }
             retireAction(for: key, preservingEffects: closed)
         }
         work.retain(windowIDs: retainedActionIDs)

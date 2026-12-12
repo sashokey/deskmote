@@ -61,6 +61,8 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
         var afterAttributeWrite: (@Sendable (CGWindowID, String) -> Void)?
         var rejectMinimizedAttribute = false
         var closeNeedsConfirmation = false
+        var afterClosePublished: (@Sendable () -> Void)?
+        var afterDescriptionRead: (@Sendable () -> Void)?
         var lostMinimizeReply = false
         var delayedMinimizeReads = 0
         var transientMinimizeReads = 0
@@ -371,6 +373,7 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
             return .success
         }
         publish()
+        if close != nil { state.withLock { $0.afterClosePublished }?() }
         return result
     }
 
@@ -420,6 +423,7 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
     }
     func windowDescriptions(for ids: [CGWindowID]) -> [[String: Any]]? {
         let requested = Set(ids)
+        defer { state.withLock { $0.afterDescriptionRead }?() }
         return windowInfo(.optionAll, kCGNullWindowID)?.filter {
             ($0[kCGWindowNumber as String] as? NSNumber).map { requested.contains($0.uint32Value) } ?? false
         }
@@ -1797,6 +1801,48 @@ final class TaskbarBehaviorTests: XCTestCase {
             XCTAssertTrue(result.accessDenied)
             XCTAssertEqual(desktop.state.withLock { $0.focused }, 1001)
             XCTAssertFalse(desktop.state.withLock { $0.commandCalls.contains(.focus(2001)) })
+        }
+    }
+
+    func testRuntimeCompletesHandoffWhenTheWindowDisappearsBeforeOrAfterTheCloseReply() async {
+        for replyFirst in [false, true] {
+            let desktop = BehaviorDesktop()
+            let gate = BehaviorReadGate(attribute: "close")
+            defer { gate.release.signal() }
+            desktop.state.withLock {
+                $0.windows[1002]?.status = .minimized
+                $0.closeNeedsConfirmation = replyFirst
+                $0.afterClosePublished = { [weak desktop] in
+                    if replyFirst {
+                        desktop?.state.withLock {
+                            $0.afterDescriptionRead = { [weak desktop] in
+                                desktop?.state.withLock {
+                                    $0.afterDescriptionRead = nil
+                                    $0.windows[1001] = nil
+                                }
+                                desktop?.publish()
+                            }
+                        }
+                    } else {
+                        gate.read("close")
+                    }
+                }
+            }
+            desktop.publish()
+            let runtime = AppRuntime(tracker: BehaviorInventory(desktop), actionExecutor:
+                PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop), system: desktop, focusBackend: desktop))
+            runtime.start()
+            defer { runtime.stop() }
+            await wait { runtime.snapshot.windows.count == 3 }
+            runtime.close(windowID: "editor-a")
+            if !replyFirst {
+                await wait { gate.entered.withLock { $0 } && runtime.snapshot.windows.count == 2 }
+                gate.release.signal()
+            }
+            for task in runtime.pendingActionsForTesting { await task.value }
+            XCTAssertFalse(gate.timedOut.withLock { $0 })
+            XCTAssertEqual(desktop.state.withLock { $0.writes }, ["1001:close"])
+            XCTAssertEqual(desktop.state.withLock { $0.focused }, 2001)
         }
     }
 

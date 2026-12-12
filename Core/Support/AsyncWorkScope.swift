@@ -2,11 +2,21 @@ import Foundation
 import Synchronization
 
 final class OperationCancellation: Sendable {
-    private let cancelled = Mutex(false)
+    private enum Phase { case running, confirming, cancelled }
+    private let phase = Mutex(Phase.running)
 
-    var isCancelled: Bool { cancelled.withLock { $0 } }
+    var isCancelled: Bool { phase.withLock { $0 == .cancelled } }
+    var isConfirming: Bool { phase.withLock { $0 == .confirming } }
 
-    func cancel() { cancelled.withLock { $0 = true } }
+    func beginConfirmation() -> Bool {
+        phase.withLock {
+            guard $0 == .running else { return false }
+            $0 = .confirming
+            return true
+        }
+    }
+
+    func cancel() { phase.withLock { $0 = .cancelled } }
 }
 
 @MainActor

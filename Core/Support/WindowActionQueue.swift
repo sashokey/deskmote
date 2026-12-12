@@ -37,6 +37,11 @@ final class WindowActionQueue {
         latestJobs[key]?.kind == kind
     }
 
+    func isConfirmingClose(key: String) -> Bool {
+        guard let job = latestJobs[key], job.kind == .closeWindow else { return false }
+        return job.cancellation.isConfirming
+    }
+
     @discardableResult
     func submit(
         key: String, kind: PlatformActionRequest.ActionKind? = nil, maximumPendingKeys: Int = 32,
