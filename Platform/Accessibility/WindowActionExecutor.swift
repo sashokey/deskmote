@@ -24,6 +24,7 @@ struct WindowApplicationState: Sendable {
 }
 
 protocol WindowSystemAccess: Sendable {
+    func frontmostPID() -> pid_t?
     func generation(_ pid: pid_t) -> ProcessGeneration?
     func app(_ pid: pid_t) -> WindowApplicationState?
     func activate(_ pid: pid_t) -> Bool
@@ -34,6 +35,7 @@ protocol WindowSystemAccess: Sendable {
 }
 
 struct NativeWindowSystem: WindowSystemAccess {
+    func frontmostPID() -> pid_t? { NSWorkspace.shared.frontmostApplication?.processIdentifier }
     func generation(_ pid: pid_t) -> ProcessGeneration? { ProcessLiveness.startTime(pid: pid).map(ProcessGeneration.init) }
     func app(_ pid: pid_t) -> WindowApplicationState? {
         guard let app = NSRunningApplication(processIdentifier: pid) else { return nil }
@@ -593,17 +595,18 @@ struct AccessibilityWindowActionExecutor: Sendable {
         return verdict
     }
 
-    func focusAfterHandoff(pid: pid_t, windowID: CGWindowID, element: AXUIElement?) -> Bool {
-        func authorized() -> Bool { canAct(pid: pid, windowID: windowID, element: element) }
+    func focusAfterHandoff(pid: pid_t, windowID: CGWindowID, element: AXUIElement?,
+                           stillRelevant: () -> Bool) -> Bool {
+        func authorized() -> Bool { canAct(pid: pid, windowID: windowID, element: element) && stillRelevant() }
         guard authorized() else { return false }
         let switched = focusBackend.setFrontmost(pid: pid, windowID: windowID, mode: Self.kCPSNoWindows)
         guard switched || activateApplicationViaAccessibility(pid: pid, authorized: authorized) else { return false }
-        guard postSkyLightMakeKeyDown(pid: pid, windowID: windowID, element: element) else { return false }
+        guard authorized(), focusBackend.makeKey(pid: pid, windowID: windowID) else { return false }
         return confirmFocused(pid: pid, windowID: windowID, element: element, timeout: 0.1)
     }
 
     func canSwitchForHandoff(to candidate: WindowRecord, windowID: CGWindowID, element: AXUIElement?,
-                                     from source: WindowHandle, original: WindowRecord) -> Bool {
+                             from source: WindowHandle, original: WindowRecord) -> Bool {
         guard canAct(pid: candidate.pid, windowID: windowID, element: element), canAct(on: source) else { return false }
         let originalAXID = original.cgWindowID
         if let originalAXID {
@@ -1026,9 +1029,20 @@ struct PlatformActionExecutor: WindowActionExecuting {
     }
 
     private struct Handoff {
+        let sourcePID: pid_t
         let pid: pid_t
         let windowID: CGWindowID
         let element: AXUIElement?
+
+        func isRelevant(in system: any WindowSystemAccess) -> Bool {
+            guard let app = system.app(pid), !app.isTerminated, !app.isHidden,
+                  let rows = system.windowDescriptions(for: [windowID]), rows.count == 1, let row = rows.first,
+                  WindowCommandIdentity.ownerPID(for: windowID, in: rows) == pid,
+                  row[kCGWindowIsOnscreen as String] as? Bool == true,
+                  row[kCGWindowLayer as String] as? Int == 0 else { return false }
+            guard let foreground = system.frontmostPID() else { return true }
+            return foreground == sourcePID || foreground == pid
+        }
     }
 
     private func planHandoff(
@@ -1063,16 +1077,17 @@ struct PlatformActionExecutor: WindowActionExecuting {
             onHandoffTarget?(windowID)
             guard windowExecutor.canSwitchForHandoff(to: candidate, windowID: wid, element: element,
                                                      from: handle, original: record) else { return nil }
-            return Handoff(pid: pid, windowID: wid, element: element)
+            return Handoff(sourcePID: record.pid, pid: pid, windowID: wid, element: element)
         }
     }
 
     private func finishHandoff(_ handoff: Handoff?, executor windowExecutor: AccessibilityWindowActionExecutor) {
         guard let handoff, windowExecutor.isCurrent else { return }
         if windowExecutor.focusAfterHandoff(pid: handoff.pid, windowID: handoff.windowID,
-                                           element: handoff.element) { return }
+                                           element: handoff.element, stillRelevant: { handoff.isRelevant(in: system) }) { return }
         guard windowExecutor.isCurrent else { return }
         usleep(Self.postMinimizeActivateDelayMicroseconds)
+        guard handoff.isRelevant(in: system) else { return }
         _ = windowExecutor.activateApplication(pid: handoff.pid, windowID: handoff.windowID, element: handoff.element)
     }
 

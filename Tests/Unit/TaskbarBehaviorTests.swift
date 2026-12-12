@@ -384,6 +384,12 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
         afterRead?(pid, generation)
         return generation
     }
+    func frontmostPID() -> pid_t? {
+        state.withLock { value in
+            value.frontmostPIDOverride ?? value.focused.flatMap { value.windows[$0]?.pid }
+        }
+    }
+
     func app(_ pid: pid_t) -> WindowApplicationState? {
         state.withLock { value in
             guard applications[pid] != nil else { return nil }
@@ -1843,6 +1849,31 @@ final class TaskbarBehaviorTests: XCTestCase {
             XCTAssertFalse(gate.timedOut.withLock { $0 })
             XCTAssertEqual(desktop.state.withLock { $0.writes }, ["1001:close"])
             XCTAssertEqual(desktop.state.withLock { $0.focused }, 2001)
+        }
+    }
+
+    func testDelayedMinimizeRespectsAChangedForegroundOrParkedCandidate() {
+        for foregroundChanged in [true, false] {
+            let desktop = BehaviorDesktop()
+            desktop.state.withLock {
+                $0.windows[1002]?.status = .minimized
+                $0.delayedMinimizeReads = 1
+                $0.afterAttributeWrite = { [weak desktop] _, _ in
+                    desktop?.state.withLock {
+                        if foregroundChanged { $0.frontmostPIDOverride = -77001 }
+                        else { $0.windows[2001]?.status = .minimized }
+                    }
+                }
+                $0.commandDenial = { _, _ in false }
+            }
+            desktop.publish()
+            let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop),
+                system: desktop, focusBackend: desktop)
+            XCTAssertTrue(executor.execute(.init(kind: .minimizeWindow, windowID: .init(rawValue: "editor-a")),
+                snapshot: desktop.values.value, forcedMinimizedPrior: false, cancellation: OperationCancellation(),
+                onHandoffTarget: nil))
+            XCTAssertFalse(desktop.state.withLock { $0.commandCalls.contains(.focus(2001)) })
+            XCTAssertTrue(desktop.state.withLock { $0.activationAttempts.isEmpty })
         }
     }
 

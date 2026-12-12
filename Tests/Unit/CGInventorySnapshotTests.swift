@@ -302,6 +302,7 @@ final class CGWindowSnapshotTests: XCTestCase {
 }
 
 private final class ExactSnapshotSystem: WindowSystemAccess, @unchecked Sendable {
+    func frontmostPID() -> pid_t? { nil }
     let descriptions: [[String: Any]]
     let onScreenDescriptions: [[String: Any]]?
     let onScreenRequests = Mutex(0)
