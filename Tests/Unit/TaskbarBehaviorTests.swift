@@ -1435,6 +1435,25 @@ final class TaskbarBehaviorTests: XCTestCase {
         XCTAssertTrue(fixture.desktop.state.withLock { $0.terminated.isEmpty && $0.writes.isEmpty })
     }
 
+    func testActivatingVisibleWindowRequestsFocusOnlyOnce() {
+        let desktop = BehaviorDesktop()
+        let requests = Mutex<[String]>([])
+        let focus = SkyLightWindowFocus(frontRequest: { pid, number, mode in
+            requests.withLock { $0.append("front:\(number)") }
+            return desktop.setFrontmost(pid: pid, windowID: number, mode: mode) ? 0 : -1
+        }, keyRequest: { pid, number in
+            requests.withLock { $0.append("key:\(number)") }
+            return desktop.makeKey(pid: pid, windowID: number) ? 0 : -1
+        })
+        let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop),
+            system: desktop, focusBackend: focus)
+        XCTAssertTrue(executor.execute(.init(kind: .activateWindow, windowID: .init(rawValue: "browser-c")),
+            snapshot: desktop.values.value, forcedMinimizedPrior: false, cancellation: OperationCancellation(),
+            onHandoffTarget: nil))
+        XCTAssertEqual(requests.withLock { $0 }, ["front:2001", "key:2001"])
+        XCTAssertEqual(desktop.state.withLock { $0.focused }, 2001)
+    }
+
     func testVisibleSettingsActivationSurvivesTemporarilyUnreadableWindowIdentityAfterEarlyFocus() throws {
         let desktop = BehaviorDesktop(editorBundleIdentifier: "com.apple.systempreferences")
         let failures = Mutex(0)

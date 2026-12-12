@@ -347,6 +347,7 @@ struct AccessibilityWindowActionExecutor: Sendable {
         confirmationTimeout: TimeInterval = 0.6,
         pollIntervalMicroseconds: useconds_t = 10_000,
         knownCGWindowID: CGWindowID? = nil,
+        earlyFocus: CGWindowID? = nil,
         knownMinimized: Bool = false,
         preActivateForRestore: Bool = false,
         awaitOnScreenBeforeFocus: Bool = false,
@@ -422,6 +423,7 @@ struct AccessibilityWindowActionExecutor: Sendable {
 
         return WindowActivationAttempt.run(
             requestPrivateFocus: {
+                if !wasMinimized, let earlyFocus, earlyFocus == handle.cgWindowID { return true }
                 if let focusedReboundWindow, focusedReboundWindow == handle.cgWindowID { return true }
                 return requestWindowFocusViaSkyLight(handle)
             },
@@ -950,10 +952,13 @@ struct PlatformActionExecutor: WindowActionExecuting {
 
         switch request.kind {
         case .activateWindow:
-            if !forcedMinimizedPrior, record.cgWindowID != nil,
+            let earlyFocus: CGWindowID?
+            if !forcedMinimizedPrior, let number = record.cgWindowID,
                record.status == .active || record.status == .inactive,
-               system.app(record.pid)?.isActive != true {
-                windowExecutor.requestWindowFocusViaSkyLight(handle)
+               system.app(record.pid)?.isActive != true, windowExecutor.requestWindowFocusViaSkyLight(handle) {
+                earlyFocus = number
+            } else {
+                earlyFocus = nil
             }
             let restoreFocusObserver: ((WindowFocusConfirmation) -> Void)?
             if let expected = record.actionTarget?.element, let onRestoredFocus,
@@ -968,6 +973,7 @@ struct PlatformActionExecutor: WindowActionExecuting {
                 handle,
                 confirmationTimeout: effectiveKnownMinimized ? 0.9 : (isFinderWindow ? 0.6 : 0.2),
                 knownCGWindowID: record.cgWindowID,
+                earlyFocus: earlyFocus,
                 knownMinimized: effectiveKnownMinimized,
                 preActivateForRestore: effectiveKnownMinimized
                     && MinimizedRestorePreActivation.canPreActivate(snapshot: snapshot, target: record),
