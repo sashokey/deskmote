@@ -1,0 +1,61 @@
+{
+  "name": "minimize-restore-expired-replay",
+  "mode": "replay",
+  "expectedStableIdentity": false,
+  "steps": [
+    {
+      "label": "baseline",
+      "native": {"axElement": 1},
+      "observations": [
+        {
+          "kind": "appeared",
+          "source": "coreGraphics",
+          "pid": 4001,
+          "cgWindowID": 8101,
+          "title": "Expired Bridge Window",
+          "appName": "DemoApp",
+          "bounds": "160:160:880:640",
+          "isMinimized": false,
+          "track": true,
+          "atSeconds": 0
+        }
+      ]
+    },
+    {
+      "label": "minimized",
+      "native": {"axElement": 1, "windowID": 8101},
+      "observations": [
+        {
+          "kind": "minimized",
+          "source": "accessibility",
+          "pid": 4001,
+          "cgWindowID": null,
+          "title": "Expired Bridge Window",
+          "appName": "DemoApp",
+          "bounds": "160:160:880:640",
+          "isMinimized": true,
+          "track": true,
+          "atSeconds": 1
+        }
+      ]
+    },
+    {
+      "label": "restored",
+      "native": {"axElement": 2},
+      "observations": [
+        {
+          "kind": "appeared",
+          "source": "coreGraphics",
+          "pid": 4001,
+          "cgWindowID": 8110,
+          "title": "Expired Bridge Window",
+          "appName": "DemoApp",
+          "bounds": "160:160:880:640",
+          "isMinimized": false,
+          "track": true,
+          "atSeconds": 10
+        }
+      ]
+    }
+  ]
+}

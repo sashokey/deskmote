@@ -1,0 +1,58 @@
+{
+  "name": "hide-unhide-replay",
+  "mode": "replay",
+  "expectedStableIdentity": true,
+  "steps": [
+    {
+      "label": "baseline",
+      "native": {"axElement": 1},
+      "observations": [
+        {
+          "kind": "appeared",
+          "source": "coreGraphics",
+          "pid": 3001,
+          "cgWindowID": 7101,
+          "title": "Hidden Candidate",
+          "appName": "DemoApp",
+          "bounds": "140:140:860:620",
+          "isMinimized": false,
+          "track": true
+        }
+      ]
+    },
+    {
+      "label": "hidden",
+      "native": {"axElement": 1, "windowID": 7101},
+      "observations": [
+        {
+          "kind": "hidden",
+          "source": "accessibility",
+          "pid": 3001,
+          "cgWindowID": null,
+          "title": "Hidden Candidate",
+          "appName": "DemoApp",
+          "bounds": "140:140:860:620",
+          "isMinimized": false,
+          "track": true
+        }
+      ]
+    },
+    {
+      "label": "unhidden",
+      "native": {"axElement": 1},
+      "observations": [
+        {
+          "kind": "unhidden",
+          "source": "coreGraphics",
+          "pid": 3001,
+          "cgWindowID": 7110,
+          "title": "Hidden Candidate",
+          "appName": "DemoApp",
+          "bounds": "140:140:860:620",
+          "isMinimized": false,
+          "track": true
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,55 @@
+{
+  "name": "minimize-restore",
+  "mode": "replay",
+  "expectedStableIdentity": true,
+  "steps": [
+    {
+      "label": "baseline",
+      "native": {"axElement": 1},
+      "observations": [
+        {
+          "kind": "appeared",
+          "source": "coreGraphics",
+          "pid": 1001,
+          "cgWindowID": 5001,
+          "title": "Demo Window",
+          "appName": "DemoApp",
+          "bounds": "100:100:800:600",
+          "isMinimized": false
+        }
+      ]
+    },
+    {
+      "label": "minimized",
+      "native": {"axElement": 1, "windowID": 5001},
+      "observations": [
+        {
+          "kind": "minimized",
+          "source": "accessibility",
+          "pid": 1001,
+          "cgWindowID": null,
+          "title": "Demo Window",
+          "appName": "DemoApp",
+          "bounds": "100:100:800:600",
+          "isMinimized": true
+        }
+      ]
+    },
+    {
+      "label": "restored",
+      "native": {"axElement": 1},
+      "observations": [
+        {
+          "kind": "restored",
+          "source": "coreGraphics",
+          "pid": 1001,
+          "cgWindowID": 5009,
+          "title": "Demo Window",
+          "appName": "DemoApp",
+          "bounds": "100:100:800:600",
+          "isMinimized": false
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "name": "title-change-replay",
+  "mode": "replay",
+  "expectedStableIdentity": true,
+  "steps": [
+    {
+      "label": "baseline",
+      "native": {"axElement": 1},
+      "observations": [
+        {
+          "kind": "appeared",
+          "source": "coreGraphics",
+          "pid": 2001,
+          "cgWindowID": 6101,
+          "title": "Old Title",
+          "appName": "DemoApp",
+          "bounds": "120:120:900:640",
+          "isMinimized": false,
+          "track": true
+        }
+      ]
+    },
+    {
+      "label": "title-changed",
+      "native": {"axElement": 1},
+      "observations": [
+        {
+          "kind": "titleChanged",
+          "source": "coreGraphics",
+          "pid": 2001,
+          "cgWindowID": 6101,
+          "title": "New Title",
+          "appName": "DemoApp",
+          "bounds": "120:120:900:640",
+          "isMinimized": false,
+          "track": true
+        }
+      ]
+    }
+  ]
+}
