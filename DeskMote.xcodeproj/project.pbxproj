@@ -1539,6 +1539,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.sashokey.deskmote;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				LM_SKIP_METADATA_EXTRACTION = YES;
 				SWIFT_VERSION = 6.0;
 			};
 			name = Debug;
@@ -1568,6 +1569,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.sashokey.deskmote;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				LM_SKIP_METADATA_EXTRACTION = YES;
 				SWIFT_VERSION = 6.0;
 			};
 			name = Release;
@@ -1593,6 +1595,7 @@
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.sashokey.deskmote.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				LM_SKIP_METADATA_EXTRACTION = YES;
 				SWIFT_VERSION = 6.0;
 			};
 			name = Debug;
@@ -1619,22 +1622,23 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				LM_SKIP_METADATA_EXTRACTION = YES;
 				SWIFT_VERSION = 6.0;
 			};
 			name = Release;
 		};
-		9AF75A02883A291F2D3D930B = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "CommandShift"; DEFINES_MODULE = YES;  ENABLE_TESTABILITY = YES; SKIP_INSTALL = YES; SWIFT_VERSION = 6.0; }; name = Debug;};
-		C499A46D39006542D08AC1EA = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "CommandShift"; DEFINES_MODULE = YES;  SKIP_INSTALL = YES; SWIFT_VERSION = 6.0; }; name = Release;};
-		3E038866449D2325FEEF823D = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "NaturalSwitch"; DEFINES_MODULE = YES;  ENABLE_TESTABILITY = YES; SKIP_INSTALL = YES; SWIFT_VERSION = 6.0; }; name = Debug;};
-		FC0D00000000000000000023 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "FnCommand"; DEFINES_MODULE = YES; ENABLE_TESTABILITY = YES; SKIP_INSTALL = YES; SWIFT_VERSION = 6.0; }; name = Debug;};
-		8FAC4053A67298CDAECB1BC8 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "NaturalSwitch"; DEFINES_MODULE = YES;  SKIP_INSTALL = YES; SWIFT_VERSION = 6.0; }; name = Release;};
-		FC0D00000000000000000024 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "FnCommand"; DEFINES_MODULE = YES; SKIP_INSTALL = YES; SWIFT_VERSION = 6.0; }; name = Release;};
-		F79302686A331F7958EDE4A8 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "DeskMoteFinder"; APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = "Extensions/FinderFileCreator/Finder.entitlements"; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = "Extensions/FinderFileCreator/Info.plist"; PRODUCT_BUNDLE_IDENTIFIER = io.github.sashokey.deskmote.finder-sync; CODE_SIGN_IDENTITY = "-"; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks", "@executable_path/../../../../Frameworks",);  SKIP_INSTALL = YES; SWIFT_VERSION = 6.0; }; name = Debug;};
-		A38F64C7B1159F17F1C866F2 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "DeskMoteFinder"; APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = "Extensions/FinderFileCreator/Finder.entitlements"; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = "Extensions/FinderFileCreator/Info.plist"; PRODUCT_BUNDLE_IDENTIFIER = io.github.sashokey.deskmote.finder-sync; CODE_SIGN_IDENTITY = "-"; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks", "@executable_path/../../../../Frameworks",);  SKIP_INSTALL = YES; SWIFT_VERSION = 6.0; }; name = Release;};
-		F100C0000000000000000052 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "DeskMoteFinderService"; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = "Extensions/FinderFileCreator/Service-Info.plist"; PRODUCT_BUNDLE_IDENTIFIER = io.github.sashokey.deskmote.finder-sync.service; CODE_SIGN_IDENTITY = "-"; SKIP_INSTALL = YES; SWIFT_VERSION = 6.0; }; name = Debug;};
-		F100C0000000000000000053 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "DeskMoteFinderService"; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = "Extensions/FinderFileCreator/Service-Info.plist"; PRODUCT_BUNDLE_IDENTIFIER = io.github.sashokey.deskmote.finder-sync.service; CODE_SIGN_IDENTITY = "-"; SKIP_INSTALL = YES; SWIFT_VERSION = 6.0; }; name = Release;};
-		AF990000000000000000003A = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = DeskMoteApps; DEFINES_MODULE = YES; ENABLE_TESTABILITY = YES; SKIP_INSTALL = YES; SWIFT_VERSION = 6.0; SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) $(APPS_TEST_CONDITIONS_$(DESKMOTE_APPS_TEST_HOOKS))"; APPS_TEST_CONDITIONS_YES = DESKMOTE_TEST; }; name = Debug; };
-		AF990000000000000000003B = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = DeskMoteApps; DEFINES_MODULE = YES; SKIP_INSTALL = YES; SWIFT_VERSION = 6.0; }; name = Release; };
+		9AF75A02883A291F2D3D930B = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "CommandShift"; DEFINES_MODULE = YES;  ENABLE_TESTABILITY = YES; SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; }; name = Debug;};
+		C499A46D39006542D08AC1EA = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "CommandShift"; DEFINES_MODULE = YES;  SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; }; name = Release;};
+		3E038866449D2325FEEF823D = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "NaturalSwitch"; DEFINES_MODULE = YES;  ENABLE_TESTABILITY = YES; SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; }; name = Debug;};
+		FC0D00000000000000000023 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "FnCommand"; DEFINES_MODULE = YES; ENABLE_TESTABILITY = YES; SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; }; name = Debug;};
+		8FAC4053A67298CDAECB1BC8 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "NaturalSwitch"; DEFINES_MODULE = YES;  SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; }; name = Release;};
+		FC0D00000000000000000024 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "FnCommand"; DEFINES_MODULE = YES; SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; }; name = Release;};
+		F79302686A331F7958EDE4A8 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "DeskMoteFinder"; APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = "Extensions/FinderFileCreator/Finder.entitlements"; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = "Extensions/FinderFileCreator/Info.plist"; PRODUCT_BUNDLE_IDENTIFIER = io.github.sashokey.deskmote.finder-sync; CODE_SIGN_IDENTITY = "-"; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks", "@executable_path/../../../../Frameworks",);  SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; }; name = Debug;};
+		A38F64C7B1159F17F1C866F2 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "DeskMoteFinder"; APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = "Extensions/FinderFileCreator/Finder.entitlements"; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = "Extensions/FinderFileCreator/Info.plist"; PRODUCT_BUNDLE_IDENTIFIER = io.github.sashokey.deskmote.finder-sync; CODE_SIGN_IDENTITY = "-"; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks", "@executable_path/../../../../Frameworks",);  SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; }; name = Release;};
+		F100C0000000000000000052 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "DeskMoteFinderService"; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = "Extensions/FinderFileCreator/Service-Info.plist"; PRODUCT_BUNDLE_IDENTIFIER = io.github.sashokey.deskmote.finder-sync.service; CODE_SIGN_IDENTITY = "-"; SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; }; name = Debug;};
+		F100C0000000000000000053 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "DeskMoteFinderService"; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = "Extensions/FinderFileCreator/Service-Info.plist"; PRODUCT_BUNDLE_IDENTIFIER = io.github.sashokey.deskmote.finder-sync.service; CODE_SIGN_IDENTITY = "-"; SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; }; name = Release;};
+		AF990000000000000000003A = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = DeskMoteApps; DEFINES_MODULE = YES; ENABLE_TESTABILITY = YES; SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) $(APPS_TEST_CONDITIONS_$(DESKMOTE_APPS_TEST_HOOKS))"; APPS_TEST_CONDITIONS_YES = DESKMOTE_TEST; }; name = Debug; };
+		AF990000000000000000003B = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = DeskMoteApps; DEFINES_MODULE = YES; SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; }; name = Release; };
  
 
  
