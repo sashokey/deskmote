@@ -2458,6 +2458,7 @@ final class ApplicationBehaviorTests: XCTestCase {
     final class Effects {
         var statusCreations = 0
         var prompts = 0
+        var settingsURLs: [URL] = []
         var panelCreations = 0
         var quitRequests = 0
         var instanceCleanupRequests = 0
@@ -2485,8 +2486,12 @@ final class ApplicationBehaviorTests: XCTestCase {
             let topology = DisplayTopologyStore(initialSnapshot: .init(physicalDisplayCount: 0, identifiedDisplayUUIDs: [], attributionTable: .empty))
             var environment = ApplicationEnvironment()
             environment.bundleURL = URL(fileURLWithPath: "/Applications/DeskMote.app")
-            environment.permissionService = PermissionService(trustCheck: { [permission] in permission.trusted.withLock { $0 } },
-                promptRequest: { [effects] in effects.prompts += 1; return false }, readOnlyVolumeCheck: { _ in false })
+            environment.permissionService = PermissionService(
+                trustCheck: { [permission] in permission.trusted.withLock { $0 } },
+                promptRequest: { [effects] in effects.prompts += 1; return false },
+                openSettings: { [effects] in effects.settingsURLs.append($0) },
+                readOnlyVolumeCheck: { _ in false }
+            )
             environment.setActivationPolicy = { _ in }
             environment.retirePreviousInstances = { [effects] in
                 effects.instanceCleanupRequests += 1
@@ -2590,18 +2595,24 @@ final class ApplicationBehaviorTests: XCTestCase {
         }
     }
 
-    func testFirstLaunchUsesOnlySystemPromptAndLateGrantStartsRuntimeOnce() async {
+    func testLaunchWithoutPermissionOpensProtectionOverrideAndLateGrantStartsRuntimeOnce() async {
         let fixture = Fixture(); defer { fixture.stop() }
         fixture.launch()
+        XCTAssertEqual(fixture.effects.settingsURLs.map(\.absoluteString), [
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        ])
         XCTAssertEqual(fixture.effects.prompts, 1)
         XCTAssertTrue(fixture.effects.windows.isEmpty)
         XCTAssertTrue(fixture.runtime.snapshot.windows.isEmpty)
+        fixture.delegate.applicationDidBecomeActive(Notification(name: NSApplication.didBecomeActiveNotification))
+        XCTAssertEqual(fixture.effects.settingsURLs.count, 1)
         fixture.permission.trusted.withLock { $0 = true }
         fixture.delegate.applicationDidBecomeActive(Notification(name: NSApplication.didBecomeActiveNotification))
         await wait { fixture.runtime.snapshot.windows.count == 3 }
         fixture.delegate.applicationDidBecomeActive(Notification(name: NSApplication.didBecomeActiveNotification))
         XCTAssertEqual(fixture.effects.panelCreations, 1)
         XCTAssertEqual(fixture.effects.prompts, 1)
+        XCTAssertEqual(fixture.effects.settingsURLs.count, 1)
         XCTAssertTrue(fixture.effects.windows.isEmpty)
     }
 
@@ -2659,10 +2670,15 @@ final class ApplicationBehaviorTests: XCTestCase {
         let notifications = NotificationCenter()
         let fixture = Fixture(trusted: true, configureEnvironment: { environment, _ in
             environment.moduleSessionNotifications = notifications
-            environment.permissionService = PermissionService(trustCheck: {
-                trustChecks.withLock { $0 += 1 }
-                return true
-            }, promptRequest: { false }, readOnlyVolumeCheck: { _ in false })
+            environment.permissionService = PermissionService(
+                trustCheck: {
+                    trustChecks.withLock { $0 += 1 }
+                    return true
+                },
+                promptRequest: { false },
+                openSettings: { _ in XCTFail("Unexpected settings navigation") },
+                readOnlyVolumeCheck: { _ in false }
+            )
         })
         defer { fixture.stop() }
         fixture.launch()
@@ -2708,6 +2724,7 @@ final class ApplicationBehaviorTests: XCTestCase {
             let fixture = Fixture(trusted: initiallyTrusted, startInventory: { starts += 1 })
             defer { fixture.stop() }
             fixture.launch()
+            XCTAssertEqual(fixture.effects.settingsURLs.count, initiallyTrusted ? 0 : 1)
             if !initiallyTrusted {
                 XCTAssertEqual(starts, 0)
                 XCTAssertEqual(fixture.effects.prompts, 1)

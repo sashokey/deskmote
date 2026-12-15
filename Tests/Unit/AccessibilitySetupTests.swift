@@ -76,19 +76,29 @@ final class PermissionOnboardingTests: XCTestCase {
         model.checkNow()
 
         XCTAssertEqual(spy.promptCount, 0)
+        XCTAssertTrue(spy.settingsURLs.isEmpty)
         XCTAssertEqual(spy.checks, 0)
     }
 
-    func testStableCopyRequestsNativePromptAtMostOnce() {
+    func testStableCopyOpensProtectionOverrideOncePerLaunch() {
         let spy = PermissionSpy(trusted: false)
-        let model = AccessibilityPermissionModel(
-            permissionService: spy.service,
-            installLocation: .applications
-        )
-        model.requestSystemPromptIfNeeded()
-        model.requestSystemPromptIfNeeded()
+        let destination = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        for launch in 1...2 {
+            let model = AccessibilityPermissionModel(permissionService: spy.service, installLocation: .applications)
+            model.requestSystemPromptIfNeeded()
+            model.requestSystemPromptIfNeeded()
+            XCTAssertEqual(spy.promptCount, launch)
+            XCTAssertEqual(spy.settingsURLs.map(\.absoluteString), Array(repeating: destination, count: launch))
+        }
+    }
 
-        XCTAssertEqual(spy.promptCount, 1)
+    func testGrantDuringNativeRequestSkipsSettings() {
+        let service = PermissionService(
+            trustCheck: { false },
+            promptRequest: { true },
+            openSettings: { _ in XCTFail("Already authorized") }
+        )
+        service.requestAccessibilityPermission()
     }
 
     func testActivationRechecksAndGrantCallbackIsOneShot() {
@@ -128,7 +138,7 @@ final class PermissionOnboardingTests: XCTestCase {
         XCTAssertEqual(effects, [.setActivationPolicy(.accessory), .startApp])
     }
 
-    func testInitialUntrustedLaunchRequestsOnlyTheSystemPrompt() {
+    func testInitialUntrustedLaunchStartsPollingAndRequestsPermission() {
         for location: AppInstallLocation in [.applications, .other] {
             var machine = PermissionRecoveryMachine()
             let effects = machine.handle(.launched(location: location, trusted: false))
@@ -166,6 +176,7 @@ final class PermissionOnboardingTests: XCTestCase {
             XCTAssertFalse(handler.calls.contains("showGuide"))
             XCTAssertFalse(handler.calls.contains("startApp"))
             XCTAssertEqual(spy.promptCount, 1)
+            XCTAssertEqual(spy.settingsURLs.count, 1)
         }
         XCTAssertEqual(handler.calls, ["policy:accessory"])
     }
@@ -187,6 +198,7 @@ final class PermissionOnboardingTests: XCTestCase {
         XCTAssertFalse(handler.calls.contains("showGuide"))
         XCTAssertFalse(handler.calls.contains("launchNewInstance"))
         XCTAssertEqual(spy.promptCount, 1)
+        XCTAssertEqual(spy.settingsURLs.count, 1)
     }
 
     func testGrantBetweenLaunchCheckAndPollingDoesNotFlashEitherPrompt() {
@@ -199,6 +211,7 @@ final class PermissionOnboardingTests: XCTestCase {
         XCTAssertFalse(handler.calls.contains("showGuide"))
         XCTAssertEqual(handler.calls.filter { $0 == "startApp" }.count, 1)
         XCTAssertEqual(spy.promptCount, 0)
+        XCTAssertTrue(spy.settingsURLs.isEmpty)
     }
 
     func testQuittingWhileWaitingForInitialPermissionPreventsALateStartup() {
@@ -266,10 +279,12 @@ private final class EffectSpy: PermissionEffectHandler {
     func terminateSelf() { calls.append("terminateSelf") }
 }
 
+@MainActor
 private final class PermissionSpy {
     var trusted: Bool
     private(set) var checks = 0
     private(set) var promptCount = 0
+    private(set) var settingsURLs: [URL] = []
 
     init(trusted: Bool) {
         self.trusted = trusted
@@ -282,6 +297,7 @@ private final class PermissionSpy {
                 self.promptCount += 1
                 return self.trusted
             },
+            openSettings: { self.settingsURLs.append($0) },
             readOnlyVolumeCheck: { _ in false }
         )
     }
