@@ -8,7 +8,7 @@ protocol FnCommandTapSession: AnyObject {
     func stop()
 }
 
-final class FnCommandTapPair {
+final class FnCommandTapPair: Sendable {
     enum Kind { case keyboard, pointer }
 
     struct Registration {
@@ -20,20 +20,21 @@ final class FnCommandTapPair {
         let runLoopModes: [RunLoop.Mode]
     }
 
-    struct Callbacks {
+    struct Callbacks: Sendable {
         let event: CGEventTapCallBack
-        let context: UnsafeMutableRawPointer
+        let owner: any AnyObject & Sendable
+        var context: UnsafeMutableRawPointer { Unmanaged.passUnretained(owner as AnyObject).toOpaque() }
         let mayRegister: @Sendable () -> Bool
         let onInvalidation: @Sendable () -> Void
     }
 
-    typealias ResourceFactory = @Sendable (Registration, CFRunLoop, Callbacks) -> Resource?
+    typealias ResourceFactory = @Sendable (Registration, Callbacks) -> Resource?
 
-    struct Resource {
+    struct Resource: Sendable {
         let installedMask: CGEventMask
         let enable: @Sendable () -> Bool
         let isEnabled: @Sendable () -> Bool
-        let retire: () -> Void
+        let retire: @Sendable () -> Void
     }
 
     struct Activation: Sendable {
@@ -56,18 +57,26 @@ final class FnCommandTapPair {
         options: .listenOnly, mask: pointerMask, runLoopModes: [.default, pointerMode]
     )
 
-    private var keyboard: Resource?
-    private var pointer: Resource?
-    private var shouldPollPointerAgain = false
+    private struct Installed {
+        let keyboard: Resource
+        let pointer: Resource
+        var shouldPollPointerAgain = false
+    }
+
+    private let installed = Mutex<Installed?>(nil)
 
     func prepare(create: (Registration) -> Resource?) -> Activation? {
-        pointer = create(Self.pointer)
-        keyboard = pointer == nil ? nil : create(Self.keyboard)
-        guard let pointer, let keyboard,
-              pointer.installedMask == Self.pointer.mask, keyboard.installedMask == Self.keyboard.mask else {
-            stop()
+        guard let pointer = create(Self.pointer) else { return nil }
+        guard let keyboard = create(Self.keyboard) else {
+            pointer.retire()
             return nil
         }
+        guard pointer.installedMask == Self.pointer.mask, keyboard.installedMask == Self.keyboard.mask else {
+            keyboard.retire()
+            pointer.retire()
+            return nil
+        }
+        installed.withLock { $0 = Installed(keyboard: keyboard, pointer: pointer) }
         return Activation(enable: { [enablePointer = pointer.enable, enableKeyboard = keyboard.enable] mayEnable in
             mayEnable() && enablePointer() && mayEnable() && enableKeyboard() && mayEnable()
         }, verify: { [pointerEnabled = pointer.isEnabled, keyboardEnabled = keyboard.isEnabled] in
@@ -77,15 +86,15 @@ final class FnCommandTapPair {
 
     func pollPointerBeforeKeyboard(_ poll: () -> Void) {
         repeat {
-            shouldPollPointerAgain = false
+            installed.withLock { $0?.shouldPollPointerAgain = false }
             poll()
-        } while shouldPollPointerAgain
+        } while installed.withLock({ $0?.shouldPollPointerAgain == true })
     }
 
     func retireIfDisabled(_ kind: Kind) -> Bool {
-        guard let resource = kind == .keyboard ? keyboard : pointer else { return false }
+        guard let resource = installed.withLock({ kind == .keyboard ? $0?.keyboard : $0?.pointer }) else { return false }
         if resource.isEnabled() {
-            if kind == .pointer { shouldPollPointerAgain = true }
+            if kind == .pointer { installed.withLock { $0?.shouldPollPointerAgain = true } }
             return false
         }
         stop()
@@ -93,11 +102,12 @@ final class FnCommandTapPair {
     }
 
     func stop() {
-        keyboard?.retire()
-        pointer?.retire()
-        keyboard = nil
-        pointer = nil
-        shouldPollPointerAgain = false
+        let resources = installed.withLock { pair in
+            defer { pair = nil }
+            return pair
+        }
+        resources?.keyboard.retire()
+        resources?.pointer.retire()
     }
 
     static func observesPointer(_ type: CGEventType) -> Bool {
@@ -145,28 +155,28 @@ final class FnCommandTap: FnCommandTapSession {
     isolated deinit { stop() }
 }
 
-private final class Worker: @unchecked Sendable {
+private final class Worker: Sendable {
     private enum Phase { case preparing, activating, running }
 
-    private struct Lifetime: @unchecked Sendable {
+    private struct Lifetime {
+        var policy: FnCommandPolicy
+        var disableObservedDuringActivation = false
         var loop: CFRunLoop?
         var startup: CheckedContinuation<Bool, Never>?
         var phase = Phase.preparing
         var cancelled = false
     }
 
-    private let lifetime = Mutex(Lifetime())
+    private let lifetime: Mutex<Lifetime>
     private let pair = FnCommandTapPair()
-    private var policy: FnCommandPolicy
     private let makeResource: FnCommandTapPair.ResourceFactory
     private let onFailure: @MainActor @Sendable () -> Void
-    private var disableObservedDuringActivation = false
     private var isCancelled: Bool { lifetime.withLock { $0.cancelled } }
     var isRunning: Bool { lifetime.withLock { $0.phase == .running && !$0.cancelled } }
 
     init(policy: FnCommandPolicy, makeResource: @escaping FnCommandTapPair.ResourceFactory,
          onFailure: @escaping @MainActor @Sendable () -> Void) {
-        self.policy = policy
+        lifetime = Mutex(Lifetime(policy: policy))
         self.makeResource = makeResource
         self.onFailure = onFailure
     }
@@ -197,14 +207,14 @@ private final class Worker: @unchecked Sendable {
         let loop = CFRunLoopGetCurrent()!
         let mayStart = lifetime.withLock { state in
             guard !state.cancelled else { return false }
-            state.loop = loop
+            state.loop = CFRunLoopGetCurrent()
             return true
         }
         guard mayStart else { return }
         defer {
             pair.stop()
-            policy.reset()
             let pending = lifetime.withLock { state in
+                state.policy.reset()
                 state.loop = nil
                 defer { state.startup = nil }
                 return state.startup
@@ -215,10 +225,10 @@ private final class Worker: @unchecked Sendable {
             guard !isCancelled else { return nil }
             let callbacks = FnCommandTapPair.Callbacks(
                 event: registration.kind == .keyboard ? Self.keyboardCallback : Self.pointerCallback,
-                context: Unmanaged.passUnretained(self).toOpaque(), mayRegister: { !self.isCancelled },
+                owner: self, mayRegister: { !self.isCancelled },
                 onInvalidation: { [weak self] in self?.interrupt() }
             )
-            return makeResource(registration, loop, callbacks)
+            return makeResource(registration, callbacks)
         }) else { return }
         var context = CFRunLoopSourceContext()
         context.perform = { _ in }
@@ -254,8 +264,12 @@ private final class Worker: @unchecked Sendable {
     }
 
     private func finishActivation(_ succeeded: Bool, verify: @escaping @Sendable () -> Bool) {
-        if succeeded, !isCancelled, disableObservedDuringActivation {
-            disableObservedDuringActivation = false
+        let needsVerification = lifetime.withLock { state in
+            guard succeeded, !state.cancelled, state.disableObservedDuringActivation else { return false }
+            state.disableObservedDuringActivation = false
+            return true
+        }
+        if needsVerification {
             performActivation(verify, verify: verify)
             return
         }
@@ -327,7 +341,7 @@ private final class Worker: @unchecked Sendable {
             guard state.phase == .running, !state.cancelled else { return }
             let flags = event.flags
             let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
-            let output = policy.keyboard(type: type, keyCode: keyCode, flags: flags)
+            let output = state.policy.keyboard(type: type, keyCode: keyCode, flags: flags)
             if output.flags != flags { event.flags = output.flags }
             if output.keyCode != keyCode { event.setIntegerValueField(.keyboardEventKeycode, value: output.keyCode) }
         }
@@ -336,19 +350,23 @@ private final class Worker: @unchecked Sendable {
     private func receivePointer(_ type: CGEventType) {
         guard shouldProcess(type, from: .pointer), FnCommandTapPair.observesPointer(type) else { return }
         lifetime.withLock { state in
-            if state.phase == .running, !state.cancelled { policy.observePointerInput() }
+            if state.phase == .running, !state.cancelled { state.policy.observePointerInput() }
         }
     }
 
     private func shouldProcess(_ type: CGEventType, from kind: FnCommandTapPair.Kind) -> Bool {
-        guard let phase = lifetime.withLock({ $0.cancelled ? nil : $0.phase }) else { return false }
-        guard type == .tapDisabledByTimeout || type == .tapDisabledByUserInput else { return phase == .running }
-        if phase == .activating { disableObservedDuringActivation = true }
-        if phase == .running, pair.retireIfDisabled(kind) { interrupt() }
+        let disabled = type == .tapDisabledByTimeout || type == .tapDisabledByUserInput
+        let running = lifetime.withLock { state in
+            guard !state.cancelled else { return false }
+            if disabled && state.phase == .activating { state.disableObservedDuringActivation = true }
+            return state.phase == .running
+        }
+        guard disabled else { return running }
+        if running, pair.retireIfDisabled(kind) { interrupt() }
         return false
     }
 
-    static func makeQuartzResource(_ registration: FnCommandTapPair.Registration, _ loop: CFRunLoop,
+    static func makeQuartzResource(_ registration: FnCommandTapPair.Registration,
                                    _ callbacks: FnCommandTapPair.Callbacks) -> FnCommandTapPair.Resource? {
         guard let before = Self.installedTaps(), callbacks.mayRegister(),
               let port = CGEvent.tapCreate(
@@ -367,18 +385,17 @@ private final class Worker: @unchecked Sendable {
                 $0.options == registration.options && !$0.enabled && !previousIDs.contains($0.eventTapID)
         }
         guard CFMachPortIsValid(port), !CGEvent.tapIsEnabled(tap: port),
-              let matches, matches.count == 1, let installed = matches.first,
-              let source = CFMachPortCreateRunLoopSource(nil, port, 0),
-              PortInvalidation.observe(port, notify: callbacks.onInvalidation) else {
+              let matches, matches.count == 1, let installed = matches.first else {
             CFMachPortInvalidate(port)
             return nil
         }
-        for mode in registration.runLoopModes {
-            CFRunLoopAddSource(loop, source, CFRunLoopMode(rawValue: mode.rawValue as CFString))
-        }
         let tap = QuartzTapPort(port: port)
+        guard tap.installOnCurrentRunLoop(modes: registration.runLoopModes, notify: callbacks.onInvalidation) else {
+            tap.retire()
+            return nil
+        }
         return .init(installedMask: installed.eventsOfInterest, enable: tap.enable, isEnabled: tap.isEnabled,
-                     retire: { CFMachPortInvalidate(port) })
+                     retire: tap.retire)
     }
 
     private static func installedTaps() -> [CGEventTapInformation]? {
@@ -395,16 +412,41 @@ private final class Worker: @unchecked Sendable {
     }
 }
 
-private struct QuartzTapPort: @unchecked Sendable {
-    let port: CFMachPort
+private final class QuartzTapPort: Sendable {
+    private let port: Mutex<CFMachPort>
+
+    init(port: sending CFMachPort) {
+        self.port = Mutex(port)
+    }
+
+    func installOnCurrentRunLoop(modes: [RunLoop.Mode], notify: @escaping @Sendable () -> Void) -> Bool {
+        port.withLock { port in
+            guard let source = CFMachPortCreateRunLoopSource(nil, port, 0),
+                  PortInvalidation.observe(port, notify: notify) else { return false }
+            for mode in modes {
+                CFRunLoopAddSource(CFRunLoopGetCurrent(), source, CFRunLoopMode(rawValue: mode.rawValue as CFString))
+            }
+            return true
+        }
+    }
+
+    func retire() {
+        port.withLock { CFMachPortInvalidate($0) }
+    }
 
     func enable() -> Bool {
-        guard CFMachPortIsValid(port) else { return false }
-        CGEvent.tapEnable(tap: port, enable: true)
-        return isEnabled()
+        port.withLock { port in
+            guard CFMachPortIsValid(port) else { return false }
+            CGEvent.tapEnable(tap: port, enable: true)
+            return Self.isEnabled(port)
+        }
     }
 
     func isEnabled() -> Bool {
+        port.withLock { Self.isEnabled($0) }
+    }
+
+    private static func isEnabled(_ port: CFMachPort) -> Bool {
         CFMachPortIsValid(port) && CGEvent.tapIsEnabled(tap: port)
     }
 }

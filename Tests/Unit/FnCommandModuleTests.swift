@@ -184,6 +184,44 @@ final class FnCommandModuleTests: XCTestCase {
     }
 
     @MainActor
+    func testWorkerProcessesInputAndRetiresOnlyOnceOnRepeatedStop() async {
+        let system = BlockingTapActivation()
+        system.allowKeyboardActivationToFinish.signal()
+        let tap = FnCommandTap(makeResource: system.makeResource)
+        let started = await tap.start(onFailure: { XCTFail("Explicit stop reported an interruption") })
+        XCTAssertTrue(started)
+        let delivered = DispatchSemaphore(value: 0)
+        system.performOnWorker {
+            XCTAssertEqual(system.deliverKeyboard(.keyDown, keyCode: kVK_ANSI_A, flags: .maskSecondaryFn), .maskCommand)
+            delivered.signal()
+        }
+        XCTAssertEqual(delivered.wait(timeout: .now() + 2), .success)
+        tap.stop()
+        tap.stop()
+        XCTAssertEqual(system.allRetired.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(system.retiredCount, 2)
+        XCTAssertTrue(system.retiredWhileRunLoopWasActive)
+    }
+
+    @MainActor
+    func testStopReleasesWorkerAndCallbackOwner() async {
+        weak var released: BlockingTapActivation?
+        do {
+            let system = BlockingTapActivation()
+            released = system
+            system.allowKeyboardActivationToFinish.signal()
+            let tap = FnCommandTap(makeResource: system.makeResource)
+            let started = await tap.start(onFailure: { XCTFail("Explicit stop reported an interruption") })
+            XCTAssertTrue(started)
+            tap.stop()
+            XCTAssertEqual(system.allRetired.wait(timeout: .now() + 2), .success)
+        }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while released != nil, .now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertNil(released)
+    }
+
+    @MainActor
     func testActiveTapsRetireBeforeWorkerRunLoopExits() async {
         let system = BlockingTapActivation()
         system.allowKeyboardActivationToFinish.signal()
@@ -402,19 +440,40 @@ private final class TapResources {
         resources.append(resource)
         let canEnable = registration.kind != cannotEnable
         return .init(installedMask: registration.kind == partial ? 0 : registration.mask, enable: {
-            resource.wasEnabled = true
-            resource.enabled = canEnable
-            return canEnable
-        }, isEnabled: { resource.enabled }, retire: {
-            resource.enabled = false
-            resource.retired = true
-        })
+            resource.enable(canEnable)
+        }, isEnabled: { resource.enabled }, retire: resource.retire)
     }
 
-    final class Resource: @unchecked Sendable {
-        var enabled = false
-        var wasEnabled = false
-        var retired = false
+    final class Resource: Sendable {
+        private struct State {
+            var enabled = false
+            var wasEnabled = false
+            var retired = false
+        }
+
+        private let state = Mutex(State())
+
+        var enabled: Bool {
+            get { state.withLock { $0.enabled } }
+            set { state.withLock { $0.enabled = newValue } }
+        }
+        var wasEnabled: Bool { state.withLock { $0.wasEnabled } }
+        var retired: Bool { state.withLock { $0.retired } }
+
+        func enable(_ allowed: Bool) -> Bool {
+            state.withLock {
+                $0.wasEnabled = true
+                $0.enabled = allowed
+            }
+            return allowed
+        }
+
+        func retire() {
+            state.withLock {
+                $0.enabled = false
+                $0.retired = true
+            }
+        }
     }
 }
 
@@ -429,7 +488,7 @@ private extension FnCommandTapPair {
 }
 
 private final class BlockingTapActivation: Sendable {
-    private struct State: @unchecked Sendable {
+    private struct State {
         var loop: CFRunLoop?
         var keyboardCallbacks: FnCommandTapPair.Callbacks?
         var keyboardVerificationCount = 0
@@ -454,11 +513,11 @@ private final class BlockingTapActivation: Sendable {
     var retiredWhileRunLoopWasActive: Bool { state.withLock { $0.retiredWhileRunLoopWasActive } }
     var keyboardVerificationCount: Int { state.withLock { $0.keyboardVerificationCount } }
 
-    func makeResource(_ registration: FnCommandTapPair.Registration, _ loop: CFRunLoop,
+    func makeResource(_ registration: FnCommandTapPair.Registration,
                       _ callbacks: FnCommandTapPair.Callbacks) -> FnCommandTapPair.Resource? {
         let keyboard = registration.kind == .keyboard
         state.withLock {
-            $0.loop = loop
+            $0.loop = CFRunLoopGetCurrent()
             if keyboard { $0.keyboardCallbacks = callbacks }
         }
         return .init(installedMask: registration.mask, enable: {
@@ -479,9 +538,16 @@ private final class BlockingTapActivation: Sendable {
             let running = CFRunLoopCopyCurrentMode(CFRunLoopGetCurrent()) != nil
             let finished = self.state.withLock { state in
                 state.retiredWhileRunLoopWasActive = state.retiredWhileRunLoopWasActive && running
-                if keyboard { state.keyboardEnabled = false } else { state.pointerEnabled = false }
+                if keyboard {
+                    state.keyboardEnabled = false
+                    state.keyboardCallbacks = nil
+                } else {
+                    state.pointerEnabled = false
+                }
                 state.retiredCount += 1
-                return state.retiredCount == 2
+                guard state.retiredCount == 2 else { return false }
+                state.loop = nil
+                return true
             }
             if finished { self.allRetired.signal() }
         })
