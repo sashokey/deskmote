@@ -57,6 +57,24 @@ func internalAndVirtualTransportsAreExcluded(_ transport: String) {
 }
 
 final class NaturalSwitchDeviceMonitorTests: XCTestCase {
+    func testStoppedMonitorIgnoresRetiredIterator() throws {
+        try MainActor.assumeIsolated {
+            let fixture = try NotificationFixture()
+            let monitor = DeviceMonitor(notifications: fixture.notifications)
+            try monitor.start()
+            let retired = fixture.delivery()
+            monitor.stop()
+            try retired(1, [203])
+            XCTAssertEqual(fixture.released, [101, 102, 1, 2])
+            try monitor.start()
+            defer { monitor.stop() }
+            try retired(1, [204])
+            XCTAssertFalse(fixture.released.contains(204))
+            try fixture.deliver(1, objects: [205])
+            XCTAssertTrue(fixture.released.contains(205))
+        }
+    }
+
     func testMissingRunLoopSourceDestroysTheNewPortBeforeRegistering() throws {
         try MainActor.assumeIsolated {
             let fixture = try NotificationFixture()
@@ -64,10 +82,10 @@ final class NaturalSwitchDeviceMonitorTests: XCTestCase {
             let monitor = DeviceMonitor(notifications: fixture.notifications)
             XCTAssertThrowsError(try monitor.start())
             XCTAssertEqual(fixture.sourceReads, 1)
-            XCTAssertEqual(fixture.destroyedPorts, [fixture.port])
+            unsafe XCTAssertEqual(fixture.destroyedPorts, [fixture.port])
             XCTAssertTrue(fixture.registrations.isEmpty)
             monitor.stop()
-            XCTAssertEqual(fixture.destroyedPorts, [fixture.port])
+            unsafe XCTAssertEqual(fixture.destroyedPorts, [fixture.port])
         }
     }
 
@@ -80,7 +98,7 @@ final class NaturalSwitchDeviceMonitorTests: XCTestCase {
             XCTAssertFalse(CFRunLoopContainsSource(CFRunLoopGetMain(), fixture.source, .commonModes))
             XCTAssertEqual(fixture.sourceReads, 1)
             XCTAssertEqual(fixture.released, [101, 1])
-            XCTAssertEqual(fixture.destroyedPorts, [fixture.port])
+            unsafe XCTAssertEqual(fixture.destroyedPorts, [fixture.port])
         }
     }
 
@@ -94,7 +112,7 @@ final class NaturalSwitchDeviceMonitorTests: XCTestCase {
             XCTAssertFalse(CFRunLoopContainsSource(CFRunLoopGetMain(), fixture.source, .commonModes))
             XCTAssertEqual(fixture.sourceReads, 1)
             XCTAssertEqual(fixture.released, [101, 102, 1, 2])
-            XCTAssertEqual(fixture.destroyedPorts, [fixture.port])
+            unsafe XCTAssertEqual(fixture.destroyedPorts, [fixture.port])
         }
     }
 
@@ -125,38 +143,38 @@ final class NaturalSwitchDeviceMonitorTests: XCTestCase {
 }
 
 @MainActor
-private final class NotificationFixture {
-    let port = OpaquePointer(bitPattern: 1)!
+@safe private final class NotificationFixture {
+    let port = unsafe OpaquePointer(bitPattern: 1)!
     let source: CFRunLoopSource
     var sourceReads = 0
     var sourceAvailable = true
     var failedRegistration: String?
     var registrations: [String] = []
     var released: [io_object_t] = []
-    var destroyedPorts: [IONotificationPortRef] = []
+    var destroyedPorts: [IONotificationPortRef] = unsafe []
     private var objects: [io_iterator_t: [io_object_t]] = [1: [101], 2: [102]]
     private var callback: IOServiceMatchingCallback?
     private var context: UnsafeMutableRawPointer?
 
     init() throws {
-        var sourceContext = CFRunLoopSourceContext()
-        sourceContext.perform = { _ in }
-        source = try XCTUnwrap(CFRunLoopSourceCreate(nil, 0, &sourceContext))
+        var sourceContext = unsafe CFRunLoopSourceContext()
+        unsafe sourceContext.perform = { _ in }
+        source = unsafe try XCTUnwrap(CFRunLoopSourceCreate(nil, 0, &sourceContext))
     }
 
     var notifications: DeviceMonitor.Notifications {
-        .init(
-            create: { self.port },
+        unsafe .init(
+            create: { unsafe self.port },
             getSource: { _ in
                 self.sourceReads += 1
                 return self.sourceAvailable ? self.source : nil
             },
-            destroy: { self.destroyedPorts.append($0) },
+            destroy: { unsafe self.destroyedPorts.append($0) },
             register: { _, kind, callback, context in
                 self.registrations.append(kind)
                 if kind == self.failedRegistration { throw TestFailure.unavailable }
-                self.callback = callback
-                self.context = context
+                unsafe self.callback = callback
+                unsafe self.context = context
                 return kind == kIOMatchedNotification ? 1 : 2
             },
             next: { iterator in
@@ -167,8 +185,14 @@ private final class NotificationFixture {
         )
     }
 
+    func delivery() -> (io_iterator_t, [io_object_t]) throws -> Void {
+        { [callback = unsafe callback, context = unsafe context] iterator, objects in
+            self.objects[iterator] = objects
+            unsafe try XCTUnwrap(callback)(context, iterator)
+        }
+    }
+
     func deliver(_ iterator: io_iterator_t, objects: [io_object_t]) throws {
-        self.objects[iterator] = objects
-        try XCTUnwrap(callback)(context, iterator)
+        try delivery()(iterator, objects)
     }
 }

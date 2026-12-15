@@ -36,10 +36,10 @@ private final class InventoryRegressionAX: AccessibilityOperations {
         case kAXSubroleAttribute: return (.success, kAXStandardWindowSubrole as CFString)
         case kAXPositionAttribute:
             var point = CGPoint(x: 10, y: 20)
-            return (.success, AXValueCreate(.cgPoint, &point))
+            return unsafe (.success, AXValueCreate(.cgPoint, &point))
         case kAXSizeAttribute:
             var size = CGSize(width: 500, height: 400)
-            return (.success, AXValueCreate(.cgSize, &size))
+            return unsafe (.success, AXValueCreate(.cgSize, &size))
         default: return (.attributeUnsupported, nil)
         }
     }

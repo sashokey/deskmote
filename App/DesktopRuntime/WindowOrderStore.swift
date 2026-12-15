@@ -204,17 +204,22 @@ final class StripOrderStore: ObservableObject {
     private nonisolated static func bootTimeSeconds() -> Int? {
         var tv = timeval()
         var size = MemoryLayout<timeval>.stride
-        guard sysctlbyname("kern.boottime", &tv, &size, nil, 0) == 0, tv.tv_sec != 0 else { return nil }
+        guard unsafe sysctlbyname("kern.boottime", &tv, &size, nil, 0) == 0,
+              size == MemoryLayout<timeval>.stride, tv.tv_sec != 0 else { return nil }
         return Int(tv.tv_sec)
     }
 
     private nonisolated static func bootSessionUUID() -> UUID? {
-        var buffer = [CChar](repeating: 0, count: 37)
-        var size = buffer.count
-        let status = buffer.withUnsafeMutableBytes { sysctlbyname("kern.bootsessionuuid", $0.baseAddress, &size, nil, 0) }
-        guard status == 0, size == buffer.count else { return nil }
-        let string = String(decoding: buffer.dropLast().map { UInt8(bitPattern: $0) }, as: UTF8.self)
-        return UUID(uuidString: string)
+        var bytes = [UInt8](repeating: 0, count: 37)
+        var size = bytes.count
+        guard unsafe sysctlbyname("kern.bootsessionuuid", &bytes, &size, nil, 0) == 0,
+              size == bytes.count else { return nil }
+        return bootSessionUUID(bytes: bytes)
+    }
+
+    nonisolated static func bootSessionUUID(bytes: [UInt8]) -> UUID? {
+        guard bytes.count == 37, bytes.last == 0, !bytes.dropLast().contains(0) else { return nil }
+        return UUID(uuidString: String(decoding: bytes.dropLast(), as: UTF8.self))
     }
 
     private nonisolated static func elapsedTime() -> TimeInterval {

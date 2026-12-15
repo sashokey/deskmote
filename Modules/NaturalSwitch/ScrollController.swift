@@ -3,7 +3,7 @@ import Darwin
 import CoreFoundation
 
 @MainActor
-final class ScrollController: ScrollControlling {
+@safe final class ScrollController: ScrollControlling {
     @MainActor
     struct Preferences {
         let read: () -> CFPropertyList?
@@ -25,26 +25,26 @@ final class ScrollController: ScrollControlling {
     private let preferences: Preferences
 
     init(path: String = "/System/Library/PrivateFrameworks/PreferencePanesSupport.framework/PreferencePanesSupport") throws {
-        guard let library = dlopen(path, RTLD_NOW | RTLD_LOCAL) else { throw NaturalSwitchError.unavailableAPI }
-        guard let read = dlsym(library, "swipeScrollDirection"), let write = dlsym(library, "setSwipeScrollDirection") else {
-            dlclose(library)
+        guard let library = unsafe dlopen(path, RTLD_NOW | RTLD_LOCAL) else { throw NaturalSwitchError.unavailableAPI }
+        guard let read = unsafe dlsym(library, "swipeScrollDirection"), let write = unsafe dlsym(library, "setSwipeScrollDirection") else {
+            unsafe dlclose(library)
             throw NaturalSwitchError.unavailableAPI
         }
-        self.library = library
+        unsafe self.library = library
         preferences = .system
-        getter = unsafeBitCast(read, to: (@convention(c) () -> Bool).self)
-        setter = unsafeBitCast(write, to: (@convention(c) (Bool) -> Void).self)
+        getter = unsafe unsafeBitCast(read, to: (@convention(c) () -> Bool).self)
+        setter = unsafe unsafeBitCast(write, to: (@convention(c) (Bool) -> Void).self)
     }
 
     init(getter: @escaping () -> Bool, setter: @escaping (Bool) -> Void, preferences: Preferences) {
-        library = nil
+        unsafe library = nil
         self.getter = getter
         self.setter = setter
         self.preferences = preferences
     }
 
     isolated deinit {
-        if let library { dlclose(library) }
+        if let library = unsafe library { unsafe dlclose(library) }
     }
 
     func isNatural() throws -> Bool {

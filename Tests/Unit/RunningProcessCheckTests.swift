@@ -4,6 +4,16 @@ import Synchronization
 import XCTest
 
 final class ProcessLivenessTests: XCTestCase {
+    func testProcessStartRequiresAnEntireRecord() {
+        var record = unsafe kinfo_proc()
+        unsafe record.kp_proc.p_starttime.tv_sec = 17
+        let capacity = unsafe MemoryLayout<kinfo_proc>.stride
+        for size in [0, 1, capacity - 1, capacity + 1] {
+            unsafe XCTAssertNil(ProcessLiveness.startTime(in: record, byteCount: size))
+        }
+        unsafe XCTAssertEqual(ProcessLiveness.startTime(in: record, byteCount: capacity)?.tv_sec, 17)
+    }
+
 
     func testInvalidPIDsAreNeverPassedThroughAsAlive() {
         XCTAssertFalse(ProcessLiveness.isAlive(pid: 0))
@@ -195,24 +205,12 @@ final class ProcessLivenessTests: XCTestCase {
         XCTAssertTrue(ProcessLiveness.isAlive(pid: pid))
     }
 
-    func testReapedChildProcessIsDead() {
-        var pid: pid_t = 0
-        let argv: [UnsafeMutablePointer<CChar>?] = [
-            strdup("/usr/bin/true"),
-            nil,
-        ]
-        let envp: [UnsafeMutablePointer<CChar>?] = [nil]
-        defer {
-            argv.compactMap { $0 }.forEach { free($0) }
-            envp.compactMap { $0 }.forEach { free($0) }
-        }
-        let spawnResult = posix_spawn(&pid, "/usr/bin/true", nil, nil, argv, envp)
-        XCTAssertEqual(spawnResult, 0, "posix_spawn of /usr/bin/true should succeed")
-
-        var status: Int32 = 0
-        let waitResult = waitpid(pid, &status, 0)
-        XCTAssertEqual(waitResult, pid, "waitpid should reap the child")
-
-        XCTAssertFalse(ProcessLiveness.isAlive(pid: pid))
+    func testReapedChildProcessIsDead() throws {
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try child.run()
+        child.waitUntilExit()
+        XCTAssertEqual(child.terminationStatus, 0)
+        XCTAssertFalse(ProcessLiveness.isAlive(pid: child.processIdentifier))
     }
 }

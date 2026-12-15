@@ -86,7 +86,7 @@ struct PinnedFileReference: Sendable {
 
     func destination() -> URL? {
         var info = stat()
-        guard lstat(url.path, &info) == -1, errno == ENOENT else { return nil }
+        guard unsafe lstat(url.path, &info) == -1, errno == ENOENT else { return nil }
         var stale = false
         guard let resolved = try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],
                                       relativeTo: nil, bookmarkDataIsStale: &stale),
@@ -870,8 +870,8 @@ private final class AppsMenuSpotlightQuery {
             guard !Task.isCancelled else { return nil }
             let url = entry.url.standardizedFileURL.resolvingSymlinksInPath()
             var value: Unmanaged<CFTypeRef>?
-            let succeeded = CFURLCopyResourcePropertyForKey(url as CFURL, key, &value, nil)
-            let hidden = value?.takeRetainedValue()
+            let succeeded = unsafe CFURLCopyResourcePropertyForKey(url as CFURL, key, &value, nil)
+            let hidden = unsafe value?.takeRetainedValue()
             guard succeeded else {
                 if !FileManager.default.fileExists(atPath: url.path) { continue }
                 return nil

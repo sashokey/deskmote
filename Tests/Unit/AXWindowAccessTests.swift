@@ -471,7 +471,7 @@ private enum MalformedAXValue {
         case .number: return NSNumber(value: 1)
         case .point:
             var point = CGPoint(x: 10, y: 20)
-            return AXValueCreate(.cgPoint, &point)!
+            return unsafe AXValueCreate(.cgPoint, &point)!
         case .text: return "not an element" as CFString
         case .null: return kCFNull
         }
@@ -547,20 +547,20 @@ private final class BatchedInventoryFixture: AccessibilityOperations {
         XCTAssertEqual(Set(attributes), windowAttributes)
         defer { afterBatchRead() }
         return (.success, attributes.map { attribute in
-            if var error = fieldErrors[attribute] { return AXValueCreate(.axError, &error)! }
+            if var error = fieldErrors[attribute] { return unsafe AXValueCreate(.axError, &error)! }
             if let value = fieldValues[attribute] { return value.rawValue }
             switch attribute {
             case kAXTitleAttribute:
                 if var titleError = failure.title {
-                    return AXValueCreate(.axError, &titleError)!
+                    return unsafe AXValueCreate(.axError, &titleError)!
                 }
                 return "Batched title" as CFString
             case kAXPositionAttribute:
                 var point = CGPoint(x: 30, y: 70)
-                return AXValueCreate(.cgPoint, &point)!
+                return unsafe AXValueCreate(.cgPoint, &point)!
             case kAXSizeAttribute:
                 var size = CGSize(width: 800, height: 600)
-                return AXValueCreate(.cgSize, &size)!
+                return unsafe AXValueCreate(.cgSize, &size)!
             case kAXRoleAttribute where nullRole:
                 return kCFNull
             default:

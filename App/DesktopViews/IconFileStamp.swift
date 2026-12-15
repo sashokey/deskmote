@@ -13,9 +13,9 @@ struct AppIconStamp: Equatable, Sendable {
 
     static func stamp(atPath path: String) -> AppIconStamp? {
         var bundle = stat()
-        guard stat(path, &bundle) == 0 else { return nil }
+        guard unsafe stat(path, &bundle) == 0 else { return nil }
         var infoPlist = stat()
-        let infoPlistExists = stat(path + "/Contents/Info.plist", &infoPlist) == 0
+        let infoPlistExists = unsafe stat(path + "/Contents/Info.plist", &infoPlist) == 0
         return AppIconStamp(
             bundleInode: bundle.st_ino,
             bundleChangeSeconds: bundle.st_ctimespec.tv_sec,

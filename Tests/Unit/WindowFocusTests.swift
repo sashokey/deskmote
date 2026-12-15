@@ -4,6 +4,16 @@ import Synchronization
 import XCTest
 
 final class WindowFocusTests: XCTestCase {
+    func testFocusRecordHasNativeFieldWidthsAndOffsets() {
+        let bytes = SkyLightWindowFocus.eventRecord(windowID: 0x12345678)
+        XCTAssertEqual(bytes.count, 256)
+        XCTAssertEqual([bytes[4], bytes[8], bytes[58]], [248, 1, 16])
+        XCTAssertEqual(Array(bytes[60..<64]), [120, 86, 52, 18])
+        let coordinate: [UInt8] = [0, 0, 0, 0, 128, 79, 18, 65]
+        XCTAssertEqual(Array(bytes[32..<48]), coordinate + coordinate)
+        XCTAssertTrue(bytes[64...].allSatisfy { $0 == 0 })
+    }
+
     func testRestoreReturnsTheExactNativeFocusAlreadyVerifiedByTheCommand() throws {
         for capturedStatus: WindowStatus in [.minimized, .inactive] {
             let desktop = BehaviorDesktop()

@@ -5,6 +5,15 @@ import XCTest
 
 @MainActor
 final class WindowOrderingTests: XCTestCase {
+    func testBootSessionRequiresOneTerminatedUUID() {
+        let uuid = "441C16F6-9280-465F-A5A4-E84517A3994D"
+        let bytes = Array(uuid.utf8)
+        XCTAssertEqual(StripOrderStore.bootSessionUUID(bytes: bytes + [0]), UUID(uuidString: uuid))
+        for invalid in [[], bytes, bytes + [1], bytes + [0, 0], Array(repeating: 0, count: 37)] {
+            XCTAssertNil(StripOrderStore.bootSessionUUID(bytes: invalid))
+        }
+    }
+
     private var defaults: UserDefaults!
     private var suite: String!
     private var clock = Date(timeIntervalSince1970: 100)
@@ -24,7 +33,7 @@ final class WindowOrderingTests: XCTestCase {
     }
 
     private func makeStore(boot: Int = 1, legacyBoot: Int? = nil, hasBootSession: Bool = true) -> StripOrderStore {
-        let session = UUID(uuidString: String(format: "00000000-0000-0000-0000-%012d", boot))
+        let session = UUID(uuidString: "00000000-0000-0000-0000-" + (String(repeating: "0", count: 12) + String(boot)).suffix(12))
         return StripOrderStore(defaults: defaults, now: { [unowned self] in self.clock.addingTimeInterval(self.wallClockOffset) },
                                bootTimeProvider: { legacyBoot ?? boot }, bootSessionProvider: { hasBootSession ? session : nil },
                                elapsed: { [unowned self] in self.clock.timeIntervalSince1970 })
@@ -179,7 +188,7 @@ final class WindowOrderingTests: XCTestCase {
     func testNativeBootSessionIdentityIsUsedByDefaultStore() throws {
         var buffer = [CChar](repeating: 0, count: 37)
         var size = buffer.count
-        let status = buffer.withUnsafeMutableBytes { sysctlbyname("kern.bootsessionuuid", $0.baseAddress, &size, nil, 0) }
+        let status = buffer.withUnsafeMutableBytes { unsafe sysctlbyname("kern.bootsessionuuid", $0.baseAddress, &size, nil, 0) }
         let queryError = errno
         try XCTSkipIf(status != 0, "Native boot-session sysctl unavailable (errno \(queryError)).")
         let decoded = String(decoding: buffer.prefix(36).map { UInt8(bitPattern: $0) }, as: UTF8.self)

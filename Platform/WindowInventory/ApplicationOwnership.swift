@@ -95,15 +95,15 @@ struct ApplicationOwnership: Sendable {
     ) -> String? {
         guard pid > 0, !identifier.isEmpty else { return nil }
         var code: SecCode?
-        guard SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid: pid] as CFDictionary, [], &code) == errSecSuccess,
+        guard unsafe SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid: pid] as CFDictionary, [], &code) == errSecSuccess,
               let code else { return nil }
         var requirement: SecRequirement?
-        guard SecRequirementCreateWithString("anchor apple generic" as CFString, [], &requirement) == errSecSuccess,
+        guard unsafe SecRequirementCreateWithString("anchor apple generic" as CFString, [], &requirement) == errSecSuccess,
               let requirement, validate(code, .noNetworkAccess, requirement) == errSecSuccess else { return nil }
         var staticCode: SecStaticCode?
-        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode else { return nil }
+        guard unsafe SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode else { return nil }
         var information: CFDictionary?
-        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
+        guard unsafe SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
               let information = information as? [String: Any],
               information[kSecCodeInfoIdentifier as String] as? String == identifier,
               let team = information[kSecCodeInfoTeamIdentifier as String] as? String, !team.isEmpty else { return nil }

@@ -192,13 +192,13 @@ final class TaskbarContentView: NSView {
     }
 
     fileprivate func replaceBackgroundSurface(_ replace: () -> Void) {
-        let originalWindow = window
+        let originalWindow = attachedWindow
         replacingBackgroundSurface = true
         replace()
         replacingBackgroundSurface = false
         needsLayout = true
-        if window === originalWindow {
-            leadingSlot?.update(bounds, window)
+        if attachedWindow === originalWindow {
+            leadingSlot?.update(bounds, attachedWindow)
         } else {
             updateWindowContext()
         }
@@ -208,14 +208,14 @@ final class TaskbarContentView: NSView {
         let center = NotificationCenter.default
         pointerGeometryObservers.forEach(center.removeObserver)
         pointerGeometryObservers.removeAll()
-        if let window {
+        if let window = attachedWindow {
             pointerGeometryObservers = [NSWindow.didMoveNotification, NSWindow.didResizeNotification].map { name in
                 center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated { self?.clearButtonPointers() }
                 }
             }
         }
-        leadingSlot?.update(bounds, window)
+        leadingSlot?.update(bounds, attachedWindow)
     }
 
     private func clearButtonPointers() {
@@ -248,7 +248,7 @@ final class TaskbarContentView: NSView {
         ))
         leadingSlot = slot
         addSubview(slot.view)
-        slot.update(bounds, window)
+        slot.update(bounds, attachedWindow)
         needsLayout = true
     }
 
@@ -331,7 +331,7 @@ final class TaskbarContentView: NSView {
         }
         deferredPresentationLayout = false
         lastLayoutBounds = bounds
-        if !replacingBackgroundSurface { leadingSlot?.update(bounds, window) }
+        if !replacingBackgroundSurface { leadingSlot?.update(bounds, attachedWindow) }
         let groupLookup = groupsByID
         if measuredLayoutGroups == nil {
             let font = NSFont.systemFont(ofSize: TaskbarMetrics.fontSize)
@@ -443,7 +443,7 @@ final class TaskbarContentView: NSView {
             return
         }
         windowList.updateTitles(windows: liveWindows)
-        if let screen = window?.screen ?? NSScreen.main {
+        if let screen = attachedWindow?.screen ?? NSScreen.main {
             popup.updateFrame(listFrame(anchor: anchor, contentSize: windowList.frame.size, screen: screen))
         }
     }
@@ -545,7 +545,7 @@ final class TaskbarContentView: NSView {
     }
 
     private func listFrame(anchor: CGRect, contentSize: CGSize, screen: NSScreen) -> CGRect {
-        let screenAnchor = window.map { $0.convertToScreen(convert(anchor, to: nil)) } ?? anchor
+        let screenAnchor = attachedWindow.map { $0.convertToScreen(convert(anchor, to: nil)) } ?? anchor
         return TaskbarPopupGeometry.frame(anchor: screenAnchor, contentSize: contentSize, screen: screen.frame)
     }
 
@@ -555,7 +555,7 @@ final class TaskbarContentView: NSView {
 
     private func showWindowList(group: TaskbarGroupPresentation, anchor: CGRect, openedByClick: Bool = false) {
         guard canUseWindowActions(), openedByClick || !hasExplicitPopup,
-              let screen = window?.screen ?? NSScreen.main,
+              let screen = attachedWindow?.screen ?? NSScreen.main,
               admitWindowList(openedByClick) else { return }
         cancelDismiss()
         if openedByClick {
@@ -582,7 +582,7 @@ final class TaskbarContentView: NSView {
             return self.windowList === view && self.popup.isPresented
         }
         let frame = listFrame(anchor: anchor, contentSize: view.frame.size, screen: screen)
-        popup.present(content: view, frame: frame, anchorWindow: window)
+        popup.present(content: view, frame: frame, anchorWindow: attachedWindow)
         listOpenedByClick = openedByClick
         if openedByClick { popup.makeKey() }
         windowList = view

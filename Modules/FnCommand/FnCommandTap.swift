@@ -20,10 +20,10 @@ final class FnCommandTapPair: Sendable {
         let runLoopModes: [RunLoop.Mode]
     }
 
-    struct Callbacks: Sendable {
+    @safe struct Callbacks: Sendable {
         let event: CGEventTapCallBack
         let owner: any AnyObject & Sendable
-        var context: UnsafeMutableRawPointer { Unmanaged.passUnretained(owner as AnyObject).toOpaque() }
+        var context: UnsafeMutableRawPointer { unsafe Unmanaged.passUnretained(owner as AnyObject).toOpaque() }
         let mayRegister: @Sendable () -> Bool
         let onInvalidation: @Sendable () -> Void
     }
@@ -223,16 +223,16 @@ private final class Worker: Sendable {
         }
         guard let activation = pair.prepare(create: { registration in
             guard !isCancelled else { return nil }
-            let callbacks = FnCommandTapPair.Callbacks(
+            let callbacks = unsafe FnCommandTapPair.Callbacks(
                 event: registration.kind == .keyboard ? Self.keyboardCallback : Self.pointerCallback,
                 owner: self, mayRegister: { !self.isCancelled },
                 onInvalidation: { [weak self] in self?.interrupt() }
             )
             return makeResource(registration, callbacks)
         }) else { return }
-        var context = CFRunLoopSourceContext()
-        context.perform = { _ in }
-        guard let control = CFRunLoopSourceCreate(nil, 0, &context) else { return }
+        var context = unsafe CFRunLoopSourceContext()
+        unsafe context.perform = { _ in }
+        guard let control = unsafe CFRunLoopSourceCreate(nil, 0, &context) else { return }
         CFRunLoopAddSource(loop, control, .defaultMode)
         defer { CFRunLoopSourceInvalidate(control) }
         CFRunLoopPerformBlock(loop, CFRunLoopMode.defaultMode.rawValue) { self.beginActivation(activation) }
@@ -316,17 +316,17 @@ private final class Worker: Sendable {
     }
 
     private static let keyboardCallback: CGEventTapCallBack = { _, type, event, context in
-        if let context {
-            Unmanaged<Worker>.fromOpaque(context).takeUnretainedValue().receiveKeyboard(type, event: event)
+        if let context = unsafe context {
+            unsafe Unmanaged<Worker>.fromOpaque(context).takeUnretainedValue().receiveKeyboard(type, event: event)
         }
-        return Unmanaged.passUnretained(event)
+        return unsafe Unmanaged.passUnretained(event)
     }
 
     private static let pointerCallback: CGEventTapCallBack = { _, type, event, context in
-        if let context {
-            Unmanaged<Worker>.fromOpaque(context).takeUnretainedValue().receivePointer(type)
+        if let context = unsafe context {
+            unsafe Unmanaged<Worker>.fromOpaque(context).takeUnretainedValue().receivePointer(type)
         }
-        return Unmanaged.passUnretained(event)
+        return unsafe Unmanaged.passUnretained(event)
     }
 
     private func receiveKeyboard(_ type: CGEventType, event: CGEvent) {
@@ -369,7 +369,7 @@ private final class Worker: Sendable {
     static func makeQuartzResource(_ registration: FnCommandTapPair.Registration,
                                    _ callbacks: FnCommandTapPair.Callbacks) -> FnCommandTapPair.Resource? {
         guard let before = Self.installedTaps(), callbacks.mayRegister(),
-              let port = CGEvent.tapCreate(
+              let port = unsafe CGEvent.tapCreate(
                   tap: registration.location, place: registration.placement, options: registration.options,
                   eventsOfInterest: registration.mask,
                   callback: callbacks.event, userInfo: callbacks.context
@@ -400,12 +400,12 @@ private final class Worker: Sendable {
 
     private static func installedTaps() -> [CGEventTapInformation]? {
         var count: UInt32 = 0
-        guard CGGetEventTapList(0, nil, &count) == .success else { return nil }
+        guard unsafe CGGetEventTapList(0, nil, &count) == .success else { return nil }
         for _ in 0..<3 {
             let (capacity, overflow) = count.addingReportingOverflow(8)
             guard !overflow else { return nil }
             var taps = Array(repeating: CGEventTapInformation(), count: Int(capacity))
-            guard CGGetEventTapList(capacity, &taps, &count) == .success else { return nil }
+            guard unsafe CGGetEventTapList(capacity, &taps, &count) == .success else { return nil }
             if count < capacity { return Array(taps.prefix(Int(count))) }
         }
         return nil
@@ -452,7 +452,7 @@ private final class QuartzTapPort: Sendable {
 }
 
 private enum PortInvalidation {
-    private struct Handler: Sendable {
+    @safe private struct Handler: Sendable {
         let original: CFMachPortInvalidationCallBack?
         let notify: @Sendable () -> Void
     }
@@ -460,17 +460,17 @@ private enum PortInvalidation {
     private static let handlers = Mutex<[ObjectIdentifier: Handler]>([:])
     private static let callback: CFMachPortInvalidationCallBack = { port, context in
         guard let port, let handler = handlers.withLock({ $0.removeValue(forKey: ObjectIdentifier(port)) }) else { return }
-        handler.original?(port, context)
+        unsafe handler.original?(port, context)
         handler.notify()
     }
 
     static func observe(_ port: CFMachPort, notify: @escaping @Sendable () -> Void) -> Bool {
         let identifier = ObjectIdentifier(port)
-        let original = CFMachPortGetInvalidationCallBack(port)
-        handlers.withLock { $0[identifier] = Handler(original: original, notify: notify) }
-        CFMachPortSetInvalidationCallBack(port, callback)
-        if let installed = CFMachPortGetInvalidationCallBack(port),
-           unsafeBitCast(installed, to: UInt.self) == unsafeBitCast(callback, to: UInt.self) { return true }
+        let original = unsafe CFMachPortGetInvalidationCallBack(port)
+        handlers.withLock { $0[identifier] = unsafe Handler(original: original, notify: notify) }
+        unsafe CFMachPortSetInvalidationCallBack(port, callback)
+        if let installed = unsafe CFMachPortGetInvalidationCallBack(port),
+           unsafe unsafeBitCast(installed, to: UInt.self) == unsafeBitCast(callback, to: UInt.self) { return true }
         _ = handlers.withLock { $0.removeValue(forKey: identifier) }
         return false
     }

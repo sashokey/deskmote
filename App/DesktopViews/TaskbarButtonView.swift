@@ -32,17 +32,17 @@ struct TaskbarPointerPosition {
     private var windowFrame: NSRect?
 
     mutating func receive(_ event: NSEvent, in view: NSView, tracking: NSTrackingArea?) -> Bool {
-        guard event.windowNumber == (view.window?.windowNumber ?? 0),
+        guard event.windowNumber == (view.attachedWindow?.windowNumber ?? 0),
               event.timestamp >= timestamp, event.timestamp >= validSince else { return false }
         if event.type != .mouseMoved, let area = event.trackingArea, area !== tracking { return false }
         timestamp = event.timestamp
         point = event.type == .mouseExited ? nil : event.locationInWindow
-        windowFrame = view.window?.frame
+        windowFrame = view.attachedWindow?.frame
         return true
     }
 
     func isInside(_ view: NSView) -> Bool {
-        guard let point, !view.isHiddenOrHasHiddenAncestor, view.window?.frame == windowFrame else { return false }
+        guard let point, !view.isHiddenOrHasHiddenAncestor, view.attachedWindow?.frame == windowFrame else { return false }
         return view.isMousePoint(view.convert(point, from: nil), in: view.visibleRect)
     }
 
@@ -52,7 +52,7 @@ struct TaskbarPointerPosition {
     }
 
     mutating func rebase(in view: NSView, to newFrame: NSRect) -> Bool {
-        guard let point, let windowFrame, view.window?.frame == windowFrame, newFrame.size == windowFrame.size else {
+        guard let point, let windowFrame, view.attachedWindow?.frame == windowFrame, newFrame.size == windowFrame.size else {
             clear()
             return false
         }
@@ -234,11 +234,11 @@ final class TaskbarButtonView: NSButton {
         clearPointer()
     }
 
-    var acceptsDelayedHover: Bool { window == nil || pointer.isInside(self) }
+    var acceptsDelayedHover: Bool { attachedWindow == nil || pointer.isInside(self) }
 
     private func receivePointer(_ event: NSEvent) {
         guard pointer.receive(event, in: self, tracking: tracking) else { return }
-        let inside = window == nil ? event.type != .mouseExited : pointer.isInside(self)
+        let inside = attachedWindow == nil ? event.type != .mouseExited : pointer.isInside(self)
         guard !inside || acceptPointerEntry(event.timestamp) else { return }
         let wasHovered = hovered
         setHovered(inside)

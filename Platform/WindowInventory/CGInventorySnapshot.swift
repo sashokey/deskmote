@@ -311,29 +311,29 @@ enum NativeWindowParentReader {
     private typealias WindowID = @convention(c) (CFTypeRef) -> UInt32
 
     private static let functions: (Connection, Query, CopyWindows, Advance, WindowID, WindowID)? = {
-        guard WindowPlatformABI.isValidated, let library = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY) else { return nil }
-        guard let connection = dlsym(library, "SLSMainConnectionID"),
-              let query = dlsym(library, "SLSWindowQueryWindows"),
-              let copy = dlsym(library, "SLSWindowQueryResultCopyWindows"),
-              let advance = dlsym(library, "SLSWindowIteratorAdvance"),
-              let windowID = dlsym(library, "SLSWindowIteratorGetWindowID"),
-              let parentID = dlsym(library, "SLSWindowIteratorGetParentID") else {
-            dlclose(library)
+        guard WindowPlatformABI.isValidated, let library = unsafe dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY) else { return nil }
+        guard let connection = unsafe dlsym(library, "SLSMainConnectionID"),
+              let query = unsafe dlsym(library, "SLSWindowQueryWindows"),
+              let copy = unsafe dlsym(library, "SLSWindowQueryResultCopyWindows"),
+              let advance = unsafe dlsym(library, "SLSWindowIteratorAdvance"),
+              let windowID = unsafe dlsym(library, "SLSWindowIteratorGetWindowID"),
+              let parentID = unsafe dlsym(library, "SLSWindowIteratorGetParentID") else {
+            unsafe dlclose(library)
             return nil
         }
-        return (unsafeBitCast(connection, to: Connection.self), unsafeBitCast(query, to: Query.self),
+        return unsafe (unsafeBitCast(connection, to: Connection.self), unsafeBitCast(query, to: Query.self),
                 unsafeBitCast(copy, to: CopyWindows.self), unsafeBitCast(advance, to: Advance.self),
                 unsafeBitCast(windowID, to: WindowID.self), unsafeBitCast(parentID, to: WindowID.self))
     }()
 
     static func parents(for ids: Set<CGWindowID>) -> [CGWindowID: CGWindowID] {
-        guard !ids.isEmpty, let (connection, query, copy, advance, windowID, parentID) = functions else { return [:] }
+        guard !ids.isEmpty, let (connection, query, copy, advance, windowID, parentID) = unsafe functions else { return [:] }
         let ordered = ids.sorted()
         var parents: [CGWindowID: CGWindowID] = [:]
         for start in stride(from: 0, to: ordered.count, by: 1024) {
             let batch = Array(ordered[start..<min(start + 1024, ordered.count)])
-            guard let result = query(connection(), batch.map { NSNumber(value: $0) } as CFArray, Int32(batch.count))?.takeRetainedValue(),
-                  let iterator = copy(result)?.takeRetainedValue() else { continue }
+            guard let result = unsafe query(connection(), batch.map { NSNumber(value: $0) } as CFArray, Int32(batch.count))?.takeRetainedValue(),
+                  let iterator = unsafe copy(result)?.takeRetainedValue() else { continue }
             var count = 0
             while count < batch.count, advance(iterator) {
                 count += 1

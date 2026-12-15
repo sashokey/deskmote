@@ -71,14 +71,14 @@ private final class AppsPopupViewport: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard phase != .closing else { return nil }
-        let local = convert(point, from: superview)
+        let local = convert(point, from: parentView)
         guard bounds.contains(local), appsView.frame.contains(local) else { return nil }
         return super.hitTest(point)
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil { stopFrameUpdates() }
+        if attachedWindow == nil { stopFrameUpdates() }
     }
 
     func updateFrame(_ frame: CGRect) {
@@ -147,7 +147,7 @@ private final class AppsPopupViewport: NSView {
         let initial = openingFraction
         phase = .closing
         setAccessibilityHidden(true)
-        window?.makeFirstResponder(nil)
+        attachedWindow?.makeFirstResponder(nil)
         applyFrame()
         let fractions: [CGFloat] = [0, 0.009, 0.042, 0.112, 0.234, 0.414, 0.70, 1]
         let motion = CAKeyframeAnimation(keyPath: "transform.translation.y")
@@ -168,7 +168,7 @@ private final class AppsPopupViewport: NSView {
         viewportFrame.size.height += bottomInset
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if let window, window.frame != viewportFrame {
+        if let window = attachedWindow, window.frame != viewportFrame {
             appsView.clearPointer()
             window.setFrame(viewportFrame, display: false)
         }
@@ -250,7 +250,7 @@ final class AppsPopupController {
 
     private static func isToggleEvent(_ event: NSEvent, anchorWindow: NSWindow?, toggle: NSControl?) -> Bool {
         guard let anchorWindow, event.window === anchorWindow,
-              let toggle, let parent = toggle.superview, toggle.window === anchorWindow else { return false }
+              let toggle, let parent = toggle.parentView, toggle.attachedWindow === anchorWindow else { return false }
         return toggle.hitTest(parent.convert(event.locationInWindow, from: nil)) != nil
     }
 

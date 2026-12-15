@@ -81,7 +81,7 @@ enum FileCreatorTests {
                 }
 
                 target.withLock { $0 = actionTarget }
-                _ = finder.perform(action, with: item)
+                _ = unsafe finder.perform(action, with: item)
                 target.withLock { $0 = menuTarget }
                 actionReturned.signal()
 
@@ -115,7 +115,7 @@ enum FileCreatorTests {
                 var fileExistedAtCleanup = false
                 let outcome = FileCreator.createTextDocument(in: directory) { descriptor in
                     var info = stat()
-                    let isTextFile = fstat(descriptor, &info) == 0 && info.st_mode & S_IFMT == S_IFREG
+                    let isTextFile = unsafe fstat(descriptor, &info) == 0 && info.st_mode & S_IFMT == S_IFREG
                     let result = close(descriptor)
                     guard isTextFile else { return result }
                     cleanupCalls += 1
@@ -143,7 +143,7 @@ enum FileCreatorTests {
             var directoryCleanupFailed = false
             let outcome = FileCreator.createTextDocument(in: directory) { descriptor in
                 var info = stat()
-                let isDirectory = fstat(descriptor, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
+                let isDirectory = unsafe fstat(descriptor, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
                 let result = close(descriptor)
                 guard result == 0 else { return result }
                 guard isDirectory else {
@@ -268,7 +268,7 @@ enum FileCreatorTests {
                       let action = item.action else {
                     throw Failure("Finder menu did not provide a text document action")
                 }
-                _ = finder.perform(action, with: item)
+                _ = unsafe finder.perform(action, with: item)
                 queue.sync {}
                 queue.sync {}
                 try expect(submissions.withLock { $0 } == 1, "Finder must submit once for \(outcome)")
@@ -323,11 +323,11 @@ enum FileCreatorTests {
     }
 
     private static func aclText(_ file: URL) throws -> String {
-        guard let acl = acl_get_file(file.path, ACL_TYPE_EXTENDED) else { throw Failure("Could not read file ACL") }
-        defer { acl_free(UnsafeMutableRawPointer(acl)) }
-        guard let text = acl_to_text(acl, nil) else { throw Failure("Could not format file ACL") }
-        defer { acl_free(text) }
-        return String(cString: text)
+        guard let acl = unsafe acl_get_file(file.path, ACL_TYPE_EXTENDED) else { throw Failure("Could not read file ACL") }
+        defer { unsafe acl_free(UnsafeMutableRawPointer(acl)) }
+        guard let text = unsafe acl_to_text(acl, nil) else { throw Failure("Could not format file ACL") }
+        defer { unsafe acl_free(text) }
+        return unsafe String(cString: text)
     }
 
     private static func fixtureDirectory(_ name: String, in parent: URL) throws -> URL {

@@ -54,8 +54,8 @@ struct NativeWindowSystem: WindowSystemAccess {
     }
     func windowDescriptions(for ids: [CGWindowID]) -> [[String: Any]]? {
         guard !ids.isEmpty else { return [] }
-        var values = ids.map { UnsafeRawPointer(bitPattern: UInt($0)) }
-        guard let array = values.withUnsafeMutableBufferPointer({ CFArrayCreate(nil, $0.baseAddress, $0.count, nil) }) else { return nil }
+        var values = unsafe ids.map { unsafe UnsafeRawPointer(bitPattern: UInt($0)) }
+        guard let array = values.withUnsafeMutableBufferPointer({ unsafe CFArrayCreate(nil, $0.baseAddress, $0.count, nil) }) else { return nil }
         return CGWindowListCreateDescriptionFromArray(array) as? [[String: Any]]
     }
 }

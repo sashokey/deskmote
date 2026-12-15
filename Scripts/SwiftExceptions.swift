@@ -4,7 +4,6 @@ import SwiftSyntax
 
 private let reviewed: [String: Set<String>] = [
     "Platform/Accessibility/AXWindowAccess.swift": ["@unchecked Sendable struct AXElementKey"],
-    "Platform/CoreGraphics/WindowSpaceReaders.swift": ["nonisolated(unsafe) enum SpaceNativeReader.let library"],
     "Tests/Unit/AppsMenuViewTests.swift": [
         "@unchecked Sendable class AppsMenuViewTests.class RunningFixture",
         "@unchecked Sendable class AppsMenuViewTests.class CountedNotifications"

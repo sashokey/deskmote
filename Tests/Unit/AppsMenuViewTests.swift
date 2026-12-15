@@ -265,7 +265,7 @@ final class AppsMenuViewTests: XCTestCase {
     }
 
     func testDraggingPinnedTileOverAClippedSlotCancelsReorder() async throws {
-        let fixture = try makeCatalog(names: (0..<12).map { String(format: "App %02d", $0) })
+        let fixture = try makeCatalog(names: (0..<12).map { "App " + String(("00" + String($0)).suffix(2)) })
         defer { fixture.cleanUp() }
         fixture.store.installedApplications().forEach(fixture.store.pin)
         let order = fixture.store.pins.map(\.id)
@@ -389,7 +389,7 @@ final class AppsMenuViewTests: XCTestCase {
 
     func testRetainedAccessibilityElementCannotLaunchInReopenedMenu() async throws {
         var opened: [URL] = []
-        let names = (0..<70).map { String(format: "Fixture %03d", $0) }
+        let names = (0..<70).map { "Fixture " + String(("00" + String($0)).suffix(3)) }
         let fixture = try makeCatalog(names: names, openApplication: { url, _ in opened.append(url) })
         defer { fixture.cleanUp() }
         let app = try XCTUnwrap(fixture.store.installedApplications().first { $0.name == names[0] })
@@ -399,7 +399,7 @@ final class AppsMenuViewTests: XCTestCase {
                                 frame: frame, store: fixture.store) { dismissals += 1 }
         try await waitForButton(app.name, in: view)
         view.prepareForPresentation(size: frame.size)
-        let host = try XCTUnwrap(catalogButton(app.id, in: view)?.superview)
+        let host = try XCTUnwrap(catalogButton(app.id, in: view)?.parentView)
         func lastElement() throws -> NSAccessibilityElement {
             try XCTUnwrap(host.accessibilityChildren()?.compactMap { $0 as? NSAccessibilityElement }
                 .first { $0.accessibilityLabel() == names.last })
@@ -545,7 +545,7 @@ final class AppsMenuViewTests: XCTestCase {
         let c = try XCTUnwrap(button(apps[2].name, in: fixture.view))
         let fixed = try XCTUnwrap(button(fixture.finder.name, in: fixture.view))
         let scroll = try XCTUnwrap(a.enclosingScrollView)
-        let footer = try XCTUnwrap(scroll.superview)
+        let footer = try XCTUnwrap(scroll.parentView)
 
         func assertCenters(_ x: CGFloat, _ z: CGFloat, _ f: CGFloat, line: UInt = #line) {
             XCTAssertEqual(footer.convert(a.bounds, from: a).midX, x, accuracy: 0.01, line: line)
@@ -575,7 +575,7 @@ final class AppsMenuViewTests: XCTestCase {
         let document = try XCTUnwrap(scroll.documentView)
         let intersection = b.frame.intersection(c.frame)
         XCTAssertFalse(intersection.isEmpty)
-        let point = document.convert(CGPoint(x: intersection.midX, y: intersection.midY), to: document.superview)
+        let point = document.convert(CGPoint(x: intersection.midX, y: intersection.midY), to: document.parentView)
         XCTAssertTrue(document.hitTest(point) === c)
         fixture.clock.step(0.16)
         assertCenters(298, 390, 252)
@@ -609,7 +609,7 @@ final class AppsMenuViewTests: XCTestCase {
         let fixture = footerFixture(apps)
         defer { fixture.panel.close() }
         let a = try XCTUnwrap(button(apps[0].name, in: fixture.view))
-        let footer = try XCTUnwrap(a.enclosingScrollView?.superview)
+        let footer = try XCTUnwrap(a.enclosingScrollView?.parentView)
         let y = footer.convert(a.bounds, from: a).midY
         let point = CGPoint(x: 296, y: y)
         let windowPoint = footer.convert(point, to: nil)
@@ -622,7 +622,7 @@ final class AppsMenuViewTests: XCTestCase {
         fixture.view.refreshRunningApps()
         fixture.clock.step(0.08)
         XCTAssertFalse(CGRect(x: 298, y: y - 25, width: 46, height: 50).contains(point))
-        let hit = a.hitTest(footer.convert(point, to: a.superview))
+        let hit = a.hitTest(footer.convert(point, to: a.parentView))
         XCTAssertTrue(hit === a)
 
         let tooltip = try XCTUnwrap(descendants(of: fixture.view, as: NSTextField.self).first {
@@ -647,7 +647,7 @@ final class AppsMenuViewTests: XCTestCase {
         let a = try XCTUnwrap(button(apps[0].name, in: fixture.view))
         let c = try XCTUnwrap(button(apps[2].name, in: fixture.view))
         let finder = try XCTUnwrap(button(fixture.finder.name, in: fixture.view))
-        let footer = try XCTUnwrap(a.enclosingScrollView?.superview)
+        let footer = try XCTUnwrap(a.enclosingScrollView?.parentView)
         func frames() -> [CGRect] { [a, c, finder].map { footer.convert($0.bounds, from: $0) } }
         let original = frames()
         fixture.inventory.running.remove(at: 1)
@@ -673,7 +673,7 @@ final class AppsMenuViewTests: XCTestCase {
         fixture.inventory.running.insert(apps[1], at: 1)
         fixture.view.refreshRunningApps()
         XCTAssertEqual(frames(), intermediate)
-        XCTAssertNil(exit.superview)
+        XCTAssertNil(exit.parentView)
         fixture.clock.step(0.16, run: 0)
         XCTAssertEqual(frames(), intermediate)
         fixture.clock.step(0.16)
@@ -720,7 +720,7 @@ final class AppsMenuViewTests: XCTestCase {
         let viewport = scroll.documentVisibleRect
         let outside = CGPoint(x: viewport.minX - 2, y: a.frame.midY)
         XCTAssertTrue(a.frame.contains(outside))
-        let outsideInFooter = document.convert(outside, to: scroll.superview)
+        let outsideInFooter = document.convert(outside, to: scroll.parentView)
         XCTAssertFalse(scroll.hitTest(outsideInFooter) === a)
         fixture.clock.step(0.16)
         XCTAssertEqual(clip.bounds.origin.x, 40, accuracy: 0.01)
@@ -736,7 +736,7 @@ final class AppsMenuViewTests: XCTestCase {
         XCTAssertTrue(scroll.documentView === document)
         XCTAssertTrue(button(fixture.finder.name, in: fixture.view) === finder)
         XCTAssertNil(finder.enclosingScrollView)
-        let footer = try XCTUnwrap(scroll.superview)
+        let footer = try XCTUnwrap(scroll.parentView)
         XCTAssertEqual(footer.convert(a.bounds, from: a).midX, 238, accuracy: 0.01)
     }
 
@@ -751,7 +751,7 @@ final class AppsMenuViewTests: XCTestCase {
         let a = try XCTUnwrap(button(apps[0].name, in: view))
         let c = try XCTUnwrap(button(apps[2].name, in: view))
         let finder = try XCTUnwrap(button(fixture.finder.name, in: view))
-        let footer = try XCTUnwrap(a.enclosingScrollView?.superview)
+        let footer = try XCTUnwrap(a.enclosingScrollView?.parentView)
 
         XCTAssertEqual(clock.starts, 0)
         inventory.running.remove(at: 1)
@@ -1010,7 +1010,7 @@ final class AppsMenuViewTests: XCTestCase {
         view.refreshRunningApps()
         XCTAssertNil(try appearance(fixtures[3]))
         let remaining = try XCTUnwrap(button(fixtures[3].name, in: view))
-        let footer = try XCTUnwrap(remaining.enclosingScrollView?.superview)
+        let footer = try XCTUnwrap(remaining.enclosingScrollView?.parentView)
         XCTAssertTrue(footer.subviews.compactMap { $0 as? NSImageView }.isEmpty)
         XCTAssertNil(button(fixtures[2].name, in: view))
 
@@ -1242,7 +1242,7 @@ final class AppsMenuViewTests: XCTestCase {
                 fixture.clock.drain()
                 fixture.clock.drain()
                 XCTAssertEqual(fixture.panel.makeKeyCalls, 1)
-                XCTAssertTrue(fixture.view.window === fixture.panel)
+                XCTAssertTrue(fixture.view.attachedWindow === fixture.panel)
                 let editor = try XCTUnwrap(search.currentEditor())
                 XCTAssertTrue(fixture.panel.firstResponder === editor)
                 XCTAssertNil(button(target.name, in: fixture.view))
@@ -1379,7 +1379,7 @@ final class AppsMenuViewTests: XCTestCase {
         let first = try XCTUnwrap(button(fixtures[0].name, in: view))
         let scroll = try XCTUnwrap(first.enclosingScrollView)
         let document = try XCTUnwrap(scroll.documentView)
-        let footer = try XCTUnwrap(scroll.superview)
+        let footer = try XCTUnwrap(scroll.parentView)
         let clip = scroll.contentView
         clip.scroll(to: CGPoint(x: 20, y: 0))
         scroll.reflectScrolledClipView(clip)
@@ -1392,7 +1392,7 @@ final class AppsMenuViewTests: XCTestCase {
         running.removeFirst()
         view.refreshRunningApps()
         XCTAssertNil(button(fixtures[0].name, in: view))
-        XCTAssertNil(first.superview)
+        XCTAssertNil(first.parentView)
         let departing = try XCTUnwrap(exitImages().first)
         XCTAssertEqual(departing.frame, formerClip)
         XCTAssertFalse(departing.isAccessibilityElement())
@@ -1401,7 +1401,7 @@ final class AppsMenuViewTests: XCTestCase {
 
         running.insert(fixtures[0], at: 0)
         view.refreshRunningApps()
-        XCTAssertNil(departing.superview)
+        XCTAssertNil(departing.parentView)
         XCTAssertNotNil(button(fixtures[0].name, in: view))
         running = [fixtures[0]]
         view.refreshRunningApps()
@@ -1515,7 +1515,7 @@ final class AppsMenuViewTests: XCTestCase {
             }
         }
         func hoverEvent(_ kind: NSEvent.EventType) throws -> NSEvent {
-            try XCTUnwrap(NSEvent.enterExitEvent(with: kind, location: window.pointer, modifierFlags: [],
+            try XCTUnwrap(unsafe NSEvent.enterExitEvent(with: kind, location: window.pointer, modifierFlags: [],
                                                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
                                                 eventNumber: 1, trackingNumber: 1, userData: nil))
         }
@@ -1551,7 +1551,7 @@ final class AppsMenuViewTests: XCTestCase {
         let running = try XCTUnwrap(button("Running Fixture", in: view))
         let icon = try XCTUnwrap(running.subviews.compactMap { $0 as? NSImageView }.first)
         let pinnedIcon = try XCTUnwrap(pinned.subviews.compactMap { $0 as? NSImageView }.first)
-        let footer = try XCTUnwrap(running.enclosingScrollView?.superview)
+        let footer = try XCTUnwrap(running.enclosingScrollView?.parentView)
         let deadline = ContinuousClock.now + .seconds(1)
         while icon.image == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertNotNil(icon.image)
@@ -1564,7 +1564,7 @@ final class AppsMenuViewTests: XCTestCase {
             view.appearance = NSAppearance(named: appearance)
             let pixelsWide = Int(footer.bounds.width) * scale
             let pixelsHigh = Int(footer.bounds.height) * scale
-            let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixelsWide, pixelsHigh: pixelsHigh,
+            let bitmap = try XCTUnwrap(unsafe NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixelsWide, pixelsHigh: pixelsHigh,
                                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
             bitmap.size = footer.bounds.size
@@ -1625,7 +1625,7 @@ final class AppsMenuViewTests: XCTestCase {
         func hasHover(_ button: NSButton) -> Bool { hoverGlass(in: button) != nil }
         let scroll = try XCTUnwrap(first.enclosingScrollView)
         let pointer = first.convert(CGPoint(x: first.bounds.midX, y: first.bounds.midY), to: nil)
-        let enter = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: pointer, modifierFlags: [],
+        let enter = try XCTUnwrap(unsafe NSEvent.enterExitEvent(with: .mouseEntered, location: pointer, modifierFlags: [],
                                                         timestamp: ProcessInfo.processInfo.systemUptime + 2, windowNumber: window.windowNumber, context: nil,
                                                         eventNumber: 1, trackingNumber: 1, userData: nil))
         first.mouseEntered(with: enter)
@@ -1639,12 +1639,12 @@ final class AppsMenuViewTests: XCTestCase {
         XCTAssertTrue(hasHover(second))
 
         let outside = CGPoint(x: -1, y: -1)
-        let staleExit = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseExited, location: outside, modifierFlags: [],
+        let staleExit = try XCTUnwrap(unsafe NSEvent.enterExitEvent(with: .mouseExited, location: outside, modifierFlags: [],
             timestamp: ProcessInfo.processInfo.systemUptime + 1, windowNumber: window.windowNumber, context: nil,
             eventNumber: 2, trackingNumber: 1, userData: nil))
         first.mouseExited(with: staleExit)
         XCTAssertTrue(hasHover(second))
-        let exit = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseExited, location: outside, modifierFlags: [],
+        let exit = try XCTUnwrap(unsafe NSEvent.enterExitEvent(with: .mouseExited, location: outside, modifierFlags: [],
             timestamp: ProcessInfo.processInfo.systemUptime + 3, windowNumber: window.windowNumber, context: nil,
             eventNumber: 3, trackingNumber: 1, userData: nil))
         second.mouseExited(with: exit)
@@ -1702,10 +1702,10 @@ final class AppsMenuViewTests: XCTestCase {
 
     private func checkNativeViewModeHeader(_ popup: NSPopUpButton, mode: AppsMenuCatalogMode,
                                            title: String, width: Int, scale: Int) throws -> NSTextField {
-        let header = try XCTUnwrap(popup.superview)
+        let header = try XCTUnwrap(popup.parentView)
         let labels = header.subviews.compactMap { $0 as? NSTextField }
         let heading = try XCTUnwrap(labels.first { $0.stringValue == "All" })
-        let host = mode == .category ? header : try XCTUnwrap(header.superview)
+        let host = mode == .category ? header : try XCTUnwrap(header.parentView)
         let children = try XCTUnwrap(host.accessibilityChildren())
         XCTAssertFalse(labels.contains { $0.stringValue == "View:" })
         if mode != .category {
@@ -1748,7 +1748,7 @@ final class AppsMenuViewTests: XCTestCase {
                                         scale: Int) throws {
         header.layoutSubtreeIfNeeded()
         let region = CGRect(x: 0, y: 0, width: ceil(header.bounds.width), height: 26)
-        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(region.width) * scale,
+        let bitmap = try XCTUnwrap(unsafe NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(region.width) * scale,
             pixelsHigh: Int(region.height) * scale, bitsPerSample: 8, samplesPerPixel: 4,
             hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
         bitmap.size = region.size
@@ -1812,7 +1812,7 @@ final class AppsMenuViewTests: XCTestCase {
     }
 
     func testLargeCatalogRendersIconsOnlyNearTheViewport() async throws {
-        let names = (0..<180).map { String(format: "Test App %03d", $0) }
+        let names = (0..<180).map { "Test App " + String(("00" + String($0)).suffix(3)) }
         let fixture = try makeCatalog(names: names)
         defer { fixture.cleanUp() }
         let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem, frame: CGRect(x: 0, y: 0, width: 642, height: 676), store: fixture.store) {}
@@ -1836,7 +1836,7 @@ final class AppsMenuViewTests: XCTestCase {
     }
 
     func testExpandingAndPinningKeepTheExistingAllRows() async throws {
-        let names = (0..<30).map { String(format: "Test App %02d", $0) }
+        let names = (0..<30).map { "Test App " + String(("00" + String($0)).suffix(2)) }
         let fixture = try makeCatalog(names: names)
         defer { fixture.cleanUp() }
         fixture.store.installedApplications().suffix(16).forEach(fixture.store.pin)
@@ -1869,7 +1869,7 @@ final class AppsMenuViewTests: XCTestCase {
 
     #if DESKMOTE_APPS_TEST_HOOKS
     func testAllModesPrepareBeforeTheFirstSwitch() async throws {
-        let names = (0..<180).map { String(format: "Test App %03d", $0) }
+        let names = (0..<180).map { "Test App " + String(("00" + String($0)).suffix(3)) }
         let fixture = try makeCatalog(names: names)
         defer { fixture.cleanUp() }
         let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem, frame: CGRect(x: 0, y: 0, width: 642, height: 676), store: fixture.store) {}
@@ -1924,7 +1924,7 @@ final class AppsMenuViewTests: XCTestCase {
 
     #if DESKMOTE_APPS_TEST_HOOKS
     func testListGridSwitchFixtureTiming() async throws {
-        let names = (0..<180).map { String(format: "Catalog Fixture %03d", $0) }
+        let names = (0..<180).map { "Catalog Fixture " + String(("00" + String($0)).suffix(3)) }
         for scale in [1.0, 2.0] as [CGFloat] {
             let fixture = try makeCatalog(names: names, readIcon: { _ in NSImage(size: CGSize(width: 64, height: 64)) })
             defer { fixture.cleanUp() }
@@ -1963,7 +1963,7 @@ final class AppsMenuViewTests: XCTestCase {
     #endif
 
     func testListGridKeepsOneAllHostAndBoundsMaterializedRows() async throws {
-        let names = (0..<90).map { String(format: "Catalog App %03d", $0) }
+        let names = (0..<90).map { "Catalog App " + String(("00" + String($0)).suffix(3)) }
         var opened: [URL] = []
         let fixture = try makeCatalog(names: names, openApplication: { url, _ in opened.append(url) })
         defer { fixture.cleanUp() }
@@ -1981,15 +1981,15 @@ final class AppsMenuViewTests: XCTestCase {
         panel.contentView = view
         let deadline = ContinuousClock.now + .seconds(2)
         while catalogButton(first.id, in: view) == nil, ContinuousClock.now < deadline { await Task.yield() }
-        let listHost = try XCTUnwrap(catalogButton(first.id, in: view)?.superview)
+        let listHost = try XCTUnwrap(catalogButton(first.id, in: view)?.parentView)
         let pinned = try XCTUnwrap(descendants(of: view, as: NSButton.self).first {
             $0.identifier?.rawValue == "pin-\(pin.id)"
         })
         try selectMode(.grid, in: modePopup(in: view))
         XCTAssertEqual(try modePopup(in: view).titleOfSelectedItem, "Grid")
-        let gridHost = try XCTUnwrap(catalogButton(first.id, in: view)?.superview)
+        let gridHost = try XCTUnwrap(catalogButton(first.id, in: view)?.parentView)
         XCTAssertTrue(listHost === gridHost)
-        XCTAssertTrue(pinned.superview != nil)
+        XCTAssertTrue(pinned.parentView != nil)
         XCTAssertLessThan(gridHost.subviews.compactMap { $0 as? NSButton }.count, names.count)
         XCTAssertNil(catalogButton(last.id, in: view))
 
@@ -2003,7 +2003,7 @@ final class AppsMenuViewTests: XCTestCase {
     }
 
     func testReusedRowIgnoresPriorIconAndRoutesCurrentAction() async throws {
-        let names = (0..<90).map { String(format: "Catalog App %03d", $0) }
+        let names = (0..<90).map { "Catalog App " + String(("00" + String($0)).suffix(3)) }
         let artwork = NSImage(size: CGSize(width: 64, height: 64))
         var delayed: CheckedContinuation<NSImage, Never>?
         let awaitingOld = MainActorFixture(true)
@@ -2036,7 +2036,7 @@ final class AppsMenuViewTests: XCTestCase {
         let application = try XCTUnwrap(fixture.store.installedApplications().first { $0.name == current.title })
         XCTAssertNotEqual(application.name, names[0])
         XCTAssertEqual(current.accessibilityLabel(), application.name)
-        XCTAssertNil(oldIcon.superview)
+        XCTAssertNil(oldIcon.parentView)
         let imageView = try XCTUnwrap(current.subviews.compactMap { $0 as? NSImageView }.first)
         let iconDeadline = ContinuousClock.now + .seconds(2)
         while imageView.image == nil, ContinuousClock.now < iconDeadline { await Task.yield() }
@@ -2069,7 +2069,7 @@ final class AppsMenuViewTests: XCTestCase {
     }
 
     func testRetainedAccessibilityItemKeepsItsTargetWhenAControlIsReused() async throws {
-        let names = (0..<90).map { String(format: "Catalog App %03d", $0) }
+        let names = (0..<90).map { "Catalog App " + String(("00" + String($0)).suffix(3)) }
         var opened: [URL] = []
         let fixture = try makeCatalog(names: names, openApplication: { url, _ in opened.append(url) })
         defer { fixture.cleanUp() }
@@ -2077,7 +2077,7 @@ final class AppsMenuViewTests: XCTestCase {
         let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem, frame: CGRect(x: 0, y: 0, width: 642, height: 676), store: fixture.store) {}
         try await waitForButton(first.name, in: view)
         let original = try XCTUnwrap(catalogButton(first.id, in: view))
-        let host = try XCTUnwrap(original.superview)
+        let host = try XCTUnwrap(original.parentView)
         func firstAccessibilityItem() -> AnyObject? {
             host.accessibilityChildren()?.first { item in
                 if let button = item as? NSButton { return button.accessibilityLabel() == first.name }
@@ -2117,7 +2117,7 @@ final class AppsMenuViewTests: XCTestCase {
         XCTAssertTrue(snapshot.allUnavailable)
         XCTAssertEqual(snapshot.all?.map(\.id), [application.id])
         let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem, frame: CGRect(x: 0, y: 0, width: 642, height: 676), store: failing) {}
-        let host = try XCTUnwrap(catalogButton(application.id, in: view)?.superview)
+        let host = try XCTUnwrap(catalogButton(application.id, in: view)?.parentView)
         let accessible = (host.accessibilityChildren() ?? []).compactMap { item -> String? in
             if let text = item as? NSTextField { return text.stringValue }
             if let button = item as? NSButton { return button.accessibilityLabel() }
@@ -2218,13 +2218,13 @@ final class AppsMenuViewTests: XCTestCase {
         XCTAssertEqual(retina.representations.first?.pixelsWide, 76)
 
         panel.contentView = NSView(frame: frame)
-        XCTAssertNil(icon.window)
+        XCTAssertNil(icon.attachedWindow)
         icon.viewDidChangeBackingProperties()
         icon.viewDidChangeEffectiveAppearance()
         XCTAssertTrue(icon.image === retina)
 
         panel.contentView = view
-        XCTAssertTrue(icon.window === panel)
+        XCTAssertTrue(icon.attachedWindow === panel)
         XCTAssertTrue(icon.image === retina)
 
         panel.simulatedBackingScale = 1
@@ -2240,7 +2240,7 @@ final class AppsMenuViewTests: XCTestCase {
     }
 
     func testPinnedExpansionRelayoutsAllImmediatelyAndFadesOnlyRevealedTiles() async throws {
-        let names = (0..<20).map { String(format: "Test App %02d", $0) }
+        let names = (0..<20).map { "Test App " + String(("00" + String($0)).suffix(2)) }
         let fixture = try makeCatalog(names: names)
         defer { fixture.cleanUp() }
         fixture.store.installedApplications().prefix(16).forEach(fixture.store.pin)
@@ -2253,7 +2253,7 @@ final class AppsMenuViewTests: XCTestCase {
         panel.contentView = view
         try await waitForButton("Test App 00", in: view)
         let first = try XCTUnwrap(fixture.store.installedApplications().first { $0.name == "Test App 00" })
-        let all = try XCTUnwrap(catalogButton(first.id, in: view)?.superview)
+        let all = try XCTUnwrap(catalogButton(first.id, in: view)?.parentView)
         let initial = all.frame.minY
 
         try XCTUnwrap(button("Show all", in: view)).performClick(nil)
@@ -2269,7 +2269,7 @@ final class AppsMenuViewTests: XCTestCase {
         try XCTUnwrap(button("Show less", in: view)).performClick(nil)
         XCTAssertEqual(all.frame.minY, initial)
         XCTAssertNil(all.layer?.animation(forKey: "apps-catalog-move"))
-        XCTAssertNil(revealed.superview?.superview)
+        XCTAssertNil(revealed.parentView?.parentView)
         XCTAssertFalse(panel.isVisible)
     }
 
@@ -2297,7 +2297,7 @@ final class AppsMenuViewTests: XCTestCase {
         })
         let pin = try XCTUnwrap(tile.layer?.animation(forKey: "apps-pin-fade"))
         XCTAssertEqual(pin.duration, 0.35, accuracy: 0.001)
-        XCTAssertNil(tile.superview?.layer?.animation(forKey: "apps-catalog-fade"))
+        XCTAssertNil(tile.parentView?.layer?.animation(forKey: "apps-catalog-fade"))
         try choose("Unpin", from: tile)
         XCTAssertTrue(fixture.store.pins.isEmpty)
         XCTAssertFalse(tile.isEnabled)
@@ -2353,10 +2353,10 @@ final class AppsMenuViewTests: XCTestCase {
         panel.contentView = view
         try await waitForButton("Café Viewer", in: view)
         let originalRow = try XCTUnwrap(button("Café Viewer", in: view))
-        let host = try XCTUnwrap(originalRow.superview)
+        let host = try XCTUnwrap(originalRow.parentView)
         let list = try modePopup(in: view)
         XCTAssertFalse(list.pullsDown)
-        XCTAssertTrue(list.window === panel)
+        XCTAssertTrue(list.attachedWindow === panel)
         XCTAssertEqual(list.itemTitles, ["Category", "Grid", "List"])
         XCTAssertEqual(list.itemArray.filter { $0.state == .on }.map(\.title), ["List"])
         XCTAssertEqual(list.titleOfSelectedItem, "List")
@@ -2374,7 +2374,7 @@ final class AppsMenuViewTests: XCTestCase {
         XCTAssertEqual(grid.itemArray.filter { $0.state == .on }.map(\.title), ["Grid"])
         let gridTile = try XCTUnwrap(button("Café Viewer", in: view))
         XCTAssertFalse(originalRow === gridTile)
-        XCTAssertTrue(gridTile.superview === host)
+        XCTAssertTrue(gridTile.parentView === host)
 
         #if DESKMOTE_APPS_TEST_HOOKS
         let beforeSameMode = view.catalogClipReconciliationCount
@@ -2432,7 +2432,7 @@ final class AppsMenuViewTests: XCTestCase {
         view.layoutSubtreeIfNeeded()
         let fresh = try modePopup(in: view)
         let list = try XCTUnwrap(button("Calculator", in: view))
-        XCTAssertNil(original.window)
+        XCTAssertNil(original.attachedWindow)
         XCTAssertFalse(original === fresh)
         #if DESKMOTE_APPS_TEST_HOOKS
         let beforeReplay = view.catalogClipReconciliationCount
@@ -2465,7 +2465,7 @@ final class AppsMenuViewTests: XCTestCase {
         view.prepareForPresentation(size: frame.size)
         panel.contentView = view
         let original = try modePopup(in: view)
-        let header = try XCTUnwrap(original.superview)
+        let header = try XCTUnwrap(original.parentView)
         let old = try modeItem(.list, in: original)
         view.stopMenuActions()
         panel.contentView = nil
@@ -2476,8 +2476,8 @@ final class AppsMenuViewTests: XCTestCase {
         view.prepareForPresentation(size: frame.size)
         panel.contentView = view
         let reopened = try modePopup(in: view)
-        XCTAssertTrue(reopened.superview === header)
-        XCTAssertTrue(reopened.window === panel)
+        XCTAssertTrue(reopened.parentView === header)
+        XCTAssertTrue(reopened.attachedWindow === panel)
         XCTAssertEqual(reopened.titleOfSelectedItem, "Grid")
         try replayMode(old)
         XCTAssertEqual(fixture.defaults.string(forKey: "deskmote.appsMenu.catalogMode"), "grid")
@@ -2487,14 +2487,14 @@ final class AppsMenuViewTests: XCTestCase {
 
         let beforeFolder = try modeItem(.category, in: reopened)
         try XCTUnwrap(viewWithIdentifier("pin-\(folder)", in: view) as? NSButton).performClick(nil)
-        XCTAssertNil(reopened.window)
+        XCTAssertNil(reopened.attachedWindow)
         XCTAssertNil(viewWithIdentifier("mode", in: view))
         #if DESKMOTE_APPS_TEST_HOOKS
         let beforeFolderClose = view.catalogClipReconciliationCount
         #endif
         try closeModeTestFolder(in: view, panel: panel)
         let restored = try modePopup(in: view)
-        XCTAssertTrue(restored.superview === header)
+        XCTAssertTrue(restored.parentView === header)
         XCTAssertEqual(restored.titleOfSelectedItem, "Grid")
         try replayMode(beforeFolder)
         XCTAssertEqual(fixture.defaults.string(forKey: "deskmote.appsMenu.catalogMode"), "grid")
@@ -2545,7 +2545,7 @@ final class AppsMenuViewTests: XCTestCase {
         var cancellations = 0
         tracking.onCancel = {
             cancellations += 1
-            XCTAssertTrue(original.window === panel, "Cancel tracking before detaching the native control")
+            XCTAssertTrue(original.attachedWindow === panel, "Cancel tracking before detaching the native control")
             do { try self.replayMode(old) } catch { XCTFail("Retired item could not be replayed: \(error)") }
             XCTAssertEqual(fixture.store.catalogMode, .list)
         }
@@ -2556,13 +2556,13 @@ final class AppsMenuViewTests: XCTestCase {
         now += .seconds(6)
         view.presentedOpeningFinished()
         let deadline = ContinuousClock.now + .seconds(3)
-        while original.window != nil, ContinuousClock.now < deadline {
+        while original.attachedWindow != nil, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
 
         XCTAssertEqual(fixture.store.catalogSnapshot?.all?.first?.url, renamed)
         XCTAssertEqual(cancellations, 1)
-        XCTAssertNil(original.window)
+        XCTAssertNil(original.attachedWindow)
         let fresh = try modePopup(in: view)
         XCTAssertEqual(fresh.titleOfSelectedItem, "List")
         try replayMode(old)
@@ -2604,7 +2604,7 @@ final class AppsMenuViewTests: XCTestCase {
         search.stringValue = "cafe"
         view.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))
         XCTAssertEqual(cancellations, 1)
-        XCTAssertNil(original.window)
+        XCTAssertNil(original.attachedWindow)
         XCTAssertNil(viewWithIdentifier("mode", in: view))
         XCTAssertTrue(panel.firstResponder === searchFocus)
         search.stringValue = ""
@@ -2620,12 +2620,12 @@ final class AppsMenuViewTests: XCTestCase {
         while !fixture.store.pins.contains(where: { $0.applicationIDs == [another.id] }),
               ContinuousClock.now < deadline { await Task.yield() }
         XCTAssertTrue(fixture.store.pins.contains { $0.applicationIDs == [another.id] })
-        XCTAssertNil(beforePin.window)
+        XCTAssertNil(beforePin.attachedWindow)
 
         let beforeFolder = try modePopup(in: view)
         try XCTUnwrap(viewWithIdentifier("pin-\(folder)", in: view) as? NSButton).performClick(nil)
         XCTAssertNotNil(viewWithIdentifier("folder-title", in: view))
-        XCTAssertNil(beforeFolder.window)
+        XCTAssertNil(beforeFolder.attachedWindow)
         try closeModeTestFolder(in: view, panel: panel)
         try replayMode(stale)
         XCTAssertEqual(fixture.store.catalogMode, .list)
@@ -2647,8 +2647,8 @@ final class AppsMenuViewTests: XCTestCase {
     private func closeModeTestFolder(in view: AppsMenuView, panel: NSPanel) throws {
         let surface = try XCTUnwrap(view.contentView)
         let point = CGPoint(x: 16, y: surface.bounds.midY)
-        let hit = try XCTUnwrap(surface.hitTest(surface.convert(point, to: surface.superview)))
-        XCTAssertTrue(hit.superview === surface, "Outside click hit \(hit)")
+        let hit = try XCTUnwrap(surface.hitTest(surface.convert(point, to: surface.parentView)))
+        XCTAssertTrue(hit.parentView === surface, "Outside click hit \(hit)")
         let event = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: surface.convert(point, to: nil),
             modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil,
             eventNumber: 0, clickCount: 1, pressure: 1))
@@ -2739,7 +2739,7 @@ final class AppsMenuViewTests: XCTestCase {
     }
 
     func testEquivalentSearchResetsScrollWithoutReplacingRows() async throws {
-        let fixture = try makeCatalog(names: (0..<32).map { String(format: "Sample App %02d", $0) })
+        let fixture = try makeCatalog(names: (0..<32).map { "Sample App " + String(("00" + String($0)).suffix(2)) })
         defer { fixture.cleanUp() }
         let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem, frame: CGRect(x: 0, y: 0, width: 642, height: 676), store: fixture.store) {}
         try await waitForButton("Sample App 00", in: view)
@@ -2977,7 +2977,7 @@ final class AppsMenuViewTests: XCTestCase {
         let search = try XCTUnwrap(descendants(of: view, as: NSSearchField.self).first)
         XCTAssertTrue(panel.makeFirstResponder(search))
         let scale: CGFloat = 2
-        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(search.bounds.width * scale),
+        let bitmap = try XCTUnwrap(unsafe NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(search.bounds.width * scale),
                                                    pixelsHigh: Int(search.bounds.height * scale), bitsPerSample: 8,
                                                    samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                                    colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
@@ -3034,7 +3034,7 @@ final class AppsMenuViewTests: XCTestCase {
         for scale in [1, 2] {
             let width = Int(back.bounds.width) * scale
             let height = Int(back.bounds.height) * scale
-            let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+            let bitmap = try XCTUnwrap(unsafe NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
                                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
             bitmap.size = back.bounds.size
@@ -3088,12 +3088,12 @@ final class AppsMenuViewTests: XCTestCase {
         XCTAssertEqual((arrow.frame.minX + caption.maxX) / 2, back.bounds.midX)
 
         panel.pointer = back.convert(CGPoint(x: back.bounds.midX, y: back.bounds.midY), to: nil)
-        let event = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: panel.pointer, modifierFlags: [],
+        let event = try XCTUnwrap(unsafe NSEvent.enterExitEvent(with: .mouseEntered, location: panel.pointer, modifierFlags: [],
                                                         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
                                                         eventNumber: 1, trackingNumber: 1, userData: nil))
         back.mouseEntered(with: event)
         let glass = try XCTUnwrap(hoverGlass(in: back))
-        let hover = try XCTUnwrap(glass.superview)
+        let hover = try XCTUnwrap(glass.parentView)
         XCTAssertEqual(glass.frame, back.bounds)
         let hoverDepth = try XCTUnwrap(back.subviews.firstIndex { $0 === hover })
         XCTAssertLessThan(hoverDepth, try XCTUnwrap(back.subviews.firstIndex { $0 === arrow }))
@@ -3102,7 +3102,7 @@ final class AppsMenuViewTests: XCTestCase {
         for scale in [1, 2] {
             let width = Int(arrow.bounds.width) * scale
             let height = Int(arrow.bounds.height) * scale
-            let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+            let bitmap = try XCTUnwrap(unsafe NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
                                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
             bitmap.size = arrow.bounds.size
@@ -3139,7 +3139,7 @@ final class AppsMenuViewTests: XCTestCase {
             let all = try XCTUnwrap(labels.first { $0.stringValue == "All" })
             XCTAssertEqual(pinned.frame.minY, 31)
             let scroller = try XCTUnwrap(all.enclosingScrollView)
-            let allHeader = try XCTUnwrap(all.superview)
+            let allHeader = try XCTUnwrap(all.parentView)
             XCTAssertEqual(allHeader.convert(allHeader.bounds, to: scroller.documentView).minY, entry.allY)
             XCTAssertEqual(all.frame.minY, 2)
             let toggle = ["Show all", "Show less"].first { button($0, in: view) != nil }
@@ -3177,7 +3177,7 @@ final class AppsMenuViewTests: XCTestCase {
         XCTAssertEqual(heading.frame.height, 40)
         XCTAssertEqual(label.frame.minX, 12)
         panel.pointer = heading.convert(CGPoint(x: heading.bounds.midX, y: heading.bounds.midY), to: nil)
-        let event = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: panel.pointer, modifierFlags: [],
+        let event = try XCTUnwrap(unsafe NSEvent.enterExitEvent(with: .mouseEntered, location: panel.pointer, modifierFlags: [],
                                                         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
                                                         eventNumber: 1, trackingNumber: 1, userData: nil))
         heading.mouseEntered(with: event)
@@ -3198,14 +3198,14 @@ final class AppsMenuViewTests: XCTestCase {
         try await waitForButton("Apple", in: view)
         let row = try XCTUnwrap(button("Apple", in: view))
         panel.pointer = row.convert(CGPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil)
-        let event = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: panel.pointer, modifierFlags: [],
+        let event = try XCTUnwrap(unsafe NSEvent.enterExitEvent(with: .mouseEntered, location: panel.pointer, modifierFlags: [],
                                                         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
                                                         eventNumber: 1, trackingNumber: 1, userData: nil))
         row.mouseEntered(with: event)
         let glass = try XCTUnwrap(hoverGlass(in: row))
         XCTAssertEqual(glass.frame, row.bounds)
         XCTAssertEqual(glass.style, view.style)
-        let fade = try XCTUnwrap(glass.superview?.layer?.animation(forKey: "apps-hover-opacity") as? CABasicAnimation)
+        let fade = try XCTUnwrap(glass.parentView?.layer?.animation(forKey: "apps-hover-opacity") as? CABasicAnimation)
         XCTAssertEqual((fade.fromValue as? NSNumber)?.doubleValue, 0)
         XCTAssertEqual((fade.toValue as? NSNumber)?.doubleValue, 1)
         XCTAssertGreaterThan(fade.duration, 0)
@@ -3228,16 +3228,16 @@ final class AppsMenuViewTests: XCTestCase {
         let icon = try XCTUnwrap(pin.subviews.compactMap { $0 as? NSImageView }.first)
         XCTAssertEqual(pin.frame, CGRect(x: 33, y: 64, width: 96, height: 84))
         XCTAssertEqual(selection.cornerRadius, 4)
-        XCTAssertEqual(icon.convert(icon.bounds, to: pin.superview).midX, 81)
-        XCTAssertEqual(icon.convert(icon.bounds, to: pin.superview).minY, 73)
+        XCTAssertEqual(icon.convert(icon.bounds, to: pin.parentView).midX, 81)
+        XCTAssertEqual(icon.convert(icon.bounds, to: pin.parentView).minY, 73)
         window.pointer = pin.convert(CGPoint(x: pin.bounds.midX, y: pin.bounds.midY), to: nil)
-        let event = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: window.pointer, modifierFlags: [],
+        let event = try XCTUnwrap(unsafe NSEvent.enterExitEvent(with: .mouseEntered, location: window.pointer, modifierFlags: [],
                                                         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
                                                         eventNumber: 1, trackingNumber: 1, userData: nil))
         pin.mouseEntered(with: event)
         let glass = try XCTUnwrap(hoverGlass(in: pin))
-        let decoration = try XCTUnwrap(glass.superview)
-        XCTAssertTrue(decoration.superview === pin)
+        let decoration = try XCTUnwrap(glass.parentView)
+        XCTAssertTrue(decoration.parentView === pin)
         XCTAssertEqual(decoration.frame, pin.bounds)
         XCTAssertEqual(glass.frame, decoration.bounds)
         XCTAssertEqual(glass.cornerRadius, 4)

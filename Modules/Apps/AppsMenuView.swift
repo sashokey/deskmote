@@ -96,7 +96,7 @@ private final class AppsAllViewport {
             } else {
                 button = bind(item, old?.button)
             }
-            if button.superview == nil { document.addSubview(button) }
+            if button.parentView == nil { document.addSubview(button) }
             let binding = Binding(item: item, button: button)
             mounted[item.identifier] = binding
             next.append(binding)
@@ -339,12 +339,12 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
         runningMenu.invalidate()
         clearPointer()
         footer.stopObserving()
-        if window == nil {
+        if attachedWindow == nil {
             invalidateCatalogModeControl()
             footer.resetPresentation(settle: true)
         }
-        if window != nil { restoreMountedCatalogModeControl() }
-        guard window != nil, !catalogDeferredUntilFrame else {
+        if attachedWindow != nil { restoreMountedCatalogModeControl() }
+        guard attachedWindow != nil, !catalogDeferredUntilFrame else {
             refreshHover()
             return
         }
@@ -436,7 +436,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     }
 
     func presentedFirstFrame() {
-        guard catalogDeferredUntilFrame, acceptsMenuActions, window != nil else { return }
+        guard catalogDeferredUntilFrame, acceptsMenuActions, attachedWindow != nil else { return }
         catalogDeferredUntilFrame = false
         footer.showFirstFrame()
         loadCatalog()
@@ -450,7 +450,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     }
 
     func focusSearch() {
-        window?.makeFirstResponder(searchField)
+        attachedWindow?.makeFirstResponder(searchField)
     }
 
     func stopMenuActions() {
@@ -664,7 +664,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     }
 
     private func animatePinnedTiles(previous: [UUID: AppsMenuButton], current: [UUID: AppsMenuButton], animateRemoval: Bool) {
-        guard window != nil, !reduceMotion() else { return }
+        guard attachedWindow != nil, !reduceMotion() else { return }
         for (id, tile) in current where previous[id] == nil && tile.pendingContent == nil {
             tile.wantsLayer = true
             let fade = CABasicAnimation(keyPath: "opacity")
@@ -698,7 +698,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     }
 
     private func animateEntry(_ view: NSView) {
-        guard window != nil, !reduceMotion() else { return }
+        guard attachedWindow != nil, !reduceMotion() else { return }
         view.wantsLayer = true
         guard let layer = view.layer else { return }
         let duration = reorderTransition
@@ -795,7 +795,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
 
     private func isCurrentSearchItem(_ item: AppsAlphabeticalLayout.Item, control: AppsMenuButton) -> Bool {
         acceptsMenuActions && activeSearchLayout?.item(for: item.identifier)?.role == item.role &&
-            searchViewport.button(for: item.identifier) === control && control.superview === searchDocument
+            searchViewport.button(for: item.identifier) === control && control.parentView === searchDocument
     }
 
     private func resizeSearchRow(_ button: AppsMenuButton) {
@@ -908,7 +908,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
         }
         button.bindCatalogItem(item) { [weak self] button in
             guard let self, acceptsMenuActions, activeAlphabeticalLayout != nil,
-                  button.superview === allViewport.document, button.identifier == item.identifier else { return }
+                  button.parentView === allViewport.document, button.identifier == item.identifier else { return }
             switch item.role {
             case .section(let letter): openAlphabet(at: letter)
             case .listApp(let app), .gridApp(let app): launch(app, from: button)
@@ -918,7 +918,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
         let isCurrent = { [weak self, weak button] in
             guard let self, let button else { return false }
             return acceptsMenuActions && activeAlphabeticalLayout != nil &&
-                button.catalogBindingRevision == revision && button.superview === allViewport.document
+                button.catalogBindingRevision == revision && button.parentView === allViewport.document
         }
         switch item.role {
         case .section(let letter):
@@ -983,7 +983,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
             guard let action = button.action else { return false }
             return NSApp.sendAction(action, to: button.target, from: button)
         case .contextMenu:
-            guard button.window?.isVisible == true else { return false }
+            guard button.attachedWindow?.isVisible == true else { return false }
             return button.accessibilityPerformShowMenu()
         }
     }
@@ -1174,12 +1174,12 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     }
 
     @objc private func selectCatalogMode(_ sender: NSMenuItem) {
-        guard acceptsMenuActions, !isHiddenOrHasHiddenAncestor, let window, !window.ignoresMouseEvents,
+        guard acceptsMenuActions, !isHiddenOrHasHiddenAncestor, let window = attachedWindow, !window.ignoresMouseEvents,
               query.isEmpty, alphabetAnchor == nil, folderID == nil,
               catalogScroll.documentView === browsingDocument,
               let header = mountedCatalogHeader, let button = catalogModeControl,
-              button.window === window, button.superview === header,
-              let menu = button.menu, sender.menu === menu,
+              button.attachedWindow === window, button.parentView === header,
+              let menu = button.menu, unsafe sender.menu === menu,
               let rawValue = sender.representedObject as? String,
               let mode = AppsMenuCatalogMode(rawValue: rawValue) else { return }
         applyCatalogMode(mode)
@@ -1343,7 +1343,7 @@ private extension AppsMenuView {
     }
 
     func dragPin(_ id: UUID, from start: CGPoint, event: NSEvent, finished: Bool) {
-        guard acceptsMenuActions, let source = pinButtons[id], let parent = source.superview else { return }
+        guard acceptsMenuActions, let source = pinButtons[id], let parent = source.parentView else { return }
         if pinDrag == nil, !finished {
             guard let drag = pinnedItems.beginDrag(id, frames: pinButtons.mapValues(\.frame)) else { return }
             pinDrag = drag
@@ -1375,7 +1375,7 @@ private extension AppsMenuView {
         if let target = drag.drop?.groupTarget { pinButtons[target]?.isPinDropTarget = false }
         if let target = drop?.groupTarget { pinButtons[target]?.isPinDropTarget = true }
         let reordered = pinnedItems.preview(drag, drop: drop)
-        let animate = window != nil && !reduceMotion()
+        let animate = attachedWindow != nil && !reduceMotion()
         for (pin, slot) in zip(reordered, drag.order) where pin != drag.source {
             guard let button = pinButtons[pin], let frame = drag.frames[slot], button.frame != frame else { continue }
             if animate { slidePin(button, to: frame) }
@@ -1513,7 +1513,7 @@ private extension AppsMenuView {
             field.frame = field.frame(forAlignmentRect: line)
             renameField = field
             body.addSubview(field)
-            if draft != nil { field.selectText(nil) } else { window?.makeFirstResponder(field) }
+            if draft != nil { field.selectText(nil) } else { attachedWindow?.makeFirstResponder(field) }
         }
     }
 
@@ -1603,7 +1603,7 @@ private extension AppsMenuView {
             }
         } ?? []
         for button in catalogButtons + alphabetical + search where button.pendingContent != nil {
-            guard let parent = button.superview, parent === document || parent.isDescendant(of: document),
+            guard let parent = button.parentView, parent === document || parent.isDescendant(of: document),
                   parent.convert(button.frame, to: document).intersects(visible) else { continue }
             button.renderPendingContent()
         }
@@ -1618,12 +1618,12 @@ private extension AppsMenuView {
 
     private func recordPointer(_ event: NSEvent) {
         guard acceptsMenuActions, !isHiddenOrHasHiddenAncestor,
-              pointer.receive(event, in: window) else { return }
+              pointer.receive(event, in: attachedWindow) else { return }
         pointerFrame = convert(bounds, to: nil)
     }
 
     private func refreshHoverForWheel(_ event: NSEvent) {
-        guard let window else { return }
+        guard let window = attachedWindow else { return }
         let previousPoint = pointer.location(in: window)
         let previousFrame = pointerFrame
         recordPointer(event)
@@ -1632,9 +1632,9 @@ private extension AppsMenuView {
 
     func refreshHover() {
         let target: AppsMenuButton?
-        if acceptsMenuActions, pinDrag == nil, let window, window.isKeyWindow,
+        if acceptsMenuActions, pinDrag == nil, let window = attachedWindow, window.isKeyWindow,
            let point = pointer.location(in: window), pointerFrame == convert(bounds, to: nil),
-           let parent = surface.superview, !isHiddenOrHasHiddenAncestor {
+           let parent = surface.parentView, !isHiddenOrHasHiddenAncestor {
             target = surface.hitTest(parent.convert(point, from: nil)) as? AppsMenuButton
         } else {
             target = nil
@@ -1647,13 +1647,13 @@ private extension AppsMenuView {
             runningTooltip?.removeFromSuperview()
         }
         guard target !== hoveredButton else { return }
-        let animated = window != nil && !reduceMotion()
+        let animated = attachedWindow != nil && !reduceMotion()
         let previous = activeHoverEffect
         previous?.hide(animated: animated)
         activeHoverEffect = nil
         hoveredButton = target
         if let target, target.usesGlassHover {
-            let effect = hoverEffects.first { $0 !== previous && $0.superview == nil }
+            let effect = hoverEffects.first { $0 !== previous && $0.parentView == nil }
                 ?? hoverEffects.first { $0 !== previous }
             effect?.show(in: target, animated: animated)
             activeHoverEffect = effect
@@ -1699,17 +1699,17 @@ private final class AppsMenuListIconView: NSImageView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil { updateArtwork() }
+        if attachedWindow != nil { updateArtwork() }
     }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        if window != nil { updateArtwork() }
+        if attachedWindow != nil { updateArtwork() }
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        if window != nil { updateArtwork() }
+        if attachedWindow != nil { updateArtwork() }
     }
 
     private func updateArtwork() {
@@ -1717,13 +1717,13 @@ private final class AppsMenuListIconView: NSImageView {
             image = nil
             return
         }
-        let scale = window?.backingScaleFactor ?? 1
+        let scale = attachedWindow?.backingScaleFactor ?? 1
         let appearance = effectiveAppearance
         guard renderedScale != scale || renderedAppearance !== appearance else { return }
         renderedScale = scale
         renderedAppearance = appearance
         let pixels = Int((artworkSize * scale).rounded(.up))
-        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels,
+        guard let bitmap = unsafe NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels,
                                             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
               let context = NSGraphicsContext(bitmapImageRep: bitmap) else {
@@ -1880,7 +1880,7 @@ private final class AppsMenuHoverEffect: NSView {
 
     func hide(animated: Bool) {
         revision &+= 1
-        guard animated, superview != nil, let layer else {
+        guard animated, parentView != nil, let layer else {
             removeFromSuperview()
             return
         }
@@ -1942,7 +1942,7 @@ private final class AppsMenuRunningTooltip: NSGlassEffectView {
         frame = CGRect(x: x, y: anchor.minY - height - 8, width: width, height: height)
         contentView?.frame = bounds
         label.frame = bounds.insetBy(dx: min(inset, width / 2), dy: 4)
-        if superview !== surface { surface.addSubview(self) }
+        if parentView !== surface { surface.addSubview(self) }
     }
 }
 
@@ -1986,13 +1986,13 @@ final class AppsMenuButton: NSButton {
     private var pressIdentity: PressIdentity?
 
     private func currentPressIdentity() -> PressIdentity? {
-        var view = superview
+        var view = parentView
         while let parent = view {
             if let menu = parent as? AppsMenuView {
                 return PressIdentity(owner: ObjectIdentifier(menu), presentation: menu.presentationRevision,
                                      binding: catalogBindingRevision)
             }
-            view = parent.superview
+            view = parent.parentView
         }
         return nil
     }

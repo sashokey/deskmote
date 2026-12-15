@@ -4,7 +4,7 @@ import Foundation
 import Synchronization
 
 @MainActor
-final class KeyboardMonitor {
+@safe final class KeyboardMonitor {
     enum State {
         case running
         case permissionRequired
@@ -44,7 +44,7 @@ final class KeyboardMonitor {
 
     init(
         hasPermission: @escaping () -> Bool,
-        makeTap: @escaping TapFactory = CGEvent.tapCreate,
+        makeTap: @escaping TapFactory = unsafe CGEvent.tapCreate,
         enableTap: @escaping (CFMachPort, Bool) -> Void = CGEvent.tapEnable,
         isTapEnabled: @escaping (CFMachPort) -> Bool = CGEvent.tapIsEnabled,
         readTaps: @escaping @MainActor () -> [CGEventTapInformation]? = KeyboardMonitor.installedTaps,
@@ -52,7 +52,7 @@ final class KeyboardMonitor {
         onShortcut: @escaping () -> Void
     ) {
         self.hasPermission = hasPermission
-        self.makeTap = makeTap
+        unsafe self.makeTap = makeTap
         self.enableTap = enableTap
         self.isTapEnabled = isTapEnabled
         self.readTaps = readTaps
@@ -80,19 +80,19 @@ final class KeyboardMonitor {
         ]
         let mask = events.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
         let context = TapCallback(monitor: self, lifetime: tapLifetime)
-        let created = makeTap(
+        let created = unsafe makeTap(
             .cgSessionEventTap, .tailAppendEventTap, .listenOnly, mask,
             { _, type, event, context in
-                if let context {
+                if let context = unsafe context {
                     MainActor.assumeIsolated {
-                        let callback = Unmanaged<TapCallback>.fromOpaque(context).takeUnretainedValue()
+                        let callback = unsafe Unmanaged<TapCallback>.fromOpaque(context).takeUnretainedValue()
                         guard let monitor = callback.monitor, monitor.tapLifetime == callback.lifetime else { return }
                         monitor.receive(type, event: event)
                     }
                 }
-                return Unmanaged.passUnretained(event)
+                return unsafe Unmanaged.passUnretained(event)
             },
-            Unmanaged.passUnretained(context).toOpaque()
+            unsafe Unmanaged.passUnretained(context).toOpaque()
         )
         guard let tap = created else { return .unavailable }
         self.tap = tap
@@ -212,12 +212,12 @@ final class KeyboardMonitor {
 
     private static func installedTaps() -> [CGEventTapInformation]? {
         var count: UInt32 = 0
-        guard CGGetEventTapList(0, nil, &count) == .success else { return nil }
+        guard unsafe CGGetEventTapList(0, nil, &count) == .success else { return nil }
         for _ in 0..<3 {
             let (capacity, overflow) = count.addingReportingOverflow(8)
             guard !overflow else { return nil }
             var taps = Array(repeating: CGEventTapInformation(), count: Int(capacity))
-            guard CGGetEventTapList(capacity, &taps, &count) == .success else { return nil }
+            guard unsafe CGGetEventTapList(capacity, &taps, &count) == .success else { return nil }
             if count < capacity { return Array(taps.prefix(Int(count))) }
         }
         return nil
@@ -230,7 +230,7 @@ final class KeyboardMonitor {
 }
 
 private enum TapInvalidation {
-    private struct Handler: Sendable {
+    @safe private struct Handler: Sendable {
         let original: CFMachPortInvalidationCallBack?
         let notify: @Sendable () -> Void
     }
@@ -241,17 +241,17 @@ private enum TapInvalidation {
         guard let port, let handler = handlers.withLock({ $0.removeValue(forKey: ObjectIdentifier(port)) }) else {
             return
         }
-        handler.original?(port, context)
+        unsafe handler.original?(port, context)
         handler.notify()
     }
 
     static func observe(_ tap: CFMachPort, notify: @escaping @Sendable () -> Void) -> Bool {
         let identifier = ObjectIdentifier(tap)
-        let original = CFMachPortGetInvalidationCallBack(tap)
-        handlers.withLock { $0[identifier] = Handler(original: original, notify: notify) }
-        CFMachPortSetInvalidationCallBack(tap, callback)
-        guard let installed = CFMachPortGetInvalidationCallBack(tap),
-              unsafeBitCast(installed, to: UInt.self) == unsafeBitCast(callback, to: UInt.self) else {
+        let original = unsafe CFMachPortGetInvalidationCallBack(tap)
+        handlers.withLock { $0[identifier] = unsafe Handler(original: original, notify: notify) }
+        unsafe CFMachPortSetInvalidationCallBack(tap, callback)
+        guard let installed = unsafe CFMachPortGetInvalidationCallBack(tap),
+              unsafe unsafeBitCast(installed, to: UInt.self) == unsafeBitCast(callback, to: UInt.self) else {
             _ = handlers.withLock { $0.removeValue(forKey: identifier) }
             return false
         }

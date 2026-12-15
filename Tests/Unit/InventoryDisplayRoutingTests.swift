@@ -1053,8 +1053,8 @@ extension AppTrackerDisplayAttributionTests {
         left.taskbarContent.actions.close(action)
         for task in runtime.pendingActionsForTesting { await task.value }
         XCTAssertEqual(actions.ids.withLock { $0 }, [fixture.id])
-        XCTAssertNil(left.window)
-        XCTAssertNil(right.window)
+        XCTAssertNil(left.attachedWindow)
+        XCTAssertNil(right.attachedWindow)
     }
 }
 
@@ -1148,7 +1148,7 @@ extension AppTrackerDisplayAttributionTests {
         await waitForMovement { projection.buttonIDs == [[], []] }
         await projection.close(target, on: 1)
         XCTAssertEqual(projection.actions.ids.withLock { $0 }, [fixture.id])
-        XCTAssertTrue(projection.views.allSatisfy { $0.window == nil })
+        XCTAssertTrue(projection.views.allSatisfy { $0.attachedWindow == nil })
     }
 
     func testRestoreRequiresFreshOverlapAfterDelayedVisibilityAndAnotherMinimize() async throws {

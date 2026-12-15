@@ -41,8 +41,8 @@ final class AppsTaskbarTests: XCTestCase {
 
     private func sendTrackingEvent(_ type: NSEvent.EventType, at point: CGPoint, to view: NSView,
                                    timestamp: TimeInterval = 0) throws {
-        let event = try XCTUnwrap(NSEvent.enterExitEvent(with: type, location: point, modifierFlags: [],
-            timestamp: ProcessInfo.processInfo.systemUptime + timestamp, windowNumber: view.window?.windowNumber ?? 0, context: nil,
+        let event = try XCTUnwrap(unsafe NSEvent.enterExitEvent(with: type, location: point, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime + timestamp, windowNumber: view.attachedWindow?.windowNumber ?? 0, context: nil,
             eventNumber: 0, trackingNumber: 0, userData: nil))
         if type == .mouseEntered { view.mouseEntered(with: event) }
         else { view.mouseExited(with: event) }
@@ -178,6 +178,14 @@ final class AppsTaskbarTests: XCTestCase {
         }
     }
 
+    func testGrayscaleConversionRespectsRowPaddingAndRejectsTruncation() {
+        var pixels: [UInt8] = [255, 0, 0, 255, 1, 2, 3, 4, 0, 255, 0, 255, 5, 6, 7, 8]
+        XCTAssertFalse(AppsIconPixels.desaturate(pixels.mutableSpan, width: 1, height: 3, rowBytes: 8))
+        XCTAssertFalse(AppsIconPixels.desaturate(pixels.mutableSpan, width: .max, height: 1, rowBytes: 8))
+        XCTAssertTrue(AppsIconPixels.desaturate(pixels.mutableSpan, width: 1, height: 2, rowBytes: 8))
+        XCTAssertEqual(pixels, [54, 54, 54, 255, 1, 2, 3, 4, 182, 182, 182, 255, 5, 6, 7, 8])
+    }
+
     func testAppsIconIsMonochromeUntilHoveredOrActive() throws {
         let frame = CGRect(x: 0, y: 0, width: 260, height: 32)
         let panel = RecordingPopupPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -191,7 +199,7 @@ final class AppsTaskbarTests: XCTestCase {
             .first { $0.accessibilityIdentifier() == "DeskMote.Apps" })
         let selection = try XCTUnwrap(button.subviews.compactMap { $0 as? NSBox }.first)
         func chromaticPixels() throws -> Int {
-            let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 58, pixelsHigh: 56,
+            let bitmap = try XCTUnwrap(unsafe NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 58, pixelsHigh: 56,
                                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
             bitmap.size = selection.bounds.size
@@ -415,7 +423,7 @@ final class AppsTaskbarTests: XCTestCase {
         bar.layoutSubtreeIfNeeded()
         XCTAssertFalse(updates.isEmpty)
         XCTAssertTrue(updates.allSatisfy { $0 === host })
-        XCTAssertTrue(button.window === host)
+        XCTAssertTrue(button.attachedWindow === host)
         XCTAssertTrue(bar.taskbarContent.subviews.contains { $0 === button })
         XCTAssertEqual(host.appearance?.name, .aqua)
         XCTAssertFalse(host.isVisible)
@@ -436,7 +444,7 @@ final class AppsTaskbarTests: XCTestCase {
         try sendTrackingEvent(.mouseEntered, at: panel.pointer, to: button)
         button.layoutSubtreeIfNeeded()
         for scale in [1.0, 2.0] {
-            let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(29 * scale),
+            let bitmap = try XCTUnwrap(unsafe NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(29 * scale),
                                                        pixelsHigh: Int(28 * scale), bitsPerSample: 8,
                                                        samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                                        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
@@ -493,7 +501,7 @@ final class AppsTaskbarTests: XCTestCase {
         XCTAssertTrue(content.hasExplicitPopup)
         XCTAssertEqual(button.state, .on)
         XCTAssertGreaterThan(selection.alphaValue, 0)
-        let exit = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseExited, location: .zero, modifierFlags: [],
+        let exit = try XCTUnwrap(unsafe NSEvent.enterExitEvent(with: .mouseExited, location: .zero, modifierFlags: [],
                                                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
                                                        eventNumber: 1, trackingNumber: 1, userData: nil))
         button.mouseExited(with: exit)
@@ -545,7 +553,7 @@ final class AppsTaskbarTests: XCTestCase {
         let search = try XCTUnwrap(menu.contentView?.subviews.compactMap { $0 as? NSSearchField }.first)
         tick?(0.19 * 0.84)
         XCTAssertTrue(menu.catalogDeferredUntilFrame)
-        let searchPoint = search.convert(CGPoint(x: search.bounds.midX, y: search.bounds.midY), to: viewport.superview)
+        let searchPoint = search.convert(CGPoint(x: search.bounds.midX, y: search.bounds.midY), to: viewport.parentView)
         let hit = try XCTUnwrap(viewport.hitTest(searchPoint))
         XCTAssertTrue(hit === search || hit.isDescendant(of: search))
 
@@ -691,13 +699,13 @@ final class AppsTaskbarTests: XCTestCase {
         try XCTUnwrap(tick)(0.19)
         let firstPanel = try XCTUnwrap(panels.last)
         let original = try XCTUnwrap(findTrigger(in: menu), "All must mount a native pop-up button")
-        let header = try XCTUnwrap(original.superview)
+        let header = try XCTUnwrap(original.parentView)
         let old = try XCTUnwrap(original.item(withTitle: "Grid"))
 
         controller.dismiss()
-        XCTAssertNil(original.window)
+        XCTAssertNil(original.attachedWindow)
         XCTAssertNotNil(firstPanel.contentView)
-        XCTAssertTrue(menu.window === firstPanel)
+        XCTAssertTrue(menu.attachedWindow === firstPanel)
         #if DESKMOTE_APPS_TEST_HOOKS
         let before = menu.catalogClipReconciliationCount
         #endif
@@ -705,8 +713,8 @@ final class AppsTaskbarTests: XCTestCase {
         controller.present(content: menu, frame: frame, anchorWindow: nil)
         let secondPanel = try XCTUnwrap(panels.last)
         let fresh = try XCTUnwrap(findTrigger(in: menu))
-        XCTAssertTrue(fresh.superview === header)
-        XCTAssertTrue(fresh.window === secondPanel)
+        XCTAssertTrue(fresh.parentView === header)
+        XCTAssertTrue(fresh.attachedWindow === secondPanel)
         XCTAssertNil(firstPanel.contentView)
         XCTAssertFalse(secondPanel.isVisible)
         XCTAssertEqual(fresh.titleOfSelectedItem, "List")
@@ -738,13 +746,13 @@ final class AppsTaskbarTests: XCTestCase {
             return view.subviews.lazy.compactMap { findTrigger(in: $0) }.first
         }
         let oldPopup = try XCTUnwrap(findTrigger(in: menu), "All must mount a native pop-up button")
-        let header = try XCTUnwrap(oldPopup.superview)
+        let header = try XCTUnwrap(oldPopup.parentView)
         let old = try XCTUnwrap(oldPopup.item(withTitle: "Grid"))
         controller.updateFrame(frame.offsetBy(dx: 30, dy: 50))
         let fresh = try XCTUnwrap(findTrigger(in: menu))
-        XCTAssertNil(oldPopup.window)
-        XCTAssertTrue(fresh.superview === header)
-        XCTAssertTrue(fresh.window === controller.panel)
+        XCTAssertNil(oldPopup.attachedWindow)
+        XCTAssertTrue(fresh.parentView === header)
+        XCTAssertTrue(fresh.attachedWindow === controller.panel)
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(old.action), to: old.target, from: old))
         XCTAssertEqual(store.catalogMode, .list)
         let freshMenu = try XCTUnwrap(fresh.menu)
@@ -772,7 +780,7 @@ final class AppsTaskbarTests: XCTestCase {
         for scale in [1, 2] {
             let width = Int(frame.width) * scale
             let height = Int(frame.height) * scale
-            let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+            let bitmap = try XCTUnwrap(unsafe NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
                 bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                 colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
             let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap)?.cgContext)

@@ -25,6 +25,19 @@ final class ManualPanelHostTests: XCTestCase {
         _ = NSApplication.shared
     }
 
+    func testHierarchyReadsReflectAttachmentAndRemoval() {
+        let view = NSView()
+        let panel = NSPanel(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        defer { panel.close() }
+        panel.contentView?.addSubview(view)
+        XCTAssertTrue(view.attachedWindow === panel)
+        XCTAssertTrue(view.parentView === panel.contentView)
+        view.removeFromSuperview()
+        XCTAssertNil(view.attachedWindow)
+        XCTAssertNil(view.parentView)
+    }
+
     func testHostedViewIsIsolatedFromPanelContentView() {
         let panel = makePanel()
         let content = NSView()
@@ -97,11 +110,11 @@ final class ManualPanelHostTests: XCTestCase {
         let panel = makePanel()
         let content = NSView()
         let host = ManualPanelHost(contentView: content, in: panel)
-        XCTAssertTrue(content.window === panel)
+        XCTAssertTrue(content.attachedWindow === panel)
 
         panel.contentView = NSView()
 
-        XCTAssertNil(content.window)
+        XCTAssertNil(content.attachedWindow)
         XCTAssertFalse(panel.contentView === content)
         XCTAssertTrue(host.contentView === content)
     }

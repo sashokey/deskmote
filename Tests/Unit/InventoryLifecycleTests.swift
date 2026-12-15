@@ -90,7 +90,7 @@ final class InventoryLifecycleTests: XCTestCase {
     }
 
     private func capturedStandardOutput(_ operation: () -> Void) throws -> String {
-        fflush(stdout)
+        unsafe fflush(stdout)
         let saved = dup(STDOUT_FILENO)
         guard saved >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
         let pipe = Pipe()
@@ -99,7 +99,7 @@ final class InventoryLifecycleTests: XCTestCase {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
         operation()
-        fflush(stdout)
+        unsafe fflush(stdout)
         dup2(saved, STDOUT_FILENO)
         try pipe.fileHandleForWriting.close()
         return String(decoding: try pipe.fileHandleForReading.readToEnd() ?? Data(), as: UTF8.self)
@@ -870,7 +870,7 @@ final class InventoryLifecycleTests: XCTestCase {
         XCTAssertFalse(active(1, "tabgrp-editor-b"))
         XCTAssertFalse(active(0, "tabgrp-browser-c"))
         XCTAssertEqual(gate.state.withLock { $0.inventoryReads }, 1)
-        XCTAssertTrue(views.allSatisfy { $0.window == nil })
+        XCTAssertTrue(views.allSatisfy { $0.attachedWindow == nil })
     }
 
     func testProcessChurnReleasesGenerationsIncludingUntrackedAndFinderProcesses() {
@@ -3961,7 +3961,7 @@ private struct FinderCreationAccessibility: AccessibilityOperations {
             let (status, value) = copy(element, name as CFString)
             if status == .success { return value ?? kCFNull }
             var error = status
-            return AXValueCreate(.axError, &error)!
+            return unsafe AXValueCreate(.axError, &error)!
         })
     }
 

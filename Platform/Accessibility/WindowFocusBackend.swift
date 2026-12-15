@@ -31,29 +31,29 @@ struct SkyLightWindowFocus: WindowFocusRequesting {
     private static let getProcess: GetProcess? = {
         for path in ["/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices",
                      "/System/Library/Frameworks/CoreServices.framework/CoreServices"] {
-            guard let library = dlopen(path, RTLD_LAZY) else { continue }
-            if let symbol = dlsym(library, "GetProcessForPID") { return unsafeBitCast(symbol, to: GetProcess.self) }
-            dlclose(library)
+            guard let library = unsafe dlopen(path, RTLD_LAZY) else { continue }
+            if let symbol = unsafe dlsym(library, "GetProcessForPID") { return unsafe unsafeBitCast(symbol, to: GetProcess.self) }
+            unsafe dlclose(library)
         }
         return nil
     }()
 
     private static let functions: (front: SetFront, post: PostEvent)? = {
-        guard WindowPlatformABI.isValidated, let library = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY) else { return nil }
-        guard let front = dlsym(library, "_SLPSSetFrontProcessWithOptions"),
-              let post = dlsym(library, "SLPSPostEventRecordTo") else {
-            dlclose(library)
+        guard WindowPlatformABI.isValidated, let library = unsafe dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY) else { return nil }
+        guard let front = unsafe dlsym(library, "_SLPSSetFrontProcessWithOptions"),
+              let post = unsafe dlsym(library, "SLPSPostEventRecordTo") else {
+            unsafe dlclose(library)
             return nil
         }
-        return (unsafeBitCast(front, to: SetFront.self), unsafeBitCast(post, to: PostEvent.self))
+        return unsafe (unsafeBitCast(front, to: SetFront.self), unsafeBitCast(post, to: PostEvent.self))
     }()
 
     private static let serialNumbers = ProcessGenerationCache<ProcessSerialNumber>()
 
     private static func serialNumber(for pid: pid_t) -> ProcessSerialNumber? {
-        guard let getProcess else { return nil }
+        guard let getProcess = unsafe getProcess else { return nil }
         var serial = ProcessSerialNumber()
-        if getProcess(pid, &serial) == noErr {
+        if unsafe getProcess(pid, &serial) == noErr {
             serialNumbers.remember(serial, for: pid)
             return serial
         }
@@ -61,27 +61,31 @@ struct SkyLightWindowFocus: WindowFocusRequesting {
     }
 
     private static func setFrontmostNative(pid: pid_t, windowID: CGWindowID, mode: UInt32) -> Int32? {
-        guard let functions, var serial = serialNumber(for: pid) else { return nil }
-        return withUnsafePointer(to: &serial) { functions.front($0, windowID, mode) }
+        guard let functions = unsafe functions, var serial = serialNumber(for: pid) else { return nil }
+        return unsafe functions.front(&serial, windowID, mode)
     }
 
     private static func makeKeyNative(pid: pid_t, windowID: CGWindowID) -> Int32? {
-        guard let functions, var serial = serialNumber(for: pid) else { return nil }
+        guard let functions = unsafe functions, var serial = serialNumber(for: pid) else { return nil }
+        let event = eventRecord(windowID: windowID)
+        return unsafe functions.post(&serial, event)
+    }
+
+    static func eventRecord(windowID: CGWindowID) -> [UInt8] {
         var event = [UInt8](repeating: 0, count: 0x100)
         event[0x04] = 0xf8
         event[0x08] = 0x01
         event[0x3a] = 0x10
-        var windowID = windowID
-        withUnsafeBytes(of: &windowID) { bytes in
-            for index in 0..<4 { event[0x3c + index] = bytes[index] }
+        let coordinate = Double(300_000).bitPattern
+        for index in 0..<MemoryLayout<UInt64>.size {
+            let byte = UInt8(truncatingIfNeeded: coordinate >> (8 * index))
+            event[0x20 + index] = byte
+            event[0x28 + index] = byte
         }
-        var offContentPoint = CGPoint(x: 300_000, y: 300_000)
-        withUnsafeBytes(of: &offContentPoint) { bytes in
-            for index in 0..<16 { event[0x20 + index] = bytes[index] }
+        for index in 0..<MemoryLayout<CGWindowID>.size {
+            event[0x3c + index] = UInt8(truncatingIfNeeded: windowID >> (8 * index))
         }
-        return withUnsafePointer(to: &serial) { pointer in
-            event.withUnsafeBufferPointer { functions.post(pointer, $0.baseAddress!) }
-        }
+        return event
     }
 }
 

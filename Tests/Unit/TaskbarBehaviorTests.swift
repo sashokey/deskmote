@@ -311,10 +311,10 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
             case kAXPositionAttribute:
                 if value.unreadPositions.contains(id) { return (.cannotComplete, nil) }
                 var point = window.bounds!.origin
-                return (.success, AXValueCreate(.cgPoint, &point))
+                return unsafe (.success, AXValueCreate(.cgPoint, &point))
             case kAXSizeAttribute:
                 var size = window.bounds!.size
-                return (.success, AXValueCreate(.cgSize, &size))
+                return unsafe (.success, AXValueCreate(.cgSize, &size))
             case kAXCloseButtonAttribute: return (.success, closeButtons[id])
             case kAXMinimizeButtonAttribute:
                 let unavailable = state.withLock { storage in
@@ -346,7 +346,7 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
         let size: CGSize?
         if attribute as String == kAXSizeAttribute as String {
             var requestedSize = CGSize.zero
-            guard CFGetTypeID(value) == AXValueGetTypeID(), AXValueGetValue(unsafeDowncast(value, to: AXValue.self), .cgSize, &requestedSize) else { return .illegalArgument }
+            guard CFGetTypeID(value) == AXValueGetTypeID(), unsafe AXValueGetValue(unsafeDowncast(value, to: AXValue.self), .cgSize, &requestedSize) else { return .illegalArgument }
             size = requestedSize
         } else {
             size = nil
@@ -355,7 +355,7 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
         if attribute as String == kAXPositionAttribute as String {
             var point = CGPoint.zero
             guard CFGetTypeID(value) == AXValueGetTypeID(),
-                  AXValueGetValue(unsafeDowncast(value, to: AXValue.self), .cgPoint, &point) else { return .illegalArgument }
+                  unsafe AXValueGetValue(unsafeDowncast(value, to: AXValue.self), .cgPoint, &point) else { return .illegalArgument }
             position = point
             state.withLock { $0.beforePositionWrite }?()
         } else {

@@ -10,11 +10,17 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 LANGUAGE = "SWIFT_VERSION"
 WARNINGS = "SWIFT_TREAT_WARNINGS_AS_ERRORS"
-REQUIRED = {LANGUAGE: {"6", "6.0"}, WARNINGS: {"YES"}}
+REQUIRED = {
+    LANGUAGE: {"6", "6.0"},
+    WARNINGS: {"YES"},
+    "SWIFT_STRICT_MEMORY_SAFETY": {"YES"},
+    "SWIFT_STRICT_CONCURRENCY": {"complete"},
+}
+VARIANTS = ("full", "base", "no_finder")
+DRIVER_FLAGS = ("-swift-version", "6", "-strict-concurrency=complete", "-strict-memory-safety", "-warnings-as-errors")
 SETTINGS = {
     **REQUIRED,
     "SWIFT_SUPPRESS_WARNINGS": {"NO"},
-    "SWIFT_STRICT_CONCURRENCY": set(),
     "SWIFT_WARNINGS_AS_WARNINGS_GROUPS": {""},
 }
 ASSIGNMENT = re.compile(
@@ -22,7 +28,8 @@ ASSIGNMENT = re.compile(
     r"""("[^"\n]*"|'[^'\n]*'|[^\s;'"]*)"""
 )
 FORBIDDEN = re.compile(
-    r"-(?:suppress-warnings|no-warnings-as-errors|Wwarning|Wignore|disable-availability-checking|strict-concurrency)\b"
+    r"-(?:suppress-warnings|no-warnings-as-errors|Wwarning|Wignore|disable-availability-checking|disable-strict-memory-safety)\b"
+    r"|-strict-concurrency\b(?![=]complete(?:\s|$|\)))|-strict-memory-safety[:=]\S+"
     r"|-swift-version(?:\s+|=)(?!6\b)\S+"
 )
 
@@ -89,13 +96,15 @@ def check_project(root):
     return errors
 
 
-def check_effective_settings(records, targets, configuration):
+def check_effective_settings(records, targets, configuration, variant):
     errors = []
     seen = set()
     for settings in records:
         target = settings["TARGET_NAME"]
         if settings["CONFIGURATION"] != configuration:
             errors.append(f"{target}: missing configuration {configuration}")
+        if settings.get("DESKMOTE_VARIANT") != variant:
+            errors.append(f"{target} {configuration}: expected DESKMOTE_VARIANT={variant}")
         seen.add(target)
         errors.extend(check_settings(settings, f"{target} {configuration}", True))
     for target in targets - seen:
@@ -111,8 +120,10 @@ def check_xcode(root):
     for name in sorted(names):
         command = ["xcodebuild", "-project", "DeskMote.xcodeproj", "-alltargets", "-configuration", name,
                    "-disableAutomaticPackageResolution", "-skipPackageUpdates", "-showBuildSettings", "-json"]
-        results = json.loads(subprocess.check_output(command, cwd=root))
-        errors.extend(check_effective_settings([result["buildSettings"] for result in results], targets, name))
+        for variant in VARIANTS:
+            output = subprocess.check_output([*command, f"DESKMOTE_VARIANT={variant}"], cwd=root)
+            records = [result["buildSettings"] for result in json.loads(output)]
+            errors.extend(check_effective_settings(records, targets, name, variant))
     return errors
 
 
@@ -127,10 +138,10 @@ def check_scripts(root):
             location = script.relative_to(root)
             arguments = "\n".join(shlex.split(line, comments=True)) if "SWIFT_" in line else command
             errors.extend(check_flags(arguments, location))
-            for call in re.finditer(r"\bswiftc\b([^;|&)]*)", command):
+            for call in re.finditer(r"(?:\bswiftc\b|(?:^|[\s;(=/])swift(?=\s+-))([^;|&)]*)", command):
                 flags = call[1].split()
-                if not re.search(r"-swift-version\s+6(?:\s|$)", call[1]) or "-warnings-as-errors" not in flags:
-                    errors.append(f"{location}: swiftc requires -swift-version 6 -warnings-as-errors")
+                if not re.search(r"-swift-version\s+6(?:\s|$)", call[1]) or not set(DRIVER_FLAGS) <= set(flags):
+                    errors.append(f"{location}: Swift requires {' '.join(DRIVER_FLAGS)}")
     return errors
 
 
@@ -138,7 +149,7 @@ def check_sources(root):
     compiler = Path(subprocess.check_output(["xcrun", "--find", "swift"], text=True).strip())
     host = compiler.parents[1] / "lib/swift/host"
     files = [path.relative_to(root) for path in project_files(root, ".swift")]
-    command = [compiler, "-swift-version", "6", "-warnings-as-errors", "-I", host, "-L", host,
+    command = [compiler, *DRIVER_FLAGS, "-I", host, "-L", host,
                ROOT / "Scripts/SwiftExceptions.swift", *files]
     return subprocess.check_output(command, cwd=root, text=True).splitlines()
 

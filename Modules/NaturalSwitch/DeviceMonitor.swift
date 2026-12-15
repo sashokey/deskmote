@@ -4,17 +4,24 @@ import IOKit.hid
 import IOKit.hidsystem
 
 private func naturalSwitchRegistryChanged(_ context: UnsafeMutableRawPointer?, _ iterator: io_iterator_t) {
-    guard let context else { return }
-    let monitor = Unmanaged<DeviceMonitor>.fromOpaque(context).takeUnretainedValue()
+    let identifier = UInt(bitPattern: context)
     MainActor.assumeIsolated {
-        monitor.registryChanged(iterator)
+        DeviceMonitor.receive(iterator, registration: identifier)
     }
 }
 
 @MainActor
-final class DeviceMonitor: DeviceMonitoring {
+@safe final class DeviceMonitor: DeviceMonitoring {
+    private static var lastRegistration: UInt = 0
+    private static var receivers: [UInt: (io_iterator_t) -> Void] = [:]
+    private var registration: UInt?
+
+    fileprivate static func receive(_ iterator: io_iterator_t, registration: UInt) {
+        receivers[registration]?(iterator)
+    }
+
     @MainActor
-    struct Notifications {
+    @safe struct Notifications {
         let create: () -> IONotificationPortRef?
         let getSource: (IONotificationPortRef) -> CFRunLoopSource?
         let destroy: (IONotificationPortRef) -> Void
@@ -22,13 +29,13 @@ final class DeviceMonitor: DeviceMonitoring {
         let next: (io_iterator_t) -> io_object_t
         let release: (io_object_t) -> Void
 
-        static let system = Self(
-            create: { IONotificationPortCreate(kIOMainPortDefault) },
-            getSource: { IONotificationPortGetRunLoopSource($0)?.takeUnretainedValue() },
-            destroy: IONotificationPortDestroy,
+        static let system = unsafe Self(
+            create: { unsafe IONotificationPortCreate(kIOMainPortDefault) },
+            getSource: { unsafe IONotificationPortGetRunLoopSource($0)?.takeUnretainedValue() },
+            destroy: unsafe IONotificationPortDestroy,
             register: { port, kind, callback, context in
                 var iterator: io_iterator_t = 0
-                let status = IOServiceAddMatchingNotification(
+                let status = unsafe IOServiceAddMatchingNotification(
                     port, kind, IOServiceMatching(kIOHIDDeviceKey), callback, context, &iterator
                 )
                 guard status == KERN_SUCCESS else { throw NaturalSwitchError.registry(status) }
@@ -53,21 +60,32 @@ final class DeviceMonitor: DeviceMonitoring {
     isolated deinit { stop() }
 
     func start() throws {
-        guard port == nil else { return }
-        guard let port = notifications.create() else {
+        guard registration == nil else { return }
+        guard let port = unsafe notifications.create() else {
             throw NaturalSwitchError.registry(kIOReturnNoResources)
         }
-        guard let source = notifications.getSource(port) else {
-            notifications.destroy(port)
+        guard let source = unsafe notifications.getSource(port) else {
+            unsafe notifications.destroy(port)
             throw NaturalSwitchError.registry(kIOReturnNoResources)
         }
-        self.port = port
+        guard Self.lastRegistration < UInt.max else {
+            unsafe notifications.destroy(port)
+            throw NaturalSwitchError.registry(kIOReturnNoResources)
+        }
+        Self.lastRegistration += 1
+        let identifier = Self.lastRegistration
+        registration = identifier
+        Self.receivers[identifier] = { [weak self] iterator in
+            guard let self, self.iterators.contains(iterator) else { return }
+            self.registryChanged(iterator)
+        }
+        unsafe self.port = port
         self.source = source
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        let context = Unmanaged.passUnretained(self).toOpaque()
+        let context = unsafe UnsafeMutableRawPointer(bitPattern: identifier)!
         do {
             for kind in [kIOMatchedNotification, kIOTerminatedNotification] {
-                let iterator = try notifications.register(port, kind, naturalSwitchRegistryChanged, context)
+                let iterator = unsafe try notifications.register(port, kind, naturalSwitchRegistryChanged, context)
                 iterators.append(iterator)
                 drain(iterator)
             }
@@ -78,38 +96,40 @@ final class DeviceMonitor: DeviceMonitoring {
     }
 
     func stop() {
+        if let registration { Self.receivers.removeValue(forKey: registration) }
+        registration = nil
         pending?.cancel()
         pending = nil
         iterators.forEach(notifications.release)
         iterators.removeAll()
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
-        if let port { notifications.destroy(port) }
+        if let port = unsafe port { unsafe notifications.destroy(port) }
         source = nil
-        port = nil
+        unsafe port = nil
     }
 
     func snapshot() throws -> [HIDDevice] {
         var iterator: io_iterator_t = 0
-        let status = IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching(kIOHIDDeviceKey), &iterator)
+        let status = unsafe IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching(kIOHIDDeviceKey), &iterator)
         guard status == KERN_SUCCESS else { throw NaturalSwitchError.registry(status) }
         defer { IOObjectRelease(iterator) }
         var devices: [HIDDevice] = []
         while case let service = IOIteratorNext(iterator), service != 0 {
             defer { IOObjectRelease(service) }
             var raw: Unmanaged<CFMutableDictionary>?
-            let propertyStatus = IORegistryEntryCreateCFProperties(service, &raw, kCFAllocatorDefault, 0)
+            let propertyStatus = unsafe IORegistryEntryCreateCFProperties(service, &raw, kCFAllocatorDefault, 0)
             if propertyStatus == kIOReturnNoDevice || propertyStatus == kIOReturnNotFound { continue }
-            guard propertyStatus == KERN_SUCCESS, var properties = raw?.takeRetainedValue() as? [String: Any] else {
+            guard propertyStatus == KERN_SUCCESS, var properties = unsafe raw?.takeRetainedValue() as? [String: Any] else {
                 throw NaturalSwitchError.registry(propertyStatus)
             }
             for key in [kIOHIDTransportKey, kIOHIDBuiltInKey, kIOHIDVirtualHIDevice] where properties[key] == nil {
-                properties[key] = IORegistryEntrySearchCFProperty(
+                properties[key] = unsafe IORegistryEntrySearchCFProperty(
                     service, kIOServicePlane, key as CFString, kCFAllocatorDefault,
                     UInt32(kIORegistryIterateParents | kIORegistryIterateRecursively)
                 )
             }
             if properties[kIOHIDPointerAccelerationTypeKey] == nil {
-                properties[kIOHIDPointerAccelerationTypeKey] = IORegistryEntrySearchCFProperty(
+                properties[kIOHIDPointerAccelerationTypeKey] = unsafe IORegistryEntrySearchCFProperty(
                     service, kIOServicePlane, kIOHIDPointerAccelerationTypeKey as CFString,
                     kCFAllocatorDefault, UInt32(kIORegistryIterateRecursively)
                 )
@@ -119,7 +139,7 @@ final class DeviceMonitor: DeviceMonitoring {
         return devices
     }
 
-    fileprivate func registryChanged(_ iterator: io_iterator_t) {
+    private func registryChanged(_ iterator: io_iterator_t) {
         drain(iterator)
         scheduleRefresh()
     }
@@ -129,10 +149,10 @@ final class DeviceMonitor: DeviceMonitoring {
     }
 
     private func scheduleRefresh() {
-        guard port != nil, pending == nil else { return }
+        guard registration != nil, pending == nil else { return }
         let work = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, self.port != nil else { return }
+                guard let self, self.registration != nil else { return }
                 self.pending = nil
                 self.onChange?()
             }

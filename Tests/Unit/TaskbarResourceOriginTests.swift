@@ -79,7 +79,7 @@ final class TaskbarResourceOriginTests: XCTestCase {
         }
         XCTAssertEqual(Set(view.taskbarContent.groups.map(\.name)), ["Alpha", "Beta"])
         XCTAssertEqual(Set(renderedPaths), [alpha.path, beta.path])
-        XCTAssertNil(view.window)
+        XCTAssertNil(view.attachedWindow)
     }
 
     private func application(at url: URL, name: String) throws -> URL {

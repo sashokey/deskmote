@@ -260,7 +260,7 @@ final class AppsRunningFooter: AppsMenuCanvas {
                                       process: managerProcess, fileManager: manager)
                 let button = updateRunningTile(.fileManager, content: content, iconFrame: iconFrame,
                                                dotFrame: dotFrame, delegate: delegate)
-                if button.superview == nil { addSubview(button) }
+                if button.parentView == nil { addSubview(button) }
             }
             for app in applications {
                 let content = Content(name: app.name, url: app.url, process: app.application)
@@ -304,7 +304,7 @@ final class AppsRunningFooter: AppsMenuCanvas {
 
     private var canAnimateRunningFooter: Bool {
         isSettled && acceptsMenuActions && !isHiddenOrHasHiddenAncestor
-            && window?.isVisible == true && delegate?.allowsFooterMotion == true
+            && attachedWindow?.isVisible == true && delegate?.allowsFooterMotion == true
     }
 
     private func reconcileRunningFooter(_ update: () -> Void) {
@@ -508,7 +508,7 @@ final class AppsRunningFooter: AppsMenuCanvas {
         if content.process != nil {
             let dot = previous?.indicator ?? AppsMenuBox(radius: dotFrame.width / 2, fill: .labelColor.withAlphaComponent(0.76))
             if dot.frame != dotFrame { dot.frame = dotFrame }
-            if dot.superview == nil { button.addSubview(dot) }
+            if dot.parentView == nil { button.addSubview(dot) }
             indicator = dot
         } else {
             previous?.indicator?.removeFromSuperview()

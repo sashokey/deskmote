@@ -24,9 +24,9 @@ final class AXWindowObservationSession: WindowObservationSession {
 
     nonisolated init?(pid: pid_t, receive: @escaping @Sendable (AXElementKey, String) -> Void) {
         var observer: AXObserver?
-        let result = AXObserverCreate(pid, { _, element, notification, refcon in
-            guard let refcon else { return }
-            let callback = Unmanaged<Callback>.fromOpaque(refcon).takeUnretainedValue()
+        let result = unsafe AXObserverCreate(pid, { _, element, notification, refcon in
+            guard let refcon = unsafe refcon else { return }
+            let callback = unsafe Unmanaged<Callback>.fromOpaque(refcon).takeUnretainedValue()
             callback.receive(AXElementKey(e: element), notification as String)
         }, &observer)
         guard result == .success, let observer else {
@@ -42,7 +42,7 @@ final class AXWindowObservationSession: WindowObservationSession {
             let target = (element ?? application).e
             let timeout = AXUIElementSetMessagingTimeout(target, 0.05)
             guard timeout != .apiDisabled else { return timeout }
-            return AXObserverAddNotification(observer, target, notification as CFString,
+            return unsafe AXObserverAddNotification(observer, target, notification as CFString,
                                              Unmanaged.passUnretained(callback).toOpaque())
         }
     }

@@ -18,7 +18,7 @@ final class TaskbarDrawingTests: XCTestCase {
             view.cacheDisplay(in: view.bounds, to: cache)
             view.displayIfNeeded()
         }
-        let image = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil,
+        let image = try XCTUnwrap(unsafe NSBitmapImageRep(bitmapDataPlanes: nil,
             pixelsWide: Int(view.bounds.width * scale), pixelsHigh: Int(view.bounds.height * scale),
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
@@ -228,7 +228,7 @@ final class TaskbarDrawingTests: XCTestCase {
                         view.image = NSImage(systemSymbolName: "doc.text.fill", accessibilityDescription: nil)
                         view.isActiveWindow = state == 2
                         if state == 1 {
-                            view.mouseEntered(with: try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered,
+                            view.mouseEntered(with: try XCTUnwrap(unsafe NSEvent.enterExitEvent(with: .mouseEntered,
                                 location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                 windowNumber: 0, context: nil,
                                 eventNumber: 0, trackingNumber: 0, userData: nil)))
@@ -263,12 +263,12 @@ final class TaskbarDrawingTests: XCTestCase {
                 list.layoutSubtreeIfNeeded()
                 let row = try XCTUnwrap(list.tableView.view(atColumn: 0, row: 0, makeIfNecessary: true) as? TaskbarWindowListRow)
                 row.wantsLayer = true
-                row.imageView?.isHidden = true
-                row.textField?.isHidden = true
+                unsafe row.imageView?.isHidden = true
+                unsafe row.textField?.isHidden = true
                 row.closeButton.isHidden = true
                 let empty = try render(row, scale: scale)
-                row.imageView?.isHidden = false
-                row.textField?.isHidden = false
+                unsafe row.imageView?.isHidden = false
+                unsafe row.textField?.isHidden = false
                 row.closeButton.isHidden = false
                 let populated = try render(row, scale: scale)
                 for region in [CGRect(x: 8, y: 12, width: 16, height: 16),
@@ -348,12 +348,12 @@ final class TaskbarDrawingTests: XCTestCase {
         for dark in [false, true] {
             let view = button(dark: dark)
             let normal = try render(view, scale: 2)
-            let entered = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: .zero,
+            let entered = try XCTUnwrap(unsafe NSEvent.enterExitEvent(with: .mouseEntered, location: .zero,
                 modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil, eventNumber: 0,
                 trackingNumber: 0, userData: nil))
             view.mouseEntered(with: entered)
             let hover = try render(view, scale: 2)
-            let exit = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseExited, location: .zero,
+            let exit = try XCTUnwrap(unsafe NSEvent.enterExitEvent(with: .mouseExited, location: .zero,
                 modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil, eventNumber: 0,
                 trackingNumber: 0, userData: nil))
             view.mouseExited(with: exit)

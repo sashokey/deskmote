@@ -17,7 +17,7 @@ public final class CommandShiftModule {
     private var sessionInactive = false
 
     public init(hasPermission: @escaping () -> Bool = AXIsProcessTrusted) {
-        monitor = KeyboardMonitor(hasPermission: hasPermission, readInput: { ShortcutRecognizer.currentInput() }) {
+        monitor = unsafe KeyboardMonitor(hasPermission: hasPermission, readInput: { ShortcutRecognizer.currentInput() }) {
             let status = SystemInputSources.selectNext()
             if status != 0 {
                 Alerts.error("Couldn’t Switch Input Source",

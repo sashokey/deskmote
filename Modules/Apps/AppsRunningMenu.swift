@@ -196,7 +196,7 @@ final class AppsRunningMenu {
         menu.isClosed = false
         menu.intendedPanel = nil
         menu.presentationRevision = nil
-        guard commands.isActive, let window = searchField.window, window.isVisible, window.isKeyWindow,
+        guard commands.isActive, let window = searchField.attachedWindow, window.isVisible, window.isKeyWindow,
               let editor = searchField.currentEditor(), window.firstResponder === editor else { return }
         menu.intendedPanel = window
         menu.presentationRevision = commands.revision
@@ -210,7 +210,7 @@ final class AppsRunningMenu {
 
     private func quitRunningApplication(_ app: NSRunningApplication, from menu: AppsRunningRootMenu?) {
         guard let menu, runningRootIdentity == menu.identity, menu.presentationRevision == commands.revision,
-              let panel = menu.intendedPanel, panel === searchField.window, panel.isVisible, canRestoreSearch(in: panel),
+              let panel = menu.intendedPanel, panel === searchField.attachedWindow, panel.isVisible, canRestoreSearch(in: panel),
               environment.frontmost()?.isEqual(app) == true else {
             _ = app.terminate()
             return
@@ -311,7 +311,7 @@ final class AppsRunningMenu {
         defer { if pendingQuitFocus === attempt { cancelPendingQuitFocus() } }
         guard commands.isActive, commands.revision == attempt.presentationRevision,
               runningRootIdentity == attempt.menuIdentity, !searchField.isHiddenOrHasHiddenAncestor,
-              let panel = attempt.panel, panel === searchField.window, panel.isVisible, canRestoreSearch(in: panel),
+              let panel = attempt.panel, panel === searchField.attachedWindow, panel.isVisible, canRestoreSearch(in: panel),
               let successor = attempt.successor, environment.frontmost()?.isEqual(successor) == true else { return }
 
         cancelPendingQuitFocus()

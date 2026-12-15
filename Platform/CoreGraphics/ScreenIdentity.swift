@@ -43,8 +43,8 @@ enum DisplayIdentity {
     }
 
     static func uuidString(forDisplayID id: CGDirectDisplayID) -> String? {
-        guard let uuid = CGDisplayCreateUUIDFromDisplayID(id) else { return nil }
-        return CFUUIDCreateString(nil, uuid.takeRetainedValue()) as String?
+        guard let uuid = unsafe CGDisplayCreateUUIDFromDisplayID(id) else { return nil }
+        return unsafe CFUUIDCreateString(nil, uuid.takeRetainedValue()) as String?
     }
 
     @MainActor

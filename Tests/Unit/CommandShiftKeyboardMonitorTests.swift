@@ -9,9 +9,9 @@ final class KeyboardMonitorTests: XCTestCase {
             let replacement = try TapFixture()
             let fixture = MainActorFixture(original)
             var switches = 0
-            let monitor = KeyboardMonitor(
+            let monitor = unsafe KeyboardMonitor(
                 hasPermission: { true },
-                makeTap: { fixture.value.makeTap($0, $1, $2, $3, $4, $5) },
+                makeTap: { unsafe fixture.value.makeTap($0, $1, $2, $3, $4, $5) },
                 enableTap: { fixture.value.setEnabled($0, $1) },
                 isTapEnabled: { _ in fixture.value.enabled },
                 readTaps: { fixture.value.installedTaps() },
@@ -134,9 +134,9 @@ final class KeyboardMonitorTests: XCTestCase {
         try MainActor.assumeIsolated {
             let fixture = try TapFixture()
             let counter = fixture.invalidationCounter
-            CFMachPortSetInvalidationCallBack(fixture.port) { _, context in
-                guard let context else { return }
-                Unmanaged<TapFixture.InvalidationCounter>.fromOpaque(context).takeUnretainedValue().calls += 1
+            unsafe CFMachPortSetInvalidationCallBack(fixture.port) { _, context in
+                guard let context = unsafe context else { return }
+                unsafe Unmanaged<TapFixture.InvalidationCounter>.fromOpaque(context).takeUnretainedValue().calls += 1
             }
             var observed: [KeyboardMonitor.State] = []
             let monitor = fixture.makeMonitor()
@@ -367,7 +367,7 @@ final class KeyboardMonitorTests: XCTestCase {
     func testMissingPermissionDoesNotCreateAnEventTap() {
         MainActor.assumeIsolated {
             var attempted = false
-            let monitor = KeyboardMonitor(
+            let monitor = unsafe KeyboardMonitor(
                 hasPermission: { false },
                 makeTap: { _, _, _, _, _, _ in attempted = true; return nil },
                 onShortcut: {}
@@ -383,7 +383,7 @@ final class KeyboardMonitorTests: XCTestCase {
             var placement: CGEventTapPlacement?
             var options: CGEventTapOptions?
             var mask: CGEventMask = 0
-            let monitor = KeyboardMonitor(
+            let monitor = unsafe KeyboardMonitor(
                 hasPermission: { true },
                 makeTap: { tap, position, mode, events, _, _ in
                     location = tap
@@ -409,7 +409,7 @@ final class KeyboardMonitorTests: XCTestCase {
 }
 
 @MainActor
-private final class TapFixture {
+@safe private final class TapFixture {
     final class InvalidationCounter {
         var calls = 0
     }
@@ -428,9 +428,9 @@ private final class TapFixture {
     private var context: UnsafeMutableRawPointer?
 
     init() throws {
-        var context = CFMachPortContext()
-        context.info = Unmanaged.passUnretained(invalidationCounter).toOpaque()
-        port = try XCTUnwrap(CFMachPortCreate(nil, { _, _, _, _ in }, &context, nil))
+        var context = unsafe CFMachPortContext()
+        unsafe context.info = Unmanaged.passUnretained(invalidationCounter).toOpaque()
+        port = unsafe try XCTUnwrap(CFMachPortCreate(nil, { _, _, _, _ in }, &context, nil))
     }
 
     func makeMonitor(
@@ -438,7 +438,7 @@ private final class TapFixture {
         readInput: @escaping () -> ShortcutRecognizer = { .init() },
         onShortcut: @escaping () -> Void = {}
     ) -> KeyboardMonitor {
-        KeyboardMonitor(
+        unsafe KeyboardMonitor(
             hasPermission: hasPermission, makeTap: makeTap, enableTap: setEnabled,
             isTapEnabled: { _ in self.enabled }, readTaps: installedTaps,
             readInput: readInput, onShortcut: onShortcut
@@ -457,8 +457,8 @@ private final class TapFixture {
         tap?.tappingProcess = getpid()
         tap?.eventsOfInterest = removedEvents.reduce(mask) { $0 & ~(1 << $1.rawValue) }
         tap?.enabled = enabled
-        self.callback = callback
-        self.context = context
+        unsafe self.callback = callback
+        unsafe self.context = context
         return port
     }
 
@@ -491,9 +491,9 @@ private final class TapFixture {
         let event = try XCTUnwrap(CGEvent(source: nil))
         event.timestamp = DispatchTime.now().uptimeNanoseconds
         event.flags = flags
-        let callback = try XCTUnwrap(callback)
-        let result = callback(OpaquePointer(bitPattern: 1)!, type, event, context)
-        XCTAssertTrue(result?.takeUnretainedValue() === event)
+        let callback = unsafe try XCTUnwrap(callback)
+        let result = unsafe callback(OpaquePointer(bitPattern: 1)!, type, event, context)
+        unsafe XCTAssertTrue(result?.takeUnretainedValue() === event)
         XCTAssertEqual(event.flags, flags)
     }
 }

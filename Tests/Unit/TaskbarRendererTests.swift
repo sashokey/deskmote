@@ -5,7 +5,7 @@ import XCTest
 extension TaskbarButtonView {
     func clickForTesting() {
         let point = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: nil)
-        let number = window?.windowNumber ?? 0
+        let number = attachedWindow?.windowNumber ?? 0
         let down = NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 1,
                                      windowNumber: number, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
         let up = NSEvent.mouseEvent(with: .leftMouseUp, location: point, modifierFlags: [], timestamp: 2,
@@ -19,8 +19,8 @@ extension TaskbarButtonView {
 extension TaskbarWindowListView {
     func clickRowForTesting(at index: Int) throws {
         let application = NSApplication.shared
-        let detached = window == nil
-        let panel = window ?? NSPanel(contentRect: bounds, styleMask: [.borderless, .nonactivatingPanel],
+        let detached = attachedWindow == nil
+        let panel = attachedWindow ?? NSPanel(contentRect: bounds, styleMask: [.borderless, .nonactivatingPanel],
                                       backing: .buffered, defer: false)
         if detached {
             panel.isReleasedWhenClosed = false
@@ -112,8 +112,8 @@ final class TaskbarRendererTests: XCTestCase {
 
     private func sendTerminalDrag(_ drag: FileDrag, to destination: NSView) {
         let callback = #selector(NSDraggingDestination.draggingEnded(_:))
-        guard let method = class_getInstanceMethod(type(of: destination), callback),
-              method != class_getInstanceMethod(NSView.self, callback) else { return }
+        guard let method = unsafe class_getInstanceMethod(type(of: destination), callback),
+              unsafe method != class_getInstanceMethod(NSView.self, callback) else { return }
         (destination as any NSDraggingDestination).draggingEnded?(drag)
     }
 
@@ -219,7 +219,7 @@ final class TaskbarRendererTests: XCTestCase {
             view.setTaskbarTransparent(false)
             view.layoutSubtreeIfNeeded()
             XCTAssertTrue(window.appearance === appearance)
-            XCTAssertTrue(caption.window === window)
+            XCTAssertTrue(caption.attachedWindow === window)
             XCTAssertEqual(content.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]), .darkAqua)
             var effectiveColor: NSColor?
             caption.effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -234,13 +234,13 @@ final class TaskbarRendererTests: XCTestCase {
             XCTAssertEqual(view.bounds.width, 60)
             XCTAssertEqual(content.bounds.width, 60)
             let overflow = try XCTUnwrap(content.overflowButton)
-            XCTAssertTrue(overflow.window === window)
+            XCTAssertTrue(overflow.attachedWindow === window)
             XCTAssertEqual(overflow.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]), .darkAqua)
             for transparent in [false, true] {
                 view.setTaskbarTransparent(transparent)
                 view.layoutSubtreeIfNeeded()
-                let gap = content.convert(CGPoint(x: 3, y: 31.75), to: view.superview)
-                let overflowPoint = content.convert(CGPoint(x: overflow.frame.midX, y: 31.75), to: view.superview)
+                let gap = content.convert(CGPoint(x: 3, y: 31.75), to: view.parentView)
+                let overflowPoint = content.convert(CGPoint(x: overflow.frame.midX, y: 31.75), to: view.parentView)
                 XCTAssertTrue(view.hitTest(gap) === content)
                 XCTAssertTrue(view.hitTest(overflowPoint) === overflow)
             }
@@ -757,7 +757,7 @@ final class TaskbarRendererTests: XCTestCase {
         button.onHover?(true)
         await clock.advance()
         let list = try XCTUnwrap(popup.content as? TaskbarWindowListView)
-        let enter = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: .zero,
+        let enter = try XCTUnwrap(unsafe NSEvent.enterExitEvent(with: .mouseEntered, location: .zero,
             modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil, eventNumber: 0,
             trackingNumber: 0, userData: nil))
         list.mouseEntered(with: enter)
@@ -765,7 +765,7 @@ final class TaskbarRendererTests: XCTestCase {
         button.onHover?(false)
         await clock.advance(allowIdle: true)
         XCTAssertTrue(popup.isPresented)
-        let exit = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseExited, location: .zero,
+        let exit = try XCTUnwrap(unsafe NSEvent.enterExitEvent(with: .mouseExited, location: .zero,
             modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil, eventNumber: 0,
             trackingNumber: 0, userData: nil))
         list.mouseExited(with: exit)
@@ -997,7 +997,7 @@ final class TaskbarRendererTests: XCTestCase {
             XCTAssertFalse(trackingRect.contains(button.convert(CGPoint(x: point.x, y: 32.25), from: content)))
             XCTAssertTrue(area.options.contains(.activeAlways))
             panel.pointer = content.convert(point, to: nil)
-            let entered = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered,
+            let entered = try XCTUnwrap(unsafe NSEvent.enterExitEvent(with: .mouseEntered,
                 location: panel.pointer, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: panel.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
             (area.owner as? NSResponder)?.mouseEntered(with: entered)
@@ -1251,10 +1251,10 @@ final class TaskbarRendererTests: XCTestCase {
     }
 
     func testLatePopupExitRetiresOnlyTheListAndRespectsTheHoveredAnchor() async throws {
-        let enter = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: .zero,
+        let enter = try XCTUnwrap(unsafe NSEvent.enterExitEvent(with: .mouseEntered, location: .zero,
             modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil, eventNumber: 0,
             trackingNumber: 0, userData: nil))
-        let exit = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseExited, location: .zero,
+        let exit = try XCTUnwrap(unsafe NSEvent.enterExitEvent(with: .mouseExited, location: .zero,
             modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil, eventNumber: 0,
             trackingNumber: 0, userData: nil))
         for returnsToAnchor in [true, false] {
@@ -1401,7 +1401,7 @@ final class TaskbarRendererTests: XCTestCase {
         XCTAssertTrue(popup.content === list)
 
         func event(_ type: NSEvent.EventType) -> NSEvent {
-            NSEvent.enterExitEvent(with: type, location: .zero, modifierFlags: [],
+            unsafe NSEvent.enterExitEvent(with: type, location: .zero, modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
                 eventNumber: 0, trackingNumber: 0, userData: nil)!
         }
@@ -1714,7 +1714,7 @@ final class TaskbarRendererTests: XCTestCase {
         var hovering: [Bool] = []
         button.onHover = { hovering.append($0) }
         for type: NSEvent.EventType in [.mouseEntered, .mouseExited] {
-            let event = NSEvent.enterExitEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            let event = unsafe NSEvent.enterExitEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                               windowNumber: 0, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil)!
             if type == .mouseEntered { button.mouseEntered(with: event) }
             else { button.mouseExited(with: event) }
@@ -1738,7 +1738,7 @@ final class TaskbarRendererTests: XCTestCase {
             var clicks = 0
             button.onClick = { clicks += 1 }
             func event(_ type: NSEvent.EventType) -> NSEvent {
-                NSEvent.enterExitEvent(with: type, location: .zero, modifierFlags: [],
+                unsafe NSEvent.enterExitEvent(with: type, location: .zero, modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
                     eventNumber: 0, trackingNumber: 0, userData: nil)!
             }
@@ -1843,7 +1843,7 @@ final class TaskbarRendererTests: XCTestCase {
     private func indicatorPixels(_ button: TaskbarButtonView, scale: CGFloat) throws -> (frame: CGRect, color: NSColor) {
         CATransaction.flush()
         let presentation = try XCTUnwrap(button.indicator.layer?.presentation())
-        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(40 * scale),
+        let bitmap = try XCTUnwrap(unsafe NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(40 * scale),
                                                    pixelsHigh: Int(4 * scale), bitsPerSample: 8,
                                                    samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                                    colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
@@ -2001,11 +2001,11 @@ final class TaskbarRendererTests: XCTestCase {
             let row = try XCTUnwrap(list.nativeRow(at: index))
             let cell: NSTableCellView = row
             cell.layoutSubtreeIfNeeded()
-            XCTAssertEqual(cell.imageView?.frame, CGRect(x: 8, y: 12, width: 16, height: 16))
-            let label = try XCTUnwrap(cell.textField)
+            XCTAssertEqual(unsafe cell.imageView?.frame, CGRect(x: 8, y: 12, width: 16, height: 16))
+            let label = try XCTUnwrap(unsafe cell.textField)
             XCTAssertEqual(label.alignmentRect(forFrame: label.frame), CGRect(x: 32, y: 12, width: 148, height: 20))
             XCTAssertEqual(row.closeButton.frame, CGRect(x: 180, y: 4, width: 32, height: 32))
-            XCTAssertEqual(cell.textField?.stringValue, windows[index].title)
+            XCTAssertEqual(unsafe cell.textField?.stringValue, windows[index].title)
         }
         list.tableView.scrollRowToVisible(2)
         XCTAssertGreaterThan(list.scrollView.contentView.bounds.minY, 0)
@@ -2033,7 +2033,7 @@ final class TaskbarRendererTests: XCTestCase {
         list.tableView.scrollRowToVisible(199)
         list.layoutSubtreeIfNeeded()
         let row = try XCTUnwrap(list.tableView.view(atColumn: 0, row: 199, makeIfNecessary: true) as? TaskbarWindowListRow)
-        XCTAssertEqual(row.textField?.stringValue, "Updated offscreen title")
+        XCTAssertEqual(unsafe row.textField?.stringValue, "Updated offscreen title")
         try list.clickRowForTesting(at: 199)
         row.closeButton.performClick(nil)
         XCTAssertEqual(activated, ["window-199"])
@@ -2057,7 +2057,7 @@ final class TaskbarRendererTests: XCTestCase {
         requested.removeAll()
         image = NSImage(size: NSSize(width: 32, height: 32))
         list.refreshIcons()
-        XCTAssertTrue(row.imageView?.image === image)
+        XCTAssertTrue(unsafe row.imageView?.image === image)
         XCTAssertEqual(list.tableView.selectedRow, 0)
         XCTAssertGreaterThan(requested.count, 0)
         XCTAssertLessThan(requested.count, 20)
@@ -2081,7 +2081,7 @@ final class TaskbarRendererTests: XCTestCase {
             let row = try XCTUnwrap(list.nativeRow(at: index))
             visitedRows.append(row)
             XCTAssertEqual(row.item.id, "window-\(index)")
-            XCTAssertEqual(row.textField?.stringValue, windows[index].title)
+            XCTAssertEqual(unsafe row.textField?.stringValue, windows[index].title)
             try list.clickRowForTesting(at: index)
             row.closeButton.performClick(nil)
         }
@@ -2125,7 +2125,7 @@ final class TaskbarRendererTests: XCTestCase {
         content.buttonViews["group:test.editor"]?.clickForTesting()
         let list = try XCTUnwrap(popup.content as? TaskbarWindowListView)
         let row = try XCTUnwrap(list.nativeRow(at: 1))
-        row.mouseEntered(with: try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: .zero,
+        row.mouseEntered(with: try XCTUnwrap(unsafe NSEvent.enterExitEvent(with: .mouseEntered, location: .zero,
             modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil, eventNumber: 0,
             trackingNumber: 0, userData: nil)))
         XCTAssertFalse(row.closeButton.isHidden)
@@ -2144,7 +2144,7 @@ final class TaskbarRendererTests: XCTestCase {
         updated[2] = TaskbarWindowPresentation(item: windows[2].item, title: "Changed title", isActive: false)
         list.updateTitles(windows: updated)
         XCTAssertTrue(list.nativeRow(at: 2) === original)
-        XCTAssertEqual(original.textField?.stringValue, "Changed title")
+        XCTAssertEqual(unsafe original.textField?.stringValue, "Changed title")
     }
 
     func testNativeTableMouseTrackingActivatesTheClickedRow() throws {
@@ -2228,7 +2228,7 @@ final class TaskbarRendererTests: XCTestCase {
                             button.displayIfNeeded()
                         }
                     }
-                    let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(width * 2), pixelsHigh: 64,
+                    let image = unsafe NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(width * 2), pixelsHigh: 64,
                                                  bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                                  colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
                     let context = NSGraphicsContext(bitmapImageRep: image)!.cgContext
@@ -2275,10 +2275,10 @@ extension TaskbarRendererTests {
             button.clickForTesting()
             XCTAssertEqual(popup.keyRequests, 1)
             let list = try XCTUnwrap(popup.content as? TaskbarWindowListView)
-            let enter = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: .zero,
+            let enter = try XCTUnwrap(unsafe NSEvent.enterExitEvent(with: .mouseEntered, location: .zero,
                 modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil, eventNumber: 0,
                 trackingNumber: 0, userData: nil))
-            let exit = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseExited, location: .zero,
+            let exit = try XCTUnwrap(unsafe NSEvent.enterExitEvent(with: .mouseExited, location: .zero,
                 modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil, eventNumber: 0,
                 trackingNumber: 0, userData: nil))
             list.mouseEntered(with: enter)
@@ -2635,7 +2635,7 @@ extension TaskbarRendererTests {
 
     private func sendTrackingEvent(_ type: NSEvent.EventType, at point: CGPoint, to view: NSView,
                                    timestamp: TimeInterval = 0) throws {
-        let event = try XCTUnwrap(NSEvent.enterExitEvent(with: type, location: point, modifierFlags: [],
+        let event = try XCTUnwrap(unsafe NSEvent.enterExitEvent(with: type, location: point, modifierFlags: [],
             timestamp: ProcessInfo.processInfo.systemUptime + timestamp, windowNumber: view.window?.windowNumber ?? 0, context: nil,
             eventNumber: 0, trackingNumber: 0, userData: nil))
         if type == .mouseEntered { view.mouseEntered(with: event) }

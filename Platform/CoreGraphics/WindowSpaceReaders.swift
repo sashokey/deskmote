@@ -47,27 +47,28 @@ struct SpaceMembershipRead: Equatable, Sendable {
 private enum SpaceNativeReader {
     private typealias MainConnectionID = @convention(c) () -> Int32
     private static let connectionAPI = "SLSMainConnectionID"
-    private static let connection = function(connectionAPI, as: MainConnectionID.self)
-    nonisolated(unsafe) private static let library = dlopen(
-        "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY | RTLD_LOCAL
-    )
+    private static let connection = unsafe symbol(connectionAPI) {
+        unsafe unsafeBitCast($0, to: MainConnectionID.self)
+    }
 
     static func compatibilityFailure(api: String, majorVersion: Int) -> SpaceReadFailure? {
         guard majorVersion != WindowPlatformABI.validatedMajorVersion else { return nil }
         return SpaceReadFailure(api: api, reason: .untestedSystemVersion, field: "macOS.majorVersion", value: majorVersion)
     }
 
-    static func function<T>(_ name: String, as type: T.Type) -> Result<T, SpaceReadFailure> {
+    static func symbol<Function>(_ name: String, bind: (UnsafeMutableRawPointer) -> Function) -> Result<Function, SpaceReadFailure> {
         if let failure = compatibilityFailure(api: name, majorVersion: ProcessInfo.processInfo.operatingSystemVersion.majorVersion) {
             return .failure(failure)
         }
-        guard let library else {
+        let path = "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight"
+        guard let library = unsafe dlopen(path, RTLD_LAZY | RTLD_LOCAL) else {
             return .failure(SpaceReadFailure(api: name, reason: .libraryUnavailable, field: "SkyLight"))
         }
-        guard let address = dlsym(library, name) else {
+        guard let address = unsafe dlsym(library, name) else {
+            unsafe dlclose(library)
             return .failure(SpaceReadFailure(api: name, reason: .symbolUnavailable))
         }
-        return .success(unsafeBitCast(address, to: type))
+        return unsafe .success(bind(address))
     }
 
     static func connectionID() -> Result<Int32, SpaceReadFailure> {
@@ -105,7 +106,9 @@ private enum SpaceNativeReader {
 enum ManagedSpaceLayoutReader {
     private typealias CopySpaces = @convention(c) (Int32) -> Unmanaged<CFTypeRef>?
     private static let api = "SLSCopyManagedDisplaySpaces"
-    private static let copySpaces = SpaceNativeReader.function(api, as: CopySpaces.self)
+    private static let copySpaces = unsafe SpaceNativeReader.symbol(api) {
+        unsafe unsafeBitCast($0, to: CopySpaces.self)
+    }
 
     static func layout(forDisplayUUID uuid: String) -> SpaceLayoutSnapshot? {
         guard let layouts = layouts() else { return nil }
@@ -119,9 +122,9 @@ enum ManagedSpaceLayoutReader {
         if let failure = SpaceNativeReader.compatibilityFailure(api: api, majorVersion: majorVersion) {
             return .failure(failure)
         }
-        return copySpaces.flatMap { copy in
+        return unsafe copySpaces.flatMap { copy in
             SpaceNativeReader.connectionID().flatMap { connection in
-                let response = copy(connection)?.takeRetainedValue()
+                let response = unsafe copy(connection)?.takeRetainedValue()
                 guard let result = response else { return failure(.nullResponse) }
                 guard CFGetTypeID(result) == CFArrayGetTypeID() else { return failure(.invalidType, field: "response") }
                 return parseChecked(result)
@@ -328,7 +331,9 @@ enum WindowSpaceObservation {
 enum WindowSpaceMembershipReader {
     private typealias CopySpacesForWindows = @convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFTypeRef>?
     static let membershipAPI = "SLSCopySpacesForWindows"
-    private static let copySpaces = SpaceNativeReader.function(membershipAPI, as: CopySpacesForWindows.self)
+    private static let copySpaces = unsafe SpaceNativeReader.symbol(membershipAPI) {
+        unsafe unsafeBitCast($0, to: CopySpacesForWindows.self)
+    }
 
     #if DESKMOTE_TEST
     private typealias CopyWindowsForSpace = @convention(c) (
@@ -336,7 +341,9 @@ enum WindowSpaceMembershipReader {
     ) -> Unmanaged<CFTypeRef>?
 
     static let batchAPI = "SLSCopyWindowsWithOptionsAndTags"
-    private static let copyWindows = SpaceNativeReader.function(batchAPI, as: CopyWindowsForSpace.self)
+    private static let copyWindows = unsafe SpaceNativeReader.symbol(batchAPI) {
+        unsafe unsafeBitCast($0, to: CopyWindowsForSpace.self)
+    }
 
     static func windowNumbers(forSpaceID spaceID: Int) -> Set<Int>? { try? readWindowNumbers(spaceID).get() }
     #endif
@@ -348,12 +355,12 @@ enum WindowSpaceMembershipReader {
         guard spaceID > 0 else {
             return .failure(SpaceReadFailure(api: batchAPI, reason: .invalidValue, field: "Space ID", value: spaceID))
         }
-        return copyWindows.flatMap { copy in
+        return unsafe copyWindows.flatMap { copy in
             SpaceNativeReader.connectionID().flatMap { connection in
                 var setTags: UInt64 = 0
                 var clearTags: UInt64 = 0
                 let numbers = [NSNumber(value: spaceID)] as CFArray
-                let response = copy(connection, 0, numbers, 0x7, &setTags, &clearTags)?.takeRetainedValue()
+                let response = unsafe copy(connection, 0, numbers, 0x7, &setTags, &clearTags)?.takeRetainedValue()
                 return SpaceNativeReader.identifiers(response, api: batchAPI).map(Set.init)
             }
         }
@@ -366,10 +373,10 @@ enum WindowSpaceMembershipReader {
             return .failure(SpaceReadFailure(api: membershipAPI, reason: .invalidValue,
                                              field: "window number", value: windowNumber))
         }
-        return copySpaces.flatMap { copy in
+        return unsafe copySpaces.flatMap { copy in
             SpaceNativeReader.connectionID().flatMap { connection in
                 let numbers = [NSNumber(value: windowNumber)] as CFArray
-                let response = copy(connection, 0x7, numbers)?.takeRetainedValue()
+                let response = unsafe copy(connection, 0x7, numbers)?.takeRetainedValue()
                 return SpaceNativeReader.identifiers(response, api: membershipAPI)
             }
         }

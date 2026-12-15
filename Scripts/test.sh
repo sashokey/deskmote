@@ -10,8 +10,9 @@ python3 -Werror -B Scripts/check_swift_policy.py
 
 variant="${1:-}"
 case "$variant" in
-  full|base) ;;
-  *) printf 'Usage: bash Scripts/test.sh {full|base}\n' >&2; exit 2 ;;
+  full|base) configuration="$variant" ;;
+  no-finder) configuration=no_finder ;;
+  *) printf 'Usage: bash Scripts/test.sh {full|base|no-finder}\n' >&2; exit 2 ;;
 esac
 python3 -Werror -B Scripts/check_localization.py
 python3 -Werror -B -m unittest discover -s Scripts -p 'test_*.py'
@@ -25,12 +26,12 @@ xcodebuild test \
   -destination 'platform=macOS,arch=arm64' \
   -disableAutomaticPackageResolution -skipPackageUpdates \
   -parallel-testing-enabled NO \
-  DESKMOTE_VARIANT="$variant" DESKMOTE_APPS_TEST_HOOKS=YES CODE_SIGNING_ALLOWED=NO \
+  DESKMOTE_VARIANT="$configuration" DESKMOTE_APPS_TEST_HOOKS=YES CODE_SIGNING_ALLOWED=NO \
   2>&1 | tee "$test_dir/xcodebuild.log"
 python3 -Werror -B Scripts/check_availability_warnings.py "$test_dir/xcodebuild.log"
 
 if [[ "$variant" == full ]]; then
-  swift=(xcrun swiftc -swift-version 6 -warnings-as-errors -target arm64-apple-macos27.0 -module-cache-path "$test_dir/module-cache" -parse-as-library)
+  swift=(xcrun swiftc -swift-version 6 -strict-concurrency=complete -strict-memory-safety -warnings-as-errors -target arm64-apple-macos27.0 -module-cache-path "$test_dir/module-cache" -parse-as-library)
   "${swift[@]}" Extensions/FinderFileCreator/{FileCreator,FinderSync,FinderFileCreationIPC}.swift \
     Tests/FinderFileCreator/FileCreatorTests.swift \
     -o "$test_dir/FinderFileCreatorTests"

@@ -367,7 +367,7 @@ final class TaskbarWindowListView: NSGlassEffectView, NSTableViewDataSource, NST
 
     private func receivePointer(_ event: NSEvent) {
         guard pointer.receive(event, in: self, tracking: tracking) else { return }
-        updatePointerPresence { isMouseInside = window == nil ? event.type != .mouseExited : pointer.isInside(self) }
+        updatePointerPresence { isMouseInside = attachedWindow == nil ? event.type != .mouseExited : pointer.isInside(self) }
     }
 
     override func mouseEntered(with event: NSEvent) { receivePointer(event) }
@@ -416,13 +416,15 @@ final class TaskbarWindowListRow: NSTableCellView {
     private(set) var item: TaskbarWindowPresentation
     var title: String {
         didSet {
-            textField?.stringValue = WindowDisplayTitle.singleLine(title)
+            titleLabel.stringValue = WindowDisplayTitle.singleLine(title)
             setAccessibilityLabel(title)
         }
     }
     private(set) var icon: NSImage?
     private(set) var close: () -> Void
     private(set) var fileHover: () -> Void
+    private let iconView = NSImageView()
+    private let titleLabel = NSTextField(labelWithString: "")
     let closeButton = NSButton()
     var onDragPresence: ((TaskbarWindowListRow, Bool) -> Void)?
     var onHighlightChanged: ((Bool) -> Void)?
@@ -443,18 +445,18 @@ final class TaskbarWindowListRow: NSTableCellView {
         self.close = close
         self.fileHover = fileHover
         super.init(frame: CGRect(x: 0, y: 0, width: TaskbarMetrics.windowListWidth, height: TaskbarMetrics.windowListRowHeight))
-        let iconView = NSImageView()
         iconView.image = icon
         iconView.imageScaling = .scaleProportionallyDown
         iconView.setAccessibilityElement(false)
-        imageView = iconView
+        unsafe imageView = iconView
         addSubview(iconView)
-        let label = NSTextField(labelWithString: WindowDisplayTitle.singleLine(window.title))
+        let label = titleLabel
+        label.stringValue = WindowDisplayTitle.singleLine(window.title)
         label.font = NSFont.systemFont(ofSize: 13)
         label.lineBreakMode = .byTruncatingTail
         label.maximumNumberOfLines = 1
         label.setAccessibilityElement(false)
-        textField = label
+        unsafe textField = label
         addSubview(label)
         closeButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)
         closeButton.imagePosition = .imageOnly
@@ -480,7 +482,7 @@ final class TaskbarWindowListRow: NSTableCellView {
 
     func updateIcon(_ image: NSImage?) {
         icon = image
-        imageView?.image = image
+        iconView.image = image
     }
 
     func configure(window: TaskbarWindowPresentation, icon: NSImage?,
@@ -492,7 +494,7 @@ final class TaskbarWindowListRow: NSTableCellView {
         item = window
         title = window.title
         self.icon = icon
-        imageView?.image = icon
+        iconView.image = icon
         self.close = close
         self.fileHover = fileHover
     }
@@ -500,10 +502,9 @@ final class TaskbarWindowListRow: NSTableCellView {
 
     override func layout() {
         super.layout()
-        imageView?.frame = CGRect(x: 8, y: 12, width: 16, height: 16)
-        if let textField {
-            textField.frame = textField.frame(forAlignmentRect: CGRect(x: 32, y: 12, width: max(0, bounds.width - 68), height: 20))
-        }
+        iconView.frame = CGRect(x: 8, y: 12, width: 16, height: 16)
+        let titleBounds = CGRect(x: 32, y: 12, width: max(0, bounds.width - 68), height: 20)
+        titleLabel.frame = titleLabel.frame(forAlignmentRect: titleBounds)
         closeButton.frame = CGRect(x: bounds.width - 36, y: 4, width: 32, height: 32)
     }
 
@@ -535,7 +536,7 @@ final class TaskbarWindowListRow: NSTableCellView {
         let isNewDrag = fileDrag?.sequence != sequence
         if isNewDrag { delayedActivation.cancel() }
         let location = sender.draggingLocation
-        let destination = sender.draggingDestinationWindow ?? window
+        let destination = sender.draggingDestinationWindow ?? attachedWindow
         fileDrag = (sequence, destination.map { .screen($0.convertPoint(toScreen: location)) } ?? .detached(location))
         if isNewDrag { onDragPresence?(self, true) }
         scheduleFileHover()
@@ -549,7 +550,7 @@ final class TaskbarWindowListRow: NSTableCellView {
             if let drag = self.fileDrag {
                 self.enclosingScrollView?.layoutSubtreeIfNeeded()
                 guard !Task.isCancelled else { return }
-                guard let location = drag.location.point(in: self.window),
+                guard let location = drag.location.point(in: self.attachedWindow),
                       self.visibleRect.contains(self.convert(location, from: nil)) else {
                     self.cancelFileHover()
                     return

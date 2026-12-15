@@ -161,7 +161,7 @@ enum FinderFileCreationIPCTests {
         let cleanupOutcome = requestText(in: cleanup, identity: cleanupIdentity, bundle: bundle) { _ in
             FinderFileCreationHandler { descriptor in
                 var info = stat()
-                let isTextFile = fstat(descriptor, &info) == 0 && info.st_mode & S_IFMT == S_IFREG
+                let isTextFile = unsafe fstat(descriptor, &info) == 0 && info.st_mode & S_IFMT == S_IFREG
                 let result = close(descriptor)
                 guard isTextFile, result == 0 else { return result }
                 let call = cleanupCalls.withLock { count in

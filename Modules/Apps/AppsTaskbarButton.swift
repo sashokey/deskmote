@@ -103,7 +103,7 @@ final class AppsTaskbarButton: NSButton {
         let center = NotificationCenter.default
         geometryObservers.forEach(center.removeObserver)
         geometryObservers.removeAll()
-        guard let window else { return }
+        guard let window = attachedWindow else { return }
         geometryObservers = [NSWindow.didMoveNotification, NSWindow.didResizeNotification].map { name in
             center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.clearPointer() }
@@ -119,14 +119,14 @@ final class AppsTaskbarButton: NSButton {
     }
 
     private var hovered: Bool {
-        guard !isHiddenOrHasHiddenAncestor, let window, let point = pointer.location(in: window) else { return false }
+        guard !isHiddenOrHasHiddenAncestor, let window = attachedWindow, let point = pointer.location(in: window) else { return false }
         return isMousePoint(convert(point, from: nil), in: visibleRect)
     }
 
     private func receivePointer(_ event: NSEvent) {
         if event.type != .mouseMoved, let area = event.trackingArea, area !== hoverTracking { return }
         let wasHovered = hovered
-        guard pointer.receive(event, in: window, clearsPosition: event.type == .mouseExited) else { return }
+        guard pointer.receive(event, in: attachedWindow, clearsPosition: event.type == .mouseExited) else { return }
         if hovered != wasHovered { updateSelection(animated: true) }
     }
 
@@ -149,11 +149,31 @@ final class AppsTaskbarButton: NSButton {
     private func updateSelection(animated: Bool = false) {
         let opacity = appearanceSettings.select(state == .on, hovered, pressed, selection, effectiveAppearance)
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = animated && window?.isVisible == true && !reduceMotion()
+            context.duration = animated && attachedWindow?.isVisible == true && !reduceMotion()
                 ? appearanceSettings.buttonTransition : 0
             selection.animator().alphaValue = opacity
             icon.showColor(hovered || state == .on)
         }
+    }
+}
+
+enum AppsIconPixels {
+    static func desaturate(_ bytes: consuming MutableSpan<UInt8>, width: Int, height: Int, rowBytes: Int) -> Bool {
+        guard width > 0, height > 0, rowBytes > 0, width <= rowBytes / 4,
+              height <= bytes.count / rowBytes else { return false }
+        for row in 0..<height {
+            let start = row * rowBytes
+            for offset in stride(from: start, to: start + width * 4, by: 4) {
+                let red = 54 * Int(bytes[offset])
+                let green = 183 * Int(bytes[offset + 1])
+                let blue = 19 * Int(bytes[offset + 2])
+                let luminance = UInt8((red + green + blue + 128) / 256)
+                bytes[offset] = luminance
+                bytes[offset + 1] = luminance
+                bytes[offset + 2] = luminance
+            }
+        }
+        return true
     }
 }
 
@@ -165,19 +185,17 @@ private final class AppsTaskbarIconView: NSView {
             ?? NSWorkspace.shared.icon(forFile: bundle)
         let pixels = 128
         var rect = CGRect(x: 0, y: 0, width: pixels, height: pixels)
-        guard let original = color.cgImage(forProposedRect: &rect, context: nil, hints: nil),
-              let gray = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8,
+        guard let original = unsafe color.cgImage(forProposedRect: &rect, context: nil, hints: nil),
+              let gray = unsafe CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8,
                                    bytesPerRow: pixels * 4, space: CGColorSpaceCreateDeviceRGB(),
                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
-              let buffer = gray.data?.assumingMemoryBound(to: UInt8.self) else { return (color, color) }
+              gray.width == pixels, gray.height == pixels, gray.bytesPerRow == pixels * 4,
+              let data = unsafe gray.data else { return (color, color) }
         gray.interpolationQuality = .high
         gray.draw(original, in: CGRect(x: 0, y: 0, width: pixels, height: pixels))
-        for offset in stride(from: 0, to: gray.bytesPerRow * gray.height, by: 4) {
-            let luminance = UInt8((54 * Int(buffer[offset]) + 183 * Int(buffer[offset + 1]) + 19 * Int(buffer[offset + 2]) + 128) / 256)
-            buffer[offset] = luminance
-            buffer[offset + 1] = luminance
-            buffer[offset + 2] = luminance
-        }
+        let storage = unsafe MutableSpan<UInt8>(_unsafeStart: data, byteCount: pixels * pixels * 4)
+        guard AppsIconPixels.desaturate(storage, width: pixels, height: pixels, rowBytes: pixels * 4)
+        else { return (color, color) }
         guard let monochrome = gray.makeImage() else { return (color, color) }
         return (color, NSImage(cgImage: monochrome, size: color.size))
     }()

@@ -16,11 +16,16 @@ enum ProcessLiveness {
     static func startTime(pid: pid_t) -> timeval? {
         guard pid > 0 else { return nil }
         var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
-        var info = kinfo_proc()
-        var size = MemoryLayout<kinfo_proc>.stride
-        let result = sysctl(&mib, u_int(mib.count), &info, &size, nil, 0)
-        guard result == 0, size > 0 else { return nil }
-        return info.kp_proc.p_starttime
+        var info = unsafe kinfo_proc()
+        var size = unsafe MemoryLayout<kinfo_proc>.stride
+        let result = unsafe sysctl(&mib, u_int(mib.count), &info, &size, nil, 0)
+        guard result == 0 else { return nil }
+        return unsafe startTime(in: info, byteCount: size)
+    }
+
+    static func startTime(in record: borrowing kinfo_proc, byteCount: Int) -> timeval? {
+        guard unsafe byteCount == MemoryLayout<kinfo_proc>.stride else { return nil }
+        return unsafe record.kp_proc.p_starttime
     }
 }
 

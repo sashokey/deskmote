@@ -559,7 +559,7 @@ final class PanelLifecycleTests: XCTestCase {
         coordinator.applySpaceFullscreen(true)
         XCTAssertFalse(content.hasExplicitPopup)
         XCTAssertFalse(popup.isPresented)
-        XCTAssertNil(firstTrigger.window)
+        XCTAssertNil(firstTrigger.attachedWindow)
         XCTAssertFalse(firstPanel.responderRequests.dropFirst(beforeHide).contains(ObjectIdentifier(searchFocus)))
         XCTAssertFalse(firstPanel.responderRequests.dropFirst(beforeHide).contains(ObjectIdentifier(search)))
 
@@ -579,7 +579,7 @@ final class PanelLifecycleTests: XCTestCase {
         NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: currentMenu)
         let beforeStop = panel.responderRequests.count
         reopened.stopMenuActions()
-        XCTAssertNil(trigger.window)
+        XCTAssertNil(trigger.attachedWindow)
         XCTAssertTrue(panel.firstResponder === restoredFocus)
         XCTAssertFalse(panel.responderRequests.dropFirst(beforeStop).contains(ObjectIdentifier(restoredFocus)))
         XCTAssertFalse(panel.responderRequests.dropFirst(beforeStop).contains(ObjectIdentifier(search)))

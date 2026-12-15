@@ -34,10 +34,10 @@ struct FinderDirectoryIdentity: Codable, Equatable, Sendable {
     }
 
     static func capture(at directory: URL) -> Self? {
-        directory.withUnsafeFileSystemRepresentation { path in
-            guard let path else { return nil }
+        unsafe directory.withUnsafeFileSystemRepresentation { path in
+            guard let path = unsafe path else { return nil }
             var info = stat()
-            guard stat(path, &info) == 0 else { return nil }
+            guard unsafe stat(path, &info) == 0 else { return nil }
             return Self(info)
         }
     }
@@ -56,16 +56,19 @@ enum FinderFileCreationIPC {
     static func requirement(for bundleURL: URL) -> String? {
         let flags = SecCSFlags(rawValue: 0)
         var code: SecStaticCode?
-        guard SecStaticCodeCreateWithPath(bundleURL as CFURL, flags, &code) == errSecSuccess,
+        guard unsafe SecStaticCodeCreateWithPath(bundleURL as CFURL, flags, &code) == errSecSuccess,
               let code,
               SecStaticCodeCheckValidity(code, flags, nil) == errSecSuccess else { return nil }
 
         var information: CFDictionary?
-        guard SecCodeCopySigningInformation(code, flags, &information) == errSecSuccess,
+        guard unsafe SecCodeCopySigningInformation(code, flags, &information) == errSecSuccess,
               let signature = (information as? [String: Any])?[kSecCodeInfoUnique as String] as? Data,
               !signature.isEmpty else { return nil }
 
-        let fingerprint = signature.map { String(format: "%02x", $0) }.joined()
+        let digits = Array("0123456789abcdef".utf8)
+        let fingerprint = String(decoding: signature.flatMap {
+            [digits[Int($0 >> 4)], digits[Int($0 & 15)]]
+        }, as: UTF8.self)
         return "cdhash H\"\(fingerprint)\""
     }
 }

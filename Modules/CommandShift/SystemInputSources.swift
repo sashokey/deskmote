@@ -5,7 +5,7 @@ enum SystemInputSources {
     static func selectNext() -> OSStatus {
         selectNext(
             readSources: available,
-            readCurrent: { TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() },
+            readCurrent: { unsafe TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() },
             identifier: identifier,
             select: { TISSelectInputSource($0) }
         )
@@ -32,12 +32,15 @@ enum SystemInputSources {
     }
 
     private static func available(matching filter: CFDictionary) -> [TISInputSource] {
-        guard let list = TISCreateInputSourceList(filter, false)?.takeRetainedValue() else { return [] }
+        guard let list = unsafe TISCreateInputSourceList(filter, false)?.takeRetainedValue() else { return [] }
         return list as? [TISInputSource] ?? []
     }
 
     private static func identifier(_ source: TISInputSource) -> String? {
-        guard let pointer = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return nil }
-        return Unmanaged<CFString>.fromOpaque(pointer).takeUnretainedValue() as String
+        guard let pointer = unsafe TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return nil }
+        return withExtendedLifetime(source) {
+            let value = unsafe Unmanaged<CFTypeRef>.fromOpaque(pointer).takeUnretainedValue()
+            return value as? String
+        }
     }
 }

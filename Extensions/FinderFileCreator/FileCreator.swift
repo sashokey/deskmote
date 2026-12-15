@@ -32,9 +32,9 @@ enum FileCreator {
     }
 
     private static func openDirectory(_ directory: URL) throws -> Int32 {
-        try directory.withUnsafeFileSystemRepresentation { path in
-            guard let path else { throw CocoaError(.fileWriteInvalidFileName) }
-            let descriptor = open(path, O_SEARCH | O_CLOEXEC)
+        unsafe try directory.withUnsafeFileSystemRepresentation { path in
+            guard let path = unsafe path else { throw CocoaError(.fileWriteInvalidFileName) }
+            let descriptor = unsafe open(path, O_SEARCH | O_CLOEXEC)
             guard descriptor >= 0 else { throw fileError() }
             return descriptor
         }
@@ -42,7 +42,7 @@ enum FileCreator {
 
     private static func verifyOpenedDirectory(_ descriptor: Int32, expected: FinderDirectoryIdentity?) throws {
         var info = stat()
-        guard fstat(descriptor, &info) == 0 else { throw fileError() }
+        guard unsafe fstat(descriptor, &info) == 0 else { throw fileError() }
         if let expected, FinderDirectoryIdentity(info) != expected { throw POSIXError(.ESTALE) }
     }
 
@@ -59,7 +59,7 @@ enum FileCreator {
             let name = "\(FinderTextDocument.title)\(suffix).txt"
             try verifyDestination(directory, expected: expected)
 
-            let descriptor = openat(destination, name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o666)
+            let descriptor = unsafe openat(destination, name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o666)
             if descriptor >= 0 {
                 return (directory.appending(path: name, directoryHint: .notDirectory), descriptor)
             }

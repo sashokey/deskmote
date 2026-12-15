@@ -260,13 +260,13 @@ struct NativeAccessibilityOperations: AccessibilityOperations {
 
     func copy(_ element: AXUIElement, _ attribute: CFString) -> (AXError, CFTypeRef?) {
         var value: CFTypeRef?
-        let error = AXUIElementCopyAttributeValue(element, attribute, &value)
+        let error = unsafe AXUIElementCopyAttributeValue(element, attribute, &value)
         return (error, value)
     }
 
     func copyAttributes(_ element: AXUIElement, _ attributes: [String]) -> (AXError, [CFTypeRef]?) {
         var values: CFArray?
-        let error = AXUIElementCopyMultipleAttributeValues(element, attributes as CFArray, [], &values)
+        let error = unsafe AXUIElementCopyMultipleAttributeValues(element, attributes as CFArray, [], &values)
         return (error, values as? [CFTypeRef])
     }
 
@@ -274,7 +274,7 @@ struct NativeAccessibilityOperations: AccessibilityOperations {
         guard batch.0 == .success, let values = batch.1 else { return batch.0 }
         for value in values where CFGetTypeID(value) == AXValueGetTypeID() {
             var error = AXError.failure
-            if AXValueGetValue(unsafeDowncast(value, to: AXValue.self), .axError, &error), error == .apiDisabled {
+            if unsafe AXValueGetValue(unsafeDowncast(value, to: AXValue.self), .axError, &error), error == .apiDisabled {
                 return error
             }
         }
@@ -290,7 +290,7 @@ struct NativeAccessibilityOperations: AccessibilityOperations {
 
     func pidResult(_ element: AXUIElement) -> (AXError, pid_t?) {
         var value: pid_t = 0
-        let status = AXUIElementGetPid(element, &value)
+        let status = unsafe AXUIElementGetPid(element, &value)
         return (status, status == .success ? value : nil)
     }
 
@@ -304,7 +304,7 @@ struct NativeAccessibilityOperations: AccessibilityOperations {
     }
     func isSettable(_ element: AXUIElement, _ attribute: CFString) -> (AXError, Bool) {
         var value = DarwinBoolean(false)
-        let error = AXUIElementIsAttributeSettable(element, attribute, &value)
+        let error = unsafe AXUIElementIsAttributeSettable(element, attribute, &value)
         return (error, value.boolValue)
     }
 }
@@ -606,7 +606,7 @@ struct AXWindowReader: AppTrackerWindowReading, Sendable {
 
     static func validatedElement(_ value: CFTypeRef?) -> AXUIElement? {
         guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-        return unsafeDowncast(value, to: AXUIElement.self)
+        return unsafe unsafeDowncast(value, to: AXUIElement.self)
     }
 
     static func validatedElements(_ value: CFTypeRef?, budget: OperationReadBudget? = nil) -> [AXUIElement]? {
@@ -825,7 +825,7 @@ struct AXWindowReader: AppTrackerWindowReading, Sendable {
             for (attribute, value) in zip(attributes, values) {
                 if CFGetTypeID(value) == CFNullGetTypeID() { continue }
                 var error = AXError.failure
-                if let axValue = axValue(from: value), AXValueGetValue(axValue, .axError, &error) {
+                if let axValue = axValue(from: value), unsafe AXValueGetValue(axValue, .axError, &error) {
                     result[attribute] = (error, nil)
                 } else {
                     result[attribute] = (.success, value)
@@ -1060,8 +1060,8 @@ struct AXWindowReader: AppTrackerWindowReading, Sendable {
         var size = CGSize.zero
         guard AXValueGetType(position) == .cgPoint,
               AXValueGetType(sizeValueRef) == .cgSize,
-              AXValueGetValue(position, .cgPoint, &point),
-              AXValueGetValue(sizeValueRef, .cgSize, &size) else {
+              unsafe AXValueGetValue(position, .cgPoint, &point),
+              unsafe AXValueGetValue(sizeValueRef, .cgSize, &size) else {
             return nil
         }
 
@@ -1089,18 +1089,18 @@ struct AXWindowReader: AppTrackerWindowReading, Sendable {
         if let flag = value as? NSNumber { return !flag.boolValue }
         guard let axValue = axValue(from: value) else { return false }
         var error = AXError.failure
-        return AXValueGetValue(axValue, .axError, &error) && (error == .attributeUnsupported || error == .noValue)
+        return unsafe AXValueGetValue(axValue, .axError, &error) && (error == .attributeUnsupported || error == .noValue)
     }
 
     func writeWindowSize(_ size: CGSize, to element: AXUIElement) -> AXError {
         var size = size
-        guard let value = AXValueCreate(.cgSize, &size) else { return .illegalArgument }
+        guard let value = unsafe AXValueCreate(.cgSize, &size) else { return .illegalArgument }
         return accessibility.set(element, kAXSizeAttribute as CFString, value)
     }
 
     func writeWindowPosition(_ position: CGPoint, to element: AXUIElement) -> AXError {
         var position = position
-        guard let value = AXValueCreate(.cgPoint, &position) else { return .illegalArgument }
+        guard let value = unsafe AXValueCreate(.cgPoint, &position) else { return .illegalArgument }
         return accessibility.set(element, kAXPositionAttribute as CFString, value)
     }
 
@@ -1163,7 +1163,7 @@ struct AXWindowReader: AppTrackerWindowReading, Sendable {
 
     private func axValue(from value: CFTypeRef) -> AXValue? {
         guard CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
-        return unsafeDowncast(value, to: AXValue.self)
+        return unsafe unsafeDowncast(value, to: AXValue.self)
     }
 
     @discardableResult
@@ -1217,23 +1217,23 @@ enum AXWindowIDBridge {
         ]
 
         for path in frameworkPaths {
-            guard let handle = dlopen(path, RTLD_LAZY) else { continue }
+            guard let handle = unsafe dlopen(path, RTLD_LAZY) else { continue }
             for symbolName in symbolNames {
-                if let symbol = dlsym(handle, symbolName) {
-                    return unsafeBitCast(symbol, to: GetWindowFunction.self)
+                if let symbol = unsafe dlsym(handle, symbolName) {
+                    return unsafe unsafeBitCast(symbol, to: GetWindowFunction.self)
                 }
             }
-            dlclose(handle)
+            unsafe dlclose(handle)
         }
 
         return nil
     }()
 
     static func cgWindowIDResult(for element: AXUIElement) -> (AXError, UInt32?) {
-        guard let getWindowFunction else { return (.notImplemented, nil) }
+        guard let getWindowFunction = unsafe getWindowFunction else { return (.notImplemented, nil) }
 
         var windowID = CGWindowID(0)
-        let status = getWindowFunction(element, &windowID)
+        let status = unsafe getWindowFunction(element, &windowID)
         return (status, status == .success && windowID != 0 ? windowID : nil)
     }
 

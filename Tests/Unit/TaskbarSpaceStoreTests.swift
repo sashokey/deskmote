@@ -669,7 +669,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
         center.post(name: NSWorkspace.didActivateApplicationNotification, object: nil)
         await waitUntil { rendered && button.image !== originalImage }
         XCTAssertEqual(runtime.snapshot, originalSnapshot)
-        XCTAssertNil(view.window)
+        XCTAssertNil(view.attachedWindow)
     }
 
     private func waitUntil(_ predicate: () -> Bool) async {
@@ -730,7 +730,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
         center.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         await waitUntil { view.taskbarContent.groups.flatMap(\.windows).map(\.id) == ["window-1"] }
         XCTAssertEqual(ordering.liveOrder, ["window-2", "window-1"])
-        XCTAssertNil(view.window)
+        XCTAssertNil(view.attachedWindow)
     }
 
     func testSpaceChangeInvalidatesProjectionBeforeTheFirstKnownLayout() async throws {
@@ -1231,8 +1231,8 @@ final class TaskbarSpaceStoreTests: XCTestCase {
         fixture.values.send(original)
         await waitUntil { ids(left) == ["window-2", "window-1"] && ids(right).isEmpty }
         XCTAssertEqual(runtime.snapshot.windows.count, 2)
-        XCTAssertNil(left.window)
-        XCTAssertNil(right.window)
+        XCTAssertNil(left.attachedWindow)
+        XCTAssertNil(right.attachedWindow)
     }
 
     func testDisplayTransferToAnInactiveDestinationSpaceNeedsNoRetry() async throws {
@@ -2154,7 +2154,7 @@ extension TaskbarSpaceStoreTests {
         XCTAssertTrue(source.buttonViews[key] === initialButton)
         destinationRead.release.signal()
         await waitUntil { source.buttonViews[key] == nil && destination.buttonViews[key] != nil }
-        XCTAssertTrue(projection.views.allSatisfy { $0.window == nil })
+        XCTAssertTrue(projection.views.allSatisfy { $0.attachedWindow == nil })
     }
 
     func testOrdinaryOverlapConfirmationKeepsButtonThroughProofRefreshAndLoss() async throws {
@@ -2214,7 +2214,7 @@ extension TaskbarSpaceStoreTests {
         XCTAssertEqual(readsWithoutOverlap.withLock { $0 }, 1, "Losing overlap must refresh the destination membership")
         XCTAssertNil(source.buttonViews[key])
         XCTAssertNotNil(destination.buttonViews[key])
-        XCTAssertTrue(projection.views.allSatisfy { $0.window == nil })
+        XCTAssertTrue(projection.views.allSatisfy { $0.attachedWindow == nil })
     }
 
     func testUnconfirmedSourcePlacementIsRevokedWhenADisplayDisconnects() async throws {
@@ -2245,7 +2245,7 @@ extension TaskbarSpaceStoreTests {
                                     .init(uuid: "left", cgFrame: CGRect(x: 0, y: 0, width: 800, height: 600))
                                    ], primaryUUID: "left")))
         XCTAssertFalse(store.snapshot.hasRetainedTransferPlacement, "Disconnecting the destination must revoke provisional placement immediately")
-        XCTAssertTrue(projection.views.allSatisfy { $0.window == nil })
+        XCTAssertTrue(projection.views.allSatisfy { $0.attachedWindow == nil })
     }
 
     func testExhaustedConfirmationDoesNotLeaveAnInertSourceButton() async throws {
@@ -2273,7 +2273,7 @@ extension TaskbarSpaceStoreTests {
         await flushSnapshotDelivery()
         XCTAssertEqual(projection.buttonIDs, [["window-2"], []])
         XCTAssertFalse(store.snapshot.hasRetainedTransferPlacement)
-        XCTAssertTrue(projection.views.allSatisfy { $0.window == nil })
+        XCTAssertTrue(projection.views.allSatisfy { $0.attachedWindow == nil })
     }
 
     func testKeepsSourceButtonUntilFirstConfirmedDestinationRender() async throws {
@@ -2325,7 +2325,7 @@ extension TaskbarSpaceStoreTests {
         await waitUntil { firstConfirmedRender != nil }
         XCTAssertEqual(firstConfirmedRender, [false, true], "The first render after confirmation must show the destination button")
         XCTAssertFalse(gate.timedOut.withLock { $0 })
-        XCTAssertTrue(projection.views.allSatisfy { $0.window == nil })
+        XCTAssertTrue(projection.views.allSatisfy { $0.attachedWindow == nil })
     }
 
     func testNewButtonRendersOnFirstMembershipTurnWhileTransferIsPending() async throws {
@@ -2374,7 +2374,7 @@ extension TaskbarSpaceStoreTests {
         XCTAssertNil(store.snapshot.memberships[identity])
         XCTAssertNil(destination.buttonViews["window:window-1"])
         XCTAssertFalse(gate.timedOut.withLock { $0 })
-        XCTAssertTrue(projection.views.allSatisfy { $0.window == nil })
+        XCTAssertTrue(projection.views.allSatisfy { $0.attachedWindow == nil })
     }
 
     func testKeepsSourceButtonWhileOverlapIsRechecked() async throws {
@@ -2425,7 +2425,7 @@ extension TaskbarSpaceStoreTests {
         gate.release.signal()
         await waitUntil { source.buttonViews[key] == nil && destination.buttonViews[key] != nil }
         XCTAssertFalse(gate.timedOut.withLock { $0 })
-        XCTAssertTrue(projection.views.allSatisfy { $0.window == nil })
+        XCTAssertTrue(projection.views.allSatisfy { $0.attachedWindow == nil })
     }
 
     func testTopologyChangeHoldsTheReservationUntilItsLayoutsAreObserved() async throws {

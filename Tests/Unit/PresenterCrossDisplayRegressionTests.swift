@@ -135,7 +135,7 @@ final class PresenterCrossDisplayRegressionTests: XCTestCase {
             withExtendedLifetime(presenter) {}
         }
         await waitUntil { view.taskbarContent.buttonViews.count == 10 }
-        XCTAssertNil(view.window)
+        XCTAssertNil(view.attachedWindow)
         let originalGroups = view.taskbarContent.groups
         let originalLayout = view.taskbarContent.layoutResult
         let originalLabels = view.taskbarContent.buttonViews.mapValues(\.title)
@@ -154,7 +154,7 @@ final class PresenterCrossDisplayRegressionTests: XCTestCase {
             XCTAssertEqual(view.taskbarContent.buttonViews.mapValues(\.title), originalLabels)
         }
         XCTAssertTrue(view.isHidden)
-        XCTAssertNil(view.window)
+        XCTAssertNil(view.attachedWindow)
         print("Presenter churn repro: remote-title-only snapshots=5, local metadata unchanged=true, buttons=10, hidden=true, window=nil, iconProvider calls=\(iconRequests)")
         XCTAssertEqual(iconRequests, 0, "Five remote-display title snapshots reconfigured all ten hidden local buttons despite identical local groups, labels and layout")
     }
@@ -267,7 +267,7 @@ extension PresenterCrossDisplayRegressionTests {
 
         content.update(groups: buttonUpdateGroups([stable, decomposed, rawTitle]), refreshIcons: true)
 
-        XCTAssertNil(view.window)
+        XCTAssertNil(view.attachedWindow)
         XCTAssertTrue(content.buttonViews["window:button-update-0"] === stationary)
         XCTAssertTrue(content.buttonViews["window:button-update-1"] === unicode)
         XCTAssertTrue(content.buttonViews["window:button-update-2"] === changed)
@@ -315,7 +315,7 @@ extension PresenterCrossDisplayRegressionTests {
         XCTAssertNotNil(recreated.iconView.image)
         XCTAssertTrue(recreated.titleLabel.isHidden)
         XCTAssertEqual(recreated.accessibilityLabel(), String(localized: "More windows"))
-        XCTAssertNil(view.window)
+        XCTAssertNil(view.attachedWindow)
     }
 
     private func buttonUpdateGroups(_ titles: [String]) -> [TaskbarGroupPresentation] {
@@ -389,6 +389,6 @@ extension PresenterCrossDisplayRegressionTests {
         content.update(groups: [single])
         XCTAssertTrue(content.layoutResult.combinedGroups.isEmpty)
         try checkButton(firstID, title: titles[0])
-        XCTAssertNil(view.window)
+        XCTAssertNil(view.attachedWindow)
     }
 }
