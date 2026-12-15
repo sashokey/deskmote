@@ -1,8 +1,11 @@
-import json
+from __future__ import annotations
+
+from validated_data import json_value, mapping, sequence
 import sys
 
-def summary(report):
-    targets = [target for target in report["targets"] if target["name"] == "DeskMote.app"]
+def summary(report: object) -> str:
+    rows = (mapping(row) for row in sequence(mapping(report)["targets"]))
+    targets = [target for target in rows if target["name"] == "DeskMote.app"]
     if len(targets) != 1:
         raise ValueError("Expected exactly one DeskMote.app coverage target")
     target = targets[0]
@@ -16,4 +19,4 @@ def summary(report):
 
 if __name__ == "__main__":
     with open(sys.argv[1]) as source:
-        print(summary(json.load(source)))
+        print(summary(json_value(source.read())))

@@ -1,13 +1,16 @@
-import json
+from __future__ import annotations
+
+from validated_data import dictionaries, json_value, mapping, sequence, text as string_value
 import os
 from pathlib import Path
 import re
 import shlex
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Mapping, Sequence
 
 from check_release_inputs import VARIANT_TARGETS
+from check_static import language
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,7 +40,7 @@ FORBIDDEN = re.compile(
 )
 
 
-def project_files(root, suffix):
+def project_files(root: Path, suffix: str) -> Iterator[Path]:
     for directory, children, files in os.walk(root):
         if Path(directory) == root:
             children[:] = sorted(set(children) - {".git", ".build", "build", "dist", "DerivedData"})
@@ -46,64 +49,68 @@ def project_files(root, suffix):
                 yield Path(directory) / name
 
 
-def check_flags(text, location):
+def check_flags(text: str, location: str | Path) -> list[str]:
     errors = [f"{location}: forbidden option {m.group()}" for m in FORBIDDEN.finditer(text)]
-    for name, value in ASSIGNMENT.findall(text):
+    for assignment in ASSIGNMENT.finditer(text):
+        name, value = string_value(assignment.group(1)), string_value(assignment.group(2))
         value = value.strip("'\"").strip()
         if value not in SETTINGS[name]:
             errors.append(f"{location}: forbidden {name}={value}")
     return errors
 
 
-def project_objects(root):
+def project_objects(root: Path) -> dict[str, dict[str, object]]:
     path = root / "DeskMote.xcodeproj/project.pbxproj"
-    graph = json.loads(subprocess.check_output(["/usr/bin/plutil", "-convert", "json", "-o", "-", path]))
-    return graph["objects"]
+    graph = mapping(json_value(subprocess.check_output(["/usr/bin/plutil", "-convert", "json", "-o", "-", path])))
+    return dictionaries(graph["objects"])
 
 
-def check_settings(settings, location, require_defaults):
+def check_settings(settings: Mapping[str, object], location: str, require_defaults: bool) -> list[str]:
     errors = []
     if require_defaults:
         for key in REQUIRED.keys() - settings.keys():
             errors.append(f"{location}: missing {key}")
     for key, value in settings.items():
         name = key.split("[")[0]
-        if isinstance(value, list):
-            value = " ".join(value)
-        if name in SETTINGS and str(value).strip() not in SETTINGS[name]:
-            errors.append(f"{location}: forbidden {key}={value}")
+        if name not in SETTINGS and name != "OTHER_SWIFT_FLAGS":
+            continue
+        option = " ".join(string_value(item) for item in sequence(value)) if isinstance(value, list) else string_value(value)
+        if name in SETTINGS and option.strip() not in SETTINGS[name]:
+            errors.append(f"{location}: forbidden {key}={option}")
         if name == "OTHER_SWIFT_FLAGS":
-            errors.extend(check_flags(value, location))
+            errors.extend(check_flags(option, location))
     return errors
 
 
-def configurations(objects):
+def configurations(objects: dict[str, dict[str, object]]) -> Iterator[tuple[dict[str, object], dict[str, object]]]:
     for owner in objects.values():
         if owner["isa"] in ("PBXProject", "PBXNativeTarget"):
-            for identifier in objects[owner["buildConfigurationList"]]["buildConfigurations"]:
-                yield owner, objects[identifier]
+            group = objects[string_value(owner["buildConfigurationList"])]
+            for identifier in sequence(group["buildConfigurations"]):
+                yield owner, objects[string_value(identifier)]
 
 
-def check_project(root):
+def check_project(root: Path) -> list[str]:
     objects = project_objects(root)
     errors = []
     for owner, config in configurations(objects):
         location = f"{owner.get('name', 'Project')} {config['name']}"
-        errors.extend(check_settings(config["buildSettings"], location, owner["isa"] == "PBXProject"))
+        errors.extend(check_settings(mapping(config["buildSettings"]), location, owner["isa"] == "PBXProject"))
     for obj in objects.values():
         if obj["isa"] == "PBXBuildFile":
             errors.extend(check_flags(str(obj.get("settings", {})), "per-file flags"))
-    for config in project_files(root, ".xcconfig"):
-        text = re.sub(r"//.*", "", config.read_text().replace("\\\n", " "))
-        errors.extend(check_flags(text, config.relative_to(root)))
+    for path in project_files(root, ".xcconfig"):
+        text = re.sub(r"//.*", "", path.read_text().replace("\\\n", " "))
+        errors.extend(check_flags(text, path.relative_to(root)))
     return errors
 
 
-def check_effective_settings(records, targets, configuration, variant):
+def check_effective_settings(records: Sequence[Mapping[str, object]], targets: set[str],
+                             configuration: str, variant: str) -> list[str]:
     errors = []
     seen = set()
     for settings in records:
-        target = settings["TARGET_NAME"]
+        target = string_value(settings["TARGET_NAME"])
         if settings["CONFIGURATION"] != configuration:
             errors.append(f"{target}: missing configuration {configuration}")
         if settings.get("DESKMOTE_VARIANT") != variant:
@@ -115,35 +122,38 @@ def check_effective_settings(records, targets, configuration, variant):
     return errors
 
 
-def check_xcode(root):
+def check_xcode(root: Path) -> list[str]:
     objects = project_objects(root)
-    targets = {obj["name"] for obj in objects.values() if obj["isa"] == "PBXNativeTarget"}
-    names = {config["name"] for owner, config in configurations(objects)}
+    targets = {string_value(obj["name"]) for obj in objects.values() if obj["isa"] == "PBXNativeTarget"}
+    names = {string_value(config["name"]) for owner, config in configurations(objects)}
     errors = []
     for name in sorted(names):
         command = ["xcodebuild", "-project", "DeskMote.xcodeproj", "-alltargets", "-configuration", name,
                    "-disableAutomaticPackageResolution", "-skipPackageUpdates", "-showBuildSettings", "-json"]
         for variant in VARIANTS:
             output = subprocess.check_output([*command, f"DESKMOTE_VARIANT={variant}"], cwd=root)
-            records = [result["buildSettings"] for result in json.loads(output)]
+            records = [mapping(mapping(row)["buildSettings"]) for row in sequence(json_value(output))]
             errors.extend(check_effective_settings(records, targets, name, variant))
     return errors
 
 
-def check_scripts(root):
+def check_scripts(root: Path) -> list[str]:
     errors = []
-    for script in project_files(root, ".sh"):
+    for script in project_files(root, ""):
+        if language(script) != "bash":
+            continue
         text = script.read_text().replace("\\\n", " ")
         for line in text.splitlines():
             if line.lstrip().startswith("#"):
                 continue
-            command = line.replace('"', "").replace("'", "")
+            command = line.strip().replace('"', "").replace("'", "")
             location = script.relative_to(root)
             arguments = "\n".join(shlex.split(line, comments=True)) if "SWIFT_" in line else command
             errors.extend(check_flags(arguments, location))
-            for call in re.finditer(r"(?:\bswiftc\b|(?:^|[\s;(=/])swift(?=\s+-))([^;|&)]*)", command):
-                flags = call[1].split()
-                if not re.search(r"-swift-version\s+6(?:\s|$)", call[1]) or not set(DRIVER_FLAGS) <= set(flags):
+            for call in re.finditer(r"(?:\bswiftc\b|(?:^|[;(&|]\s*|/|\bxcrun\s+|\bexec\s+)swift(?=\s))([^;|&)]*)", command):
+                command_flags = string_value(call.group(1))
+                flags = command_flags.split()
+                if not re.search(r"-swift-version\s+6(?:\s|$)", command_flags) or not set(DRIVER_FLAGS) <= set(flags):
                     errors.append(f"{location}: Swift requires {' '.join(DRIVER_FLAGS)}")
     return errors
 
@@ -183,7 +193,7 @@ def check_inferred_types(arguments: Sequence[str]) -> list[str]:
                 match = SOURCE.match(raw.decode())
                 if match is None:
                     raise ValueError("Unrecognized Swift source record")
-                source = Path(match.group(1)).resolve()
+                source = Path(string_value(match.group(1))).resolve()
                 seen.add(source)
                 path = str(source.relative_to(ROOT)) if source.is_relative_to(ROOT) else str(source)
                 line_number = 0
@@ -198,8 +208,8 @@ def check_inferred_types(arguments: Sequence[str]) -> list[str]:
             elif b"(pattern_named type=" in raw and b"Any" in raw:
                 binding = BINDING.search(raw.decode())
                 if binding:
-                    kind = binding.group(1)
-                    name = binding.group(2)
+                    kind = string_value(binding.group(1))
+                    name = string_value(binding.group(2))
                     key = (path, name, kind)
                     if 0 < line_number <= len(lines) and remaining.get(key) == lines[line_number - 1].strip():
                         del remaining[key]
@@ -262,16 +272,16 @@ def check_build(arguments: list[str]) -> list[str]:
     return check_build_log(Path(log), targets)
 
 
-def check_sources(root):
+def check_sources(root: Path) -> list[str]:
     compiler = Path(subprocess.check_output(["xcrun", "--find", "swift"], text=True).strip())
     host = compiler.parents[1] / "lib/swift/host"
     files = [path.relative_to(root) for path in project_files(root, ".swift")]
-    command = [compiler, *DRIVER_FLAGS, "-I", host, "-L", host,
-               ROOT / "Scripts/SwiftExceptions.swift", *files]
+    command = [str(compiler), *DRIVER_FLAGS, "-I", str(host), "-L", str(host),
+               str(ROOT / "Scripts/SwiftExceptions.swift"), *map(str, files)]
     return subprocess.check_output(command, cwd=root, text=True).splitlines()
 
 
-def inspect_sources():
+def inspect_sources() -> list[str]:
     try:
         if sys.argv[1:2] == ["--build-log"]:
             return check_build(sys.argv[2:])
@@ -280,6 +290,8 @@ def inspect_sources():
         if sys.argv[1:] == ["--xcode-phase"]:
             location = f"{os.environ['TARGET_NAME']} {os.environ['CONFIGURATION']}"
             errors = check_settings(os.environ, location, True)
+            if not errors:
+                subprocess.run([sys.executable, "-Werror", "-B", ROOT / "Scripts/check_static.py"], check=True)
         else:
             errors = check_xcode(ROOT)
             swift = Path(subprocess.check_output(["xcrun", "--find", "swift"], text=True).strip())
@@ -293,7 +305,7 @@ def inspect_sources():
     return errors
 
 
-def main():
+def main() -> int:
     errors = inspect_sources()
     for error in errors:
         print(error, file=sys.stderr)

@@ -1,5 +1,12 @@
 #!/usr/bin/env -S python3 -Werror -B
-import json, pathlib, re, sys, unicodedata
+from __future__ import annotations
+
+import pathlib
+import re
+import sys
+import unicodedata
+
+from validated_data import catalog_strings
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CATALOG = ROOT / 'Resources/Localizable.xcstrings'
@@ -13,12 +20,12 @@ RE_LOCALIZED = re.compile(r'String\(\s*localized:\s*(?!""")' + STR)
 RE_SWIFTUI = re.compile(r'\b(?:Text|Button|Toggle|Label|Picker|TextField)\(\s*' + STR)
 RE_STRING = re.compile(STR)
 
-SKIP_FILES = set()
+SKIP_FILES: set[str] = set()
 
-def unescape(s):
+def unescape(s: str) -> str:
     return s.replace('\\"', '"').replace('\\n', '\n').replace('\\\\', '\\')
 
-def strip_comments(text):
+def strip_comments(text: str) -> str:
     out = []
     in_block = False
     for line in text.splitlines():
@@ -39,10 +46,10 @@ def strip_comments(text):
         out.append(line)
     return '\n'.join(out)
 
-def lineno_of(text, pos):
+def lineno_of(text: str, pos: int) -> int:
     return text.count('\n', 0, pos) + 1
 
-def eval_multiline(block_lines, closing_indent):
+def eval_multiline(block_lines: list[str], closing_indent: int) -> str:
     out = []
     for line in block_lines:
         line = line[closing_indent:] if len(line) >= closing_indent else line.lstrip()
@@ -51,7 +58,7 @@ def eval_multiline(block_lines, closing_indent):
     text = re.sub(r'\\\n', '', text)
     return text
 
-def extract_multiline(path):
+def extract_multiline(path: pathlib.Path) -> list[str]:
     lines = pathlib.Path(path).read_text(encoding='utf-8').splitlines()
     keys = []
     i = 0
@@ -68,12 +75,13 @@ def extract_multiline(path):
         i += 1
     return keys
 
-def contains_non_latin_letters(value):
+def contains_non_latin_letters(value: str) -> bool:
     return any(char.isalpha() and not unicodedata.name(char, '').startswith('LATIN ')
                for char in value)
 
-def scan(directories=DIRS):
-    used, non_latin_literals = {}, []
+def scan(directories: list[str] = DIRS) -> tuple[dict[str, list[str]], list[tuple[str, str]]]:
+    used: dict[str, list[str]] = {}
+    non_latin_literals: list[tuple[str, str]] = []
     for d in directories:
         for f in sorted((ROOT / d).rglob('*.swift')):
             rel = str(f.relative_to(ROOT))
@@ -93,27 +101,24 @@ def scan(directories=DIRS):
                     non_latin_literals.append((f'{rel}:{lineno_of(text, m.start())}', m.group(1)))
     return used, non_latin_literals
 
-def value_of(entry, lang):
-    return entry.get('localizations', {}).get(lang, {}).get('stringUnit', {}).get('value')
-
 RE_PLACEHOLDER = re.compile(r'%(?:\d+\$)?(?:@|d|lld|ld|u|f|s|%)')
 
-def placeholder_mismatches(catalog):
+def placeholder_mismatches(catalog: dict[str, dict[str, str]]) -> list[tuple[str, str, list[str], list[str]]]:
     out = []
     for key, entry in catalog.items():
-        expected = RE_PLACEHOLDER.findall(value_of(entry, 'en') or key)
+        expected = [match[0] for match in RE_PLACEHOLDER.finditer(entry.get('en') or key)]
         for lang in LANGUAGES:
-            value = value_of(entry, lang)
+            value = entry.get(lang)
             if value is None:
                 continue
-            actual = RE_PLACEHOLDER.findall(value)
+            actual = [match[0] for match in RE_PLACEHOLDER.finditer(value)]
             if actual != expected:
                 out.append((key, lang, expected, actual))
     return out
 
-def main():
-    core_catalog = json.loads(CATALOG.read_text(encoding='utf-8'))['strings']
-    apps_catalog = json.loads(APPS_CATALOG.read_text(encoding='utf-8'))['strings']
+def main() -> int:
+    core_catalog = catalog_strings(CATALOG)
+    apps_catalog = catalog_strings(APPS_CATALOG)
     core_used, core_literals = scan()
     apps_used, apps_literals = scan(['Modules/Apps'])
     used = core_used | apps_used
@@ -123,10 +128,10 @@ def main():
     tables = ((core_catalog, core_used), (apps_catalog, apps_used))
     missing = {k: v for entries, uses in tables for k, v in uses.items() if k not in entries}
     unused = [k for entries, uses in tables for k in entries if k not in uses]
-    untranslated = {lang: [k for entries, _ in tables for k, v in entries.items() if not value_of(v, lang)]
+    untranslated = {lang: [k for entries, _ in tables for k, v in entries.items() if not v.get(lang)]
                     for lang in LANGUAGES}
-    infoplist = json.loads(INFOPLIST_CATALOG.read_text(encoding='utf-8'))['strings']
-    infoplist_untranslated = {lang: [k for k, v in infoplist.items() if not value_of(v, lang)] for lang in LANGUAGES}
+    infoplist = catalog_strings(INFOPLIST_CATALOG)
+    infoplist_untranslated = {lang: [k for k, v in infoplist.items() if not v.get(lang)] for lang in LANGUAGES}
     placeholder_drift = placeholder_mismatches(core_catalog) + placeholder_mismatches(apps_catalog)
     non_latin_keys = [key for key in used if contains_non_latin_letters(key)]
 

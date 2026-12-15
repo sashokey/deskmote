@@ -1,3 +1,6 @@
+from __future__ import annotations
+
+import os
 import subprocess
 import plistlib
 import tempfile
@@ -6,20 +9,27 @@ from pathlib import Path
 from unittest.mock import patch
 
 import check_bundle
-from check_release_inputs import FULL, NESTED, VARIANT_TARGETS, audit_symbols, check_source, validate_link_map
+from check_release_inputs import check_registrations, FULL, NESTED, VARIANT_TARGETS, audit_symbols, check_source, validate_link_map
 
 
 ROOT = Path(__file__).resolve().parents[1]
 VERIFIER = ROOT / "Scripts/lib/release_binary.sh"
 
 
+def compile_fixture(path: Path, source: str) -> None:
+    compiler = subprocess.check_output(["/usr/bin/xcrun", "--find", "clang"], text=True).strip()
+    subprocess.run([compiler, "-std=c23", "-Weverything", "-Werror", "-pedantic-errors",
+                    "-fbounds-safety", "-nostdinc", "-x", "c", "-c", "-o", str(path), "-"],
+                   input=source.encode(), check=True, capture_output=True,
+                   env={key: value for key, value in os.environ.items() if key != "CPATH"})
+
+
 class ReleaseHygieneTests(unittest.TestCase):
     @staticmethod
-    def compile_object(path, value):
-        subprocess.run(["/usr/bin/xcrun", "clang", "-x", "c", "-c", "-o", str(path), "-"],
-                       input=f"int fixture(void) {{ return {value}; }}".encode(), check=True)
+    def compile_object(path: Path, value: int) -> None:
+        compile_fixture(path, f"int fixture(void);\nint fixture(void) {{ return {value}; }}\n")
 
-    def test_link_map_rejects_a_same_named_archive_outside_build_products(self):
+    def test_link_map_rejects_a_same_named_archive_outside_build_products(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             products = root / "Release"
@@ -33,12 +43,12 @@ class ReleaseHygieneTests(unittest.TestCase):
             for archive in (products / "libCommandShift.a", root / "Other/libCommandShift.a"):
                 link.write_text(f"# Object files:\n[  1] {archive}({source.name})\n# Sections:\n")
                 if archive.parent == products:
-                    self.assertEqual(validate_link_map(link, known, {"CommandShift"}, sdk, products), {"CommandShift"})
+                    self.assertSetEqual(validate_link_map(link, known, {"CommandShift"}, sdk, products), set[str](["CommandShift"]))
                 else:
                     with self.assertRaisesRegex(SystemExit, "Unexpected archive member"):
                         validate_link_map(link, known, {"CommandShift"}, sdk, products)
 
-    def test_archive_contents_must_equal_the_audited_compiler_object(self):
+    def test_archive_contents_must_equal_the_audited_compiler_object(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             products, foreign = root / "Release", root / "Foreign"
@@ -54,13 +64,13 @@ class ReleaseHygieneTests(unittest.TestCase):
             sdk = root / "Developer/Platforms/macOS/Developer/SDKs/MacOS.sdk"
             known = {"CommandShift": {source.name: source}}
             subprocess.run(["/usr/bin/ar", "-rc", str(archive), str(source)], check=True)
-            self.assertEqual(validate_link_map(link, known, {"CommandShift"}, sdk, products), {"CommandShift"})
+            self.assertSetEqual(validate_link_map(link, known, {"CommandShift"}, sdk, products), set[str](["CommandShift"]))
             archive.unlink()
             subprocess.run(["/usr/bin/ar", "-rc", str(archive), str(impostor)], check=True)
             with self.assertRaisesRegex(SystemExit, "differs from its compiled object"):
                 validate_link_map(link, known, {"CommandShift"}, sdk, products)
 
-    def test_imports_follow_the_compiled_target_policy(self):
+    def test_imports_follow_the_compiled_target_policy(self) -> None:
         quartz = "                 U _CGEventSourceKeyState\n"
         apps = "addGlobalMonitorForEventsMatchingMask:handler:\n"
         audit_symbols("CommandShift", quartz, "")
@@ -76,12 +86,12 @@ class ReleaseHygieneTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "Unexpected subprocess"):
             audit_symbols("DeskMote", "                 U _posix_spawn\n", "", linked_targets=FULL - NESTED)
 
-    def test_registry_registers_fn_command_after_the_existing_input_modules(self):
+    def test_registry_registers_fn_command_after_the_existing_input_modules(self) -> None:
         registry = (ROOT / "App/DesktopRuntime/DeskMoteModules.swift").read_text()
         self.assertRegex(registry, r"#if DESKMOTE_BASE \|\| DESKMOTE_TEST\s*\[\]\s*#else\s*"
                          r"\[commandShift\(\), naturalSwitch\(\), fnCommand\(\)\]")
 
-    def test_fn_command_raw_imports_are_limited_to_the_tap_and_linked_role(self):
+    def test_fn_command_raw_imports_are_limited_to_the_tap_and_linked_role(self) -> None:
         self.assertIn("FnCommand", VARIANT_TARGETS["full"])
         self.assertIn("FnCommand", VARIANT_TARGETS["no-finder"])
         self.assertNotIn("FnCommand", VARIANT_TARGETS["base"])
@@ -105,7 +115,7 @@ class ReleaseHygieneTests(unittest.TestCase):
             with self.subTest(imports=imports), self.assertRaisesRegex(SystemExit, message):
                 audit_symbols("FnCommand", quartz + imports, "", object_source=source)
 
-    def test_left_button_import_is_limited_to_height_fallback_and_the_linked_app(self):
+    def test_left_button_import_is_limited_to_height_fallback_and_the_linked_app(self) -> None:
         source = str(ROOT / "App/DesktopRuntime/WindowHeightFallback.swift")
         left_button = "_CGEventSourceButtonState\n"
         audit_symbols("DeskMote", left_button, "", linked_targets={"DeskMote"})
@@ -122,7 +132,7 @@ class ReleaseHygieneTests(unittest.TestCase):
             with self.subTest(target=target, imports=imports, context=context), self.assertRaisesRegex(SystemExit, "Raw input"):
                 audit_symbols(target, imports, literals, **context)
 
-    def test_source_accepts_exact_input_masks_and_rejects_unapproved_operations(self):
+    def test_source_accepts_exact_input_masks_and_rejects_unapproved_operations(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             names = ("Modules/Apps/AppsPopup.swift", "Modules/CommandShift/KeyboardMonitor.swift",
@@ -177,7 +187,21 @@ class ReleaseHygieneTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "Raw input"):
                 check_source(root)
 
-    def test_bundle_refuses_an_external_url_command_registration(self):
+    def test_plist_flags_require_booleans_and_extension_attributes_require_a_mapping(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            app = self.base_app(Path(directory), LSUIElement="yes")
+            with patch.object(check_bundle, "run", side_effect=self.mock_binary_read), patch.object(check_bundle, "check_signature"):
+                with self.assertRaises(SystemExit):
+                    check_bundle.check_bundle(app, "base", "1.8.1", "a" * 40)
+        metadata = {"NSExtension": {"NSExtensionPointIdentifier": "com.apple.FinderSync",
+                                    "NSExtensionPrincipalClass": "DeskMoteFinder.FinderSync",
+                                    "NSExtensionAttributes": False}}
+        with self.assertRaises(SystemExit):
+            check_registrations(metadata, "DeskMoteFinder")
+        with self.assertRaises(SystemExit):
+            check_bundle.verify_entitlements({"sandbox": 1}, {"sandbox": True})
+
+    def test_bundle_refuses_an_external_url_command_registration(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             app = self.base_app(Path(directory), CFBundleURLTypes=[{"CFBundleURLSchemes": ["deskmote-dev"]}])
             with patch.object(check_bundle, "run", side_effect=self.mock_binary_read), \
@@ -185,7 +209,7 @@ class ReleaseHygieneTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "registration"):
                     check_bundle.check_bundle(app, "base", "1.8.1", "a" * 40)
 
-    def test_bundle_refuses_an_unrecognized_ancillary_executable(self):
+    def test_bundle_refuses_an_unrecognized_ancillary_executable(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             app = self.base_app(Path(directory))
             helper = app / "Contents/Resources/UnexpectedHelper"
@@ -195,18 +219,18 @@ class ReleaseHygieneTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "Unexpected executable"):
                     check_bundle.check_bundle(app, "base", "1.8.1", "a" * 40)
 
-    def test_verified_base_app_has_only_its_main_executable(self):
+    def test_verified_base_app_has_only_its_main_executable(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             app = self.base_app(Path(directory))
             with patch.object(check_bundle, "run", side_effect=self.mock_binary_read), \
                     patch.object(check_bundle, "check_signature"):
                 check_bundle.check_bundle(app, "base", "1.8.1", "a" * 40)
 
-    def test_bundle_refuses_an_external_library(self):
+    def test_bundle_refuses_an_external_library(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             app = self.base_app(Path(directory))
 
-            def external_dependency(tool, *args):
+            def external_dependency(tool: str, *args: str) -> bytes:
                 if Path(tool).name == "otool" and args[0] == "-L":
                     return b"app:\n\t@rpath/libUnexpected.dylib (compatibility version 1.0.0, current version 1.0.0)\n"
                 return self.mock_binary_read(tool, *args)
@@ -217,7 +241,7 @@ class ReleaseHygieneTests(unittest.TestCase):
                     check_bundle.check_bundle(app, "base", "1.8.1", "a" * 40)
 
     @staticmethod
-    def base_app(root, **additional):
+    def base_app(root: Path, **additional: object) -> Path:
         app = root / "DeskMote.app"
         executable = app / "Contents/MacOS/DeskMote"
         executable.parent.mkdir(parents=True)
@@ -235,14 +259,15 @@ class ReleaseHygieneTests(unittest.TestCase):
         return app
 
     @staticmethod
-    def mock_binary_read(executable, *args):
+    def mock_binary_read(executable: str, *args: str) -> bytes:
         if Path(executable).name == "lipo":
             return b"arm64"
         if Path(executable).name == "otool" and args[0] == "-L":
             return b"app:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1356.0.0)\n"
         return b""
 
-    def scan(self, *, imports="", strings="", nested=False, isolated=False):
+    def scan(self, *, imports: str = "", strings: str = "", nested: bool = False,
+             isolated: bool = False) -> subprocess.CompletedProcess[str]:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             binary = root / (
@@ -260,20 +285,15 @@ class ReleaseHygieneTests(unittest.TestCase):
                 verifier.parent.mkdir(parents=True)
                 verifier.write_bytes(VERIFIER.read_bytes())
             return subprocess.run(
-                ["/bin/bash", "-c", """
-                    nm() { cat "$2.imports"; }
-                    strings() { cat "$2.strings"; }
-                    source "$1"
-                    verify_release_diagnostics "$2"
-                """, "release-hygiene-test", str(verifier), str(binary)],
+                ["/bin/bash", ROOT / "Scripts/fixtures/diagnostics.sh", binary], cwd=verifier.parents[2],
                 capture_output=True, text=True, check=False,
             )
 
-    def test_clean_binary_without_development_sources(self):
+    def test_clean_binary_without_development_sources(self) -> None:
         result = self.scan(imports="                 U _CFRelease\n", isolated=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_rejects_test_entries_and_owned_journals(self):
+    def test_rejects_test_entries_and_owned_journals(self) -> None:
         for marker in (
             "--deskmote-dev-test", "--deskmote-dev-fill-check", "DevTestScenario",
             "window-inventory.jsonl", "click-latency.jsonl", "hover-trace.jsonl",
@@ -284,7 +304,7 @@ class ReleaseHygieneTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("release binary", result.stderr)
 
-    def test_rejects_logging_imports_in_nested_executable(self):
+    def test_rejects_logging_imports_in_nested_executable(self) -> None:
         for symbol in ("__os_log_impl", "__os_signpost_emit_with_name_impl", "_NSLog", "_$s2os6LoggerV"):
             with self.subTest(symbol=symbol):
                 result = self.scan(imports=f"                 U {symbol}\n", nested=True)

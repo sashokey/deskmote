@@ -1,5 +1,8 @@
-import json
+from __future__ import annotations
+
+from validated_data import sequence, text
 import os
+from functools import cached_property
 from pathlib import Path
 import shutil
 import shlex
@@ -15,12 +18,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class SwiftPolicyTests(unittest.TestCase):
-    def setUp(self):
+    @cached_property
+    def root(self) -> Path:
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name)
+        root = Path(directory.name)
+        return root
 
-    def write(self, name, contents):
+    def write(self, name: str, contents: str) -> Path:
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(contents)
@@ -28,7 +33,7 @@ class SwiftPolicyTests(unittest.TestCase):
 
     def test_rejects_erasure_but_accepts_existentials(self) -> None:
         source = self.write("NewModule/API.swift", 'func use(_ value: any Error) {}\nlet name = "Any"')
-        self.assertEqual(policy.check_sources(self.root), [])
+        self.assertFalse(policy.check_sources(self.root))
         source.write_text("""
             func use(_ value: Any) {}
             typealias Values = [Swift.Any]
@@ -56,7 +61,7 @@ class SwiftPolicyTests(unittest.TestCase):
         source = self.write("Bridge.swift", "import Foundation\nlet value = UserDefaults.standard.object(forKey: \"test\")")
         self.assertIn("Any", str(policy.check_inferred_types(["-module-name", "Probe", str(source)])))
         source.write_text("import Foundation\nlet value = UserDefaults.standard.object(forKey: \"test\") as? String")
-        self.assertEqual(policy.check_inferred_types(["-module-name", "Probe", str(source)]), [])
+        self.assertFalse(policy.check_inferred_types(["-module-name", "Probe", str(source)]))
 
     def test_compiler_log_rejects_missing_or_overridden_checks(self) -> None:
         source = self.write("NewModule/Check.swift", "let value = 42")
@@ -67,8 +72,14 @@ class SwiftPolicyTests(unittest.TestCase):
             with self.subTest(command=command):
                 log = self.write("build.log", command)
                 self.assertTrue(policy.check_build_log(log, {"Check"}))
-        self.assertEqual(policy.check_build_log(self.write("build.log", good), {"Check"}), [])
+        self.assertFalse(policy.check_build_log(self.write("build.log", good), {"Check"}))
         self.assertTrue(policy.check_build_log(self.write("build.log", good), {"Check", "Other"}))
+
+    def test_direct_swift_scripts(self) -> None:
+        for name in ("tool", "tool.bash", "tool.sh"):
+            self.write(name, "#!/bin/bash\nswift Helper.swift\n")
+        errors = policy.check_scripts(self.root)
+        self.assertEqual(len(errors), 3, errors)
 
     def test_inferred_closure_parameters(self) -> None:
         source = self.write("Helper.swift", "import Foundation\nlet value = UserDefaults.standard.object(forKey: \"x\").map { item in String(describing: item) }")
@@ -93,7 +104,7 @@ class SwiftPolicyTests(unittest.TestCase):
             del missing[key]
             self.assertIn(key, str(policy.check_settings(missing, "Tool", True)))
             self.assertIn(key, str(policy.check_settings({key + "[arch=arm64]": "NO"}, "Tool", False)))
-        self.assertEqual(policy.check_settings(settings, "Tool", True), [])
+        self.assertFalse(policy.check_settings(settings, "Tool", True))
 
     def test_checks_each_variant(self) -> None:
         for variant in ("full", "base", "no_finder"):
@@ -101,7 +112,7 @@ class SwiftPolicyTests(unittest.TestCase):
                 row = {"SWIFT_VERSION": "6.0", "SWIFT_TREAT_WARNINGS_AS_ERRORS": "YES",
                        "SWIFT_STRICT_MEMORY_SAFETY": "YES", "SWIFT_STRICT_CONCURRENCY": "complete",
                        "TARGET_NAME": "Tool", "CONFIGURATION": name, "DESKMOTE_VARIANT": variant}
-                self.assertEqual(policy.check_effective_settings([row], {"Tool"}, name, variant), [])
+                self.assertFalse(policy.check_effective_settings([row], {"Tool"}, name, variant))
                 wrong = {**row, "DESKMOTE_VARIANT": "unknown"}
                 self.assertIn("DESKMOTE_VARIANT", str(policy.check_effective_settings([row, wrong], {"Tool"}, name, variant)))
 
@@ -113,23 +124,23 @@ class SwiftPolicyTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("StrictMemorySafety", result.stderr)
 
-    def test_project_and_compiler_invocations_meet_policy(self):
-        self.assertEqual(policy.check_project(ROOT), [])
-        self.assertEqual(policy.check_scripts(ROOT), [])
+    def test_project_and_compiler_invocations_meet_policy(self) -> None:
+        self.assertFalse(policy.check_project(ROOT))
+        self.assertFalse(policy.check_scripts(ROOT))
 
-    def test_all_sources_have_only_reviewed_exceptions(self):
-        self.assertEqual(policy.check_sources(ROOT), [])
+    def test_all_sources_have_only_reviewed_exceptions(self) -> None:
+        self.assertFalse(policy.check_sources(ROOT))
 
-    def test_replacing_one_exception_with_another_in_the_same_file_fails(self):
+    def test_replacing_one_exception_with_another_in_the_same_file_fails(self) -> None:
         name = "Platform/Accessibility/AXWindowAccess.swift"
         source = self.write(name, "struct AXElementKey: Hashable, @unchecked Sendable {}")
-        self.assertEqual(policy.check_sources(self.root), [])
+        self.assertFalse(policy.check_sources(self.root))
         source.write_text("struct OtherKey: Hashable, @unchecked Sendable {}")
         errors = policy.check_sources(self.root)
         self.assertIn(name, str(errors))
         self.assertIn("OtherKey", str(errors))
 
-    def test_qualified_declaration_location_and_multiplicity_matter(self):
+    def test_qualified_declaration_location_and_multiplicity_matter(self) -> None:
         key = "struct AXElementKey: Hashable, @unchecked Sendable {}"
         self.write("Platform/Accessibility/AXWindowAccess.swift", key + "\n" + key)
         self.write("Tests/Unit/Other.swift", key)
@@ -143,7 +154,7 @@ class SwiftPolicyTests(unittest.TestCase):
         self.assertIn("OtherReader", str(errors))
         self.assertIn("Tests/Unit/Other.swift", str(errors))
 
-    def test_comments_strings_inactive_branches_and_multiline_exceptions(self):
+    def test_comments_strings_inactive_branches_and_multiline_exceptions(self) -> None:
         self.write("Tests/Other.swift", '''
             let sample = "@unchecked Sendable"
             /* nonisolated(unsafe) let fake = 0 */
@@ -161,18 +172,18 @@ class SwiftPolicyTests(unittest.TestCase):
         for text in ("preconcurrency", "Surprise", "counter"):
             self.assertIn(text, str(errors))
 
-    def test_new_source_directory_is_covered_without_scanning_build_artifacts(self):
+    def test_new_source_directory_is_covered_without_scanning_build_artifacts(self) -> None:
         self.write("NewModule/Helper.swift", "@preconcurrency import Foo")
         self.write("build/full/DerivedData/Generated.swift", "@preconcurrency import Bar")
         errors = policy.check_sources(self.root)
         self.assertEqual(len(errors), 1, errors)
         self.assertIn("NewModule/Helper.swift", str(errors))
 
-    def test_port_cannot_reintroduce_unchecked_transfer(self):
+    def test_port_cannot_reintroduce_unchecked_transfer(self) -> None:
         self.write("Modules/FnCommand/FnCommandTap.swift", "private struct QuartzTapPort: @unchecked Sendable {}")
         self.assertIn("QuartzTapPort", str(policy.check_sources(self.root)))
 
-    def test_source_warning_control_cannot_downgrade_errors(self):
+    def test_source_warning_control_cannot_downgrade_errors(self) -> None:
         self.write("App/Warning.swift", """
             @diagnose(DeprecatedDeclaration, as: ignored, reason: "test")
             func suppressed() {}
@@ -182,7 +193,7 @@ class SwiftPolicyTests(unittest.TestCase):
         errors = policy.check_sources(self.root)
         self.assertEqual(len(errors), 2, errors)
 
-    def test_rejects_weakened_target_settings_even_if_project_is_strict(self):
+    def test_rejects_weakened_target_settings_even_if_project_is_strict(self) -> None:
         project = "DeskMote.xcodeproj/project.pbxproj"
         original = (ROOT / project).read_text()
         for setting in (
@@ -199,7 +210,7 @@ class SwiftPolicyTests(unittest.TestCase):
                 self.assertIn("DeskMoteApps", str(errors))
                 self.assertIn("Release", str(errors))
 
-    def test_project_and_target_reject_warning_groups(self):
+    def test_project_and_target_reject_warning_groups(self) -> None:
         project = "DeskMote.xcodeproj/project.pbxproj"
         original = (ROOT / project).read_text()
         key = "SWIFT_WARNINGS_AS_WARNINGS_GROUPS"
@@ -214,7 +225,7 @@ class SwiftPolicyTests(unittest.TestCase):
                 self.assertIn(location, str(errors))
                 self.assertIn(key, str(errors))
 
-    def test_warning_groups_in_xcconfig_and_command_overrides(self):
+    def test_warning_groups_in_xcconfig_and_command_overrides(self) -> None:
         key = "SWIFT_WARNINGS_AS_WARNINGS_GROUPS"
         project = "DeskMote.xcodeproj/project.pbxproj"
         self.write(project, (ROOT / project).read_text())
@@ -230,7 +241,7 @@ class SwiftPolicyTests(unittest.TestCase):
                 self.write("Scripts/test.sh", f"xcodebuild test {override}")
                 self.assertIn(key, str(policy.check_scripts(self.root)))
 
-    def test_empty_warning_groups_are_allowed(self):
+    def test_empty_warning_groups_are_allowed(self) -> None:
         key = "SWIFT_WARNINGS_AS_WARNINGS_GROUPS"
         project = "DeskMote.xcodeproj/project.pbxproj"
         original = (ROOT / project).read_text()
@@ -238,21 +249,22 @@ class SwiftPolicyTests(unittest.TestCase):
         self.write(project, original.replace(anchor, f'{anchor} {key} = "";', 1))
         self.write("Version.xcconfig", f"{key} =  \nAPP_VERSION = 1.0\n{key}[arch=arm64] = // empty\n")
         self.write("Scripts/build.sh", f'xcodebuild build {key}="" -configuration Release\nxcodebuild {key}= test')
-        self.assertEqual(policy.check_project(self.root), [])
-        self.assertEqual(policy.check_scripts(self.root), [])
-        for empty in ("", "  ", [], ["", "  "]):
+        self.assertFalse(policy.check_project(self.root))
+        self.assertFalse(policy.check_scripts(self.root))
+        empty_values: list[str | list[str]] = ["", "  ", [], ["", "  "]]
+        for empty in empty_values:
             with self.subTest(empty=empty):
                 settings = {"TARGET_NAME": "Tool", "CONFIGURATION": "Debug", "SWIFT_VERSION": "6.0",
                             "SWIFT_TREAT_WARNINGS_AS_ERRORS": "YES", "SWIFT_STRICT_MEMORY_SAFETY": "YES",
                             "SWIFT_STRICT_CONCURRENCY": "complete", "DESKMOTE_VARIANT": "full", key: empty}
-                self.assertEqual(policy.check_effective_settings([settings], {"Tool"}, "Debug", "full"), [])
+                self.assertFalse(policy.check_effective_settings([settings], {"Tool"}, "Debug", "full"))
 
-    def test_resolved_settings_reject_overrides_and_missing_targets(self):
+    def test_resolved_settings_reject_overrides_and_missing_targets(self) -> None:
         valid = {"TARGET_NAME": "Tool", "CONFIGURATION": "Release", "SWIFT_VERSION": "6.0",
                  "SWIFT_TREAT_WARNINGS_AS_ERRORS": "YES", "SWIFT_STRICT_CONCURRENCY": "complete",
                  "SWIFT_STRICT_MEMORY_SAFETY": "YES", "DESKMOTE_VARIANT": "full"}
         check = policy.check_effective_settings
-        self.assertEqual(check([valid], {"Tool"}, "Release", "full"), [])
+        self.assertFalse(check([valid], {"Tool"}, "Release", "full"))
         self.assertIn("Other", str(check([valid], {"Tool", "Other"}, "Release", "full")))
         for key, value in (
             ("SWIFT_VERSION", "5.0"), ("SWIFT_TREAT_WARNINGS_AS_ERRORS", "NO"),
@@ -266,35 +278,32 @@ class SwiftPolicyTests(unittest.TestCase):
                 self.assertIn("Tool", str(errors))
                 self.assertIn("Release", str(errors))
 
-    def test_native_app_and_test_build_phases_reject_overrides(self):
-        graph = json.loads(subprocess.check_output([
-            "/usr/bin/plutil", "-convert", "json", "-o", "-", ROOT / "DeskMote.xcodeproj/project.pbxproj"
-        ]))
-        objects = graph["objects"]
+    def test_native_app_and_test_build_phases_reject_overrides(self) -> None:
+        objects = policy.project_objects(ROOT)
         for target in objects.values():
             if target.get("name") not in {"DeskMote", "DeskMoteTests"} or target["isa"] != "PBXNativeTarget":
                 continue
             with self.subTest(target=target["name"]):
-                phase = objects[target["buildPhases"][0]]
+                phase = objects[text(sequence(target["buildPhases"])[0])]
                 self.assertEqual(phase["isa"], "PBXShellScriptBuildPhase")
-                env = {"PATH": os.environ["PATH"], "SRCROOT": str(ROOT), "TARGET_NAME": target["name"],
+                env = {"PATH": os.environ["PATH"], "SRCROOT": str(ROOT), "TARGET_NAME": text(target["name"]),
                        "CONFIGURATION": "Debug", "SWIFT_VERSION": "6.0", "SWIFT_TREAT_WARNINGS_AS_ERRORS": "YES", "SWIFT_STRICT_CONCURRENCY": "complete",
                  "SWIFT_STRICT_MEMORY_SAFETY": "YES", "DESKMOTE_VARIANT": "full"}
                 for key, value in (("SWIFT_VERSION", "5.0"), ("SWIFT_STRICT_MEMORY_SAFETY", "NO"),
                                    ("SWIFT_STRICT_CONCURRENCY", "minimal"),
                                    ("SWIFT_WARNINGS_AS_WARNINGS_GROUPS", "DeprecatedDeclaration")):
                     with self.subTest(key=key):
-                        result = subprocess.run([phase["shellPath"], "-c", phase["shellScript"]],
+                        result = subprocess.run([text(phase["shellPath"]), "-c", text(phase["shellScript"])],
                                                 cwd=ROOT, capture_output=True, text=True, env={**env, key: value})
                         self.assertNotEqual(result.returncode, 0)
                         self.assertIn(key, result.stderr)
 
-    def test_xcconfig_cannot_override_policy(self):
+    def test_xcconfig_cannot_override_policy(self) -> None:
         self.write("DeskMote.xcodeproj/project.pbxproj", (ROOT / "DeskMote.xcodeproj/project.pbxproj").read_text())
         self.write("Version.xcconfig", "SWIFT_SUPPRESS_WARNINGS = YES\n")
         self.assertIn("Version.xcconfig", str(policy.check_project(self.root)))
 
-    def test_checks_every_compiler_command_including_array_and_continuations(self):
+    def test_checks_every_compiler_command_including_array_and_continuations(self) -> None:
         good = "xcrun swiftc -swift-version 6 -warnings-as-errors -strict-concurrency=complete -strict-memory-safety"
         for bad in (
             "swiftc -swift-version 6", "swiftc -warnings-as-errors",
@@ -310,7 +319,7 @@ class SwiftPolicyTests(unittest.TestCase):
                 self.write("Scripts/other.sh", good + " One.swift\nother=(" + bad.replace(" ", " \\\n  ") + ")\n")
                 self.assertIn("other.sh", str(policy.check_scripts(self.root)))
 
-    def test_checks_xcodebuild_overrides_and_flags_added_after_an_array(self):
+    def test_checks_xcodebuild_overrides_and_flags_added_after_an_array(self) -> None:
         for command in (
             "xcodebuild test SWIFT_STRICT_MEMORY_SAFETY=NO",
             '"${swift[@]}" -strict-concurrency=targeted Example.swift',
@@ -331,36 +340,32 @@ class SwiftPolicyIntegrationTests(unittest.TestCase):
             scripts = root / "Scripts"
             (scripts / "lib").mkdir(parents=True)
             shutil.copyfile(ROOT / "Scripts/test.sh", scripts / "test.sh")
-            (scripts / "lib/xcode.sh").write_text("""
-require_deskmote_platform() { :; }
-select_deskmote_xcode() { :; }
-xcodebuild() { printf '%s\\n' "$@"; return 48; }
-""")
-            for name in ("check_localization.py", "check_swift_policy.py"):
+            shutil.copyfile(ROOT / "Scripts/fixtures/xcode.sh", scripts / "lib/xcode.sh")
+            for name in ("check_localization.py", "check_static.py", "check_swift_policy.py"):
                 (scripts / name).touch()
-            result = subprocess.run(["/bin/bash", "Scripts/test.sh", "no-finder"], cwd=root,
-                                    env={"PATH": os.environ["PATH"], "TMPDIR": directory},
-                                    capture_output=True, text=True)
-            self.assertEqual(result.returncode, 48, result.stderr)
-            self.assertIn("DESKMOTE_VARIANT=no_finder", result.stdout.splitlines())
+            for configuration in ("Debug",):
+                result = subprocess.run(["/bin/bash", "Scripts/test.sh", "no-finder", configuration], cwd=root,
+                                        env={"PATH": os.environ["PATH"], "TMPDIR": directory, "FIXTURE_PRINT_ARGUMENTS": "YES"},
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 48, result.stderr)
+                options = result.stdout.splitlines()
+                self.assertIn("DESKMOTE_VARIANT=no_finder", options)
+                self.assertEqual(options[options.index("-configuration") + 1], configuration)
+                self.assertIn("DESKMOTE_APPS_TEST_HOOKS=YES", options)
 
-    def test_build_and_test_stop_before_xcode_on_policy_failure(self):
+    def test_build_and_test_stop_before_xcode_on_policy_failure(self) -> None:
         for entry in ("build.sh", "test.sh"):
             with self.subTest(entry=entry), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 scripts = root / "Scripts"
                 (scripts / "lib").mkdir(parents=True)
                 shutil.copyfile(ROOT / "Scripts" / entry, scripts / entry)
-                (scripts / "lib/version.sh").write_text("deskmote_version() { echo 1.1.1; }\n")
+                shutil.copyfile(ROOT / "Scripts/fixtures/version.sh", scripts / "lib/version.sh")
                 (scripts / "lib/release_binary.sh").touch()
-                (scripts / "lib/xcode.sh").write_text("""
-require_deskmote_platform() { :; }
-select_deskmote_xcode() { :; }
-git() { return 49; }
-xcodebuild() { return 48; }
-""")
+                shutil.copyfile(ROOT / "Scripts/fixtures/xcode.sh", scripts / "lib/xcode.sh")
+                (scripts / "check_static.py").touch()
                 (scripts / "check_swift_policy.py").write_text("raise SystemExit(47)\n")
                 result = subprocess.run(["/bin/bash", str(scripts / entry), "full"], cwd=root,
-                                        env={"PATH": os.environ["PATH"], "TMPDIR": directory},
+                                        env={"PATH": os.environ["PATH"], "TMPDIR": directory, "FIXTURE_PRINT_ARGUMENTS": "YES"},
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 47, result.stderr)

@@ -1,5 +1,10 @@
+from __future__ import annotations
+
 import argparse
-import json
+from collections.abc import Mapping
+from typing import Protocol
+
+from validated_data import dictionaries, json_value, mapping, text
 import re
 import subprocess
 from pathlib import Path
@@ -39,16 +44,25 @@ VARIANT_TARGETS = {"full": FULL, "base": {"DeskMote"}, "no-finder": FULL - NESTE
 MACHO = {bytes.fromhex(value) for value in ("feedface", "cefaedfe", "feedfacf", "cffaedfe", "cafebabe", "bebafeca", "cafebabf", "bfbafeca")}
 
 
-def require(condition, message):
+class Reader(Protocol):
+    def __call__(self, *arguments: str) -> bytes: ...
+
+
+def matches(pattern: str, source: str) -> list[str]:
+    return [text(match.group(1 if match.lastindex else 0)) for match in re.finditer(pattern, source)]
+
+
+def require(condition: object, message: str) -> None:
     if not condition:
         raise SystemExit(message)
 
 
-def run(*arguments):
+def run(*arguments: str) -> bytes:
     return subprocess.run(arguments, check=True, capture_output=True).stdout
 
 
-def audit_symbols(target, imports, literals, *, linked_targets=None, object_source=None):
+def audit_symbols(target: str, imports: str, literals: str, *, linked_targets: set[str] | None = None,
+                  object_source: str | None = None) -> None:
     roles = {target} if linked_targets is None else linked_targets
     require(not LOG_IMPORT.search(imports), f"Release logging import in {target}")
     require(not DEV_MARKER.search(literals) and "SLSCopyWindowsWithOptionsAndTags" not in literals,
@@ -76,23 +90,24 @@ def audit_symbols(target, imports, literals, *, linked_targets=None, object_sour
     require(not PROCESS.search(imports), f"Unexpected subprocess in {target}")
 
 
-def symbols(path, reader):
+def symbols(path: Path, reader: Reader) -> tuple[str, str]:
     imports = reader("/usr/bin/nm", "-u", str(path)).decode("utf-8", errors="replace")
     literals = reader("/usr/bin/strings", "-a", str(path)).decode("utf-8", errors="replace")
     return imports, literals
 
 
-def check_dependencies(path, target, reader):
+def check_dependencies(path: Path, target: str, reader: Reader) -> None:
     listing = reader("/usr/bin/otool", "-L", str(path)).decode().splitlines()
     require(len(listing) > 1 and listing[0].endswith(":"), f"Invalid dependency listing for {target}")
     for row in listing[1:]:
         dependency = re.fullmatch(r"\s+(\S+) \(compatibility version .*\)", row)
-        require(dependency is not None, f"Invalid dependency entry for {target}")
-        location = dependency[1]
+        if dependency is None:
+            raise SystemExit(f"Invalid dependency entry for {target}")
+        location = text(dependency.group(1))
         require(location.startswith(("/System/Library/Frameworks/", "/System/Library/PrivateFrameworks/", "/usr/lib/"))
                 and ".." not in Path(location).parts, f"Unexpected linked library in {target}: {location}")
     commands = reader("/usr/bin/otool", "-l", str(path)).decode()
-    paths = re.findall(r"\bcmd LC_RPATH\s+cmdsize \d+\s+path (\S+) \(offset \d+\)", commands)
+    paths = matches(r"\bcmd LC_RPATH\s+cmdsize \d+\s+path (\S+) \(offset \d+\)", commands)
     require(len(paths) == commands.count("cmd LC_RPATH"), f"Invalid rpath command in {target}")
     expected = {"DeskMote": {"@executable_path/../Frameworks"},
                 "DeskMoteFinder": {"@executable_path/../Frameworks", "@executable_path/../../../../Frameworks"},
@@ -101,7 +116,7 @@ def check_dependencies(path, target, reader):
             f"Unexpected dynamic loader configuration in {target}")
 
 
-def check_executables(app, variant, executables, reader):
+def check_executables(app: Path, variant: str, executables: list[tuple[Path, str]], reader: Reader) -> None:
     expected = {path for path, _ in executables}
     actual = set()
     for path in app.rglob("*"):
@@ -119,17 +134,17 @@ def check_executables(app, variant, executables, reader):
         check_dependencies(path, target, reader)
 
 
-def check_registrations(info, target):
+def check_registrations(info: Mapping[str, object], target: str) -> None:
     prohibited = {"CFBundleURLTypes", "CFBundleDocumentTypes", "UTExportedTypeDeclarations", "UTImportedTypeDeclarations",
                   "OSAScriptingDefinition", "NSAppleScriptEnabled", "NSAppleEventsUsageDescription", "NSBonjourServices",
                   "MachServices", "Sockets", "SMAuthorizedClients", "SMPrivilegedExecutables", "XPCServiceName",
                   "NSServices"}
     require(not prohibited & info.keys(), f"Unexpected external registration in {target}")
     if target == "DeskMoteFinder":
-        extension = info.get("NSExtension", {})
+        extension = mapping(info.get("NSExtension", {}))
         require(extension.get("NSExtensionPointIdentifier") == "com.apple.FinderSync"
                 and extension.get("NSExtensionPrincipalClass") == "DeskMoteFinder.FinderSync"
-                and not extension.get("NSExtensionAttributes", {})
+                and extension.get("NSExtensionAttributes", {}) == {}
                 and set(extension) <= {"NSExtensionPointIdentifier", "NSExtensionPrincipalClass", "NSExtensionAttributes"},
                 "Unexpected Finder extension registration")
     else:
@@ -141,7 +156,7 @@ def check_registrations(info, target):
         require(services is None, f"Unexpected XPC registration in {target}")
 
 
-def check_fn_command_taps(source):
+def check_fn_command_taps(source: str) -> None:
     keyboard = (".flagsChanged", ".keyDown", ".keyUp")
     pointer = (".scrollWheel", ".leftMouseDown", ".leftMouseUp", ".rightMouseDown", ".rightMouseUp",
                ".otherMouseDown", ".otherMouseUp", ".leftMouseDragged", ".rightMouseDragged", ".otherMouseDragged")
@@ -149,28 +164,28 @@ def check_fn_command_taps(source):
         ("keyboard", keyboard, "headInsertEventTap", "defaultTap"),
         ("pointer", pointer, "tailAppendEventTap", "listenOnly"),
     ):
-        masks = re.findall(rf"\b{kind}Mask\s*=\s*mask\(\[([^\]]*)\]\)", source)
+        masks = matches(rf"\b{kind}Mask\s*=\s*mask\(\[([^\]]*)\]\)", source)
         require(len(masks) == 1 and tuple(event.strip() for event in masks[0].split(",")) == events,
                 f"Unexpected FnCommand {kind} mask")
         registration = (rf"\b{kind}\s*=\s*Registration\(\s*kind: \.{kind},\s*location: \.cgSessionEventTap,\s*"
                         rf"placement: \.{placement},\s*options: \.{options},\s*mask: {kind}Mask,")
-        require(len(re.findall(registration, source)) == 1, f"Unexpected FnCommand {kind} tap")
+        require(len(matches(registration, source)) == 1, f"Unexpected FnCommand {kind} tap")
     creation = (r"CGEvent\.tapCreate\(\s*tap: registration\.location,\s*place: registration\.placement,\s*"
                 r"options: registration\.options,\s*eventsOfInterest: registration\.mask,")
-    calls = re.findall(r"\b(?:CGEvent\.tapCreate\w*|CGEventTapCreate\w*)\b", source)
-    require(calls == ["CGEvent.tapCreate"] and len(re.findall(creation, source)) == 1, "Unexpected FnCommand tap creation")
+    calls = matches(r"\b(?:CGEvent\.tapCreate\w*|CGEventTapCreate\w*)\b", source)
+    require(calls == ["CGEvent.tapCreate"] and len(matches(creation, source)) == 1, "Unexpected FnCommand tap creation")
 
 
-def check_source(root):
+def check_source(root: Path) -> None:
     apps = root / "Modules/Apps/AppsPopup.swift"
     code = apps.read_text()
-    require(len(re.findall(r"\bout\w*ClickMask:\s*NSEvent\.EventTypeMask\s*=\s*\.leftMouseDown\b", code)) == 1,
+    require(len(matches(r"\bout\w*ClickMask:\s*NSEvent\.EventTypeMask\s*=\s*\.leftMouseDown\b", code)) == 1,
             "Apps must use one leftMouseDown mask")
     for scope in ("Local", "Global"):
-        calls = re.findall(rf"NSEvent\.add{scope}MonitorForEvents\(matching:\s*([^\)]+)\)", code)
+        calls = matches(rf"NSEvent\.add{scope}MonitorForEvents\(matching:\s*([^\)]+)\)", code)
         require(calls == ["Self.outsideClickMask"], f"Unexpected Apps {scope} event mask")
     keyboard = (root / "Modules/CommandShift/KeyboardMonitor.swift").read_text()
-    require(len(re.findall(r"\.cgSessionEventTap,\s*\.tailAppendEventTap,\s*\.listenOnly\b", keyboard)) == 1,
+    require(len(matches(r"\.cgSessionEventTap,\s*\.tailAppendEventTap,\s*\.listenOnly\b", keyboard)) == 1,
             "Command Shift must use a passive Quartz session tap")
     for directory in ("App", "Core", "Modules", "Platform", "UI", "Extensions"):
         for path in (root / directory).rglob("*.swift"):
@@ -201,7 +216,8 @@ def check_source(root):
             require(not re.search(r"\bProcess\s*\(", source), f"Unexpected subprocess in {relative}")
 
 
-def validate_link_map(path, known_objects, allowed, sdk, products):
+def validate_link_map(path: Path, known_objects: dict[str, dict[str, Path]], allowed: set[str],
+                      sdk: Path, products: Path) -> set[str]:
     seen = set()
     objects = False
     archive_members = {}
@@ -212,21 +228,22 @@ def validate_link_map(path, known_objects, allowed, sdk, products):
             break
         elif objects:
             match = re.fullmatch(r"\[\s*\d+\]\s+(.+)", line)
-            require(match is not None, f"Unrecognized link-map entry in {path.name}")
-            value = match[1]
+            if match is None:
+                raise SystemExit(f"Unrecognized link-map entry in {path.name}")
+            value = text(match.group(1))
             if value == "linker synthesized":
                 continue
             archive = re.fullmatch(r"(.+\.a)(?:\[\d+\])?\(([^)]+)\)", value)
-            resolved = Path(archive[1] if archive else value).resolve()
+            resolved = Path(text(archive.group(1)) if archive else value).resolve()
             if (resolved.suffix == ".tbd" and resolved.is_relative_to(sdk)) or (
                 resolved.is_relative_to(sdk.parents[4] / "Toolchains") and resolved.suffix == ".a"
             ):
                 continue
             if archive:
                 owner = resolved.stem.removeprefix("lib")
-                require(resolved == products / f"lib{owner}.a" and owner in allowed and archive[2] in known_objects[owner],
+                require(resolved == products / f"lib{owner}.a" and owner in allowed and text(archive.group(2)) in known_objects[owner],
                         f"Unexpected archive member {value}")
-                name = archive[2]
+                name = text(archive.group(2))
                 if resolved not in archive_members:
                     archive_members[resolved] = run("/usr/bin/ar", "-t", str(resolved)).decode().splitlines()
                 require(archive_members[resolved].count(name) == 1, f"Ambiguous object {name} in {resolved.name}")
@@ -242,7 +259,7 @@ def validate_link_map(path, known_objects, allowed, sdk, products):
     return seen
 
 
-def check_build(derived_data, variant):
+def check_build(derived_data: Path, variant: str) -> None:
     root = derived_data / "Build/Intermediates.noindex/DeskMote.build/Release"
     products = (derived_data / "Build/Products/Release").resolve(strict=True)
     sdk = Path(run("/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-path").decode().strip()).resolve(strict=True)
@@ -254,10 +271,10 @@ def check_build(derived_data, variant):
         compile_dir = directory / "Objects-normal/arm64"
         records = list(compile_dir.glob("*-OutputFileMap.json"))
         require(len(records) == 1, f"Missing unique compile record for {target}")
-        mappings = json.loads(records[0].read_text())
-        compiled = {}
+        mappings = dictionaries(json_value(records[0].read_bytes()))
+        compiled: dict[str, Path] = {}
         for source, record in mappings.items():
-            output = record.get("object")
+            output = text(record.get("object", ""))
             if output and Path(output).is_file():
                 path = Path(output).resolve()
                 require(path.is_relative_to(compile_dir.resolve()), f"Foreign compiler output in {target}")
@@ -277,11 +294,16 @@ def check_build(derived_data, variant):
         require(seen == allowed, f"Linked roles differ for {target}: {sorted(seen ^ allowed)}")
 
 
-def main():
+class Arguments(argparse.Namespace):
+    variant: str
+    derived_data: Path
+
+
+def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("variant", choices=VARIANT_TARGETS)
     parser.add_argument("derived_data", type=Path)
-    args = parser.parse_args()
+    args = parser.parse_args(namespace=Arguments())
     check_source(ROOT)
     check_build(args.derived_data, args.variant)
     print(f"Verified source and compiled input ownership for {args.variant}")
