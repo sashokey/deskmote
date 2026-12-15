@@ -5,7 +5,7 @@ import IOKit.hidsystem
 struct HIDDevice {
     let isExternalMouse: Bool
 
-    init(properties: [String: Any]) {
+    init(properties: NSDictionary) {
         let transport = properties[kIOHIDTransportKey] as? String ?? ""
         let external = [kIOHIDTransportUSBValue, kIOHIDTransportBluetoothValue, kIOHIDTransportBluetoothLowEnergyValue].contains(transport)
         let builtIn = properties[kIOHIDBuiltInKey] as? Bool == true

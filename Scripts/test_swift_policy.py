@@ -6,6 +6,7 @@ import shlex
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 
 import check_swift_policy as policy
 
@@ -24,6 +25,65 @@ class SwiftPolicyTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(contents)
         return path
+
+    def test_rejects_erasure_but_accepts_existentials(self) -> None:
+        source = self.write("NewModule/API.swift", 'func use(_ value: any Error) {}\nlet name = "Any"')
+        self.assertEqual(policy.check_sources(self.root), [])
+        source.write_text("""
+            func use(_ value: Any) {}
+            typealias Values = [Swift.Any]
+            #if NEVER
+            let erased = 1 as Any
+            #endif
+        """)
+        errors = policy.check_sources(self.root)
+        self.assertEqual(len(errors), 3, errors)
+
+    def test_rejects_unreviewed_storage_and_blanket_unsafe(self) -> None:
+        self.write("NewModule/Example.swift", """
+            @unsafe func hidden() {}
+            @safe struct Storage { let pointer: UnsafeRawPointer }
+        """)
+        self.write("Platform/CoreGraphics/WindowSpaceReaders.swift", """
+            enum SpaceNativeReader {
+                nonisolated(unsafe) private static let library = dlopen("x", 0)
+            }
+        """)
+        errors = policy.check_sources(self.root)
+        self.assertEqual(len(errors), 3, errors)
+
+    def test_rejects_inferred_any_from_untyped_framework_result(self) -> None:
+        source = self.write("Bridge.swift", "import Foundation\nlet value = UserDefaults.standard.object(forKey: \"test\")")
+        self.assertIn("Any", str(policy.check_inferred_types(["-module-name", "Probe", str(source)])))
+        source.write_text("import Foundation\nlet value = UserDefaults.standard.object(forKey: \"test\") as? String")
+        self.assertEqual(policy.check_inferred_types(["-module-name", "Probe", str(source)]), [])
+
+    def test_compiler_log_rejects_missing_or_overridden_checks(self) -> None:
+        source = self.write("NewModule/Check.swift", "let value = 42")
+        files = self.write("Inputs.SwiftFileList", str(source) + "\n")
+        invocation = f"builtin-SwiftDriver -- /usr/bin/swiftc -module-name Check @{files} -swift-version 6"
+        good = invocation + " -strict-memory-safety -warnings-as-errors"
+        for command in ("", invocation, good + " -strict-concurrency=targeted", good + " -suppress-warnings"):
+            with self.subTest(command=command):
+                log = self.write("build.log", command)
+                self.assertTrue(policy.check_build_log(log, {"Check"}))
+        self.assertEqual(policy.check_build_log(self.write("build.log", good), {"Check"}), [])
+        self.assertTrue(policy.check_build_log(self.write("build.log", good), {"Check", "Other"}))
+
+    def test_inferred_closure_parameters(self) -> None:
+        source = self.write("Helper.swift", "import Foundation\nlet value = UserDefaults.standard.object(forKey: \"x\").map { item in String(describing: item) }")
+        diagnostics = policy.check_inferred_types(["-module-name", "Probe", str(source)])
+        self.assertIn("Any", str(diagnostics))
+
+    def test_closure_parameter_cannot_inherit_api_exception(self) -> None:
+        source = self.write("Modules/Apps/AppsPopup.swift", "import Foundation\nlet localMonitor = UserDefaults.standard.object(forKey: \"x\")")
+        with unittest.mock.patch.object(policy, "ROOT", self.root.resolve()):
+            self.assertIn("Any", str(policy.check_inferred_types(["-module-name", "Probe", str(source)])))
+
+    def test_overload_cannot_inherit_sdk_signature_exception(self) -> None:
+        self.write("App/DesktopViews/TaskbarButtonView.swift",
+                   "class TaskbarButtonView { func defaultAnimation(_ argument: Any) {} }")
+        self.assertIn("Any", str(policy.check_sources(self.root)))
 
     def test_requires_memory_and_complete_concurrency(self) -> None:
         required = {"SWIFT_STRICT_MEMORY_SAFETY": "YES", "SWIFT_STRICT_CONCURRENCY": "complete"}

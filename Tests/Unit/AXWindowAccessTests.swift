@@ -46,6 +46,25 @@ final class ExternalWindowGeometryTests: XCTestCase {
 }
 
 final class AXWindowReaderResultTests: XCTestCase {
+    func testBooleanAttributesRejectNumericFlags() throws {
+        for name in [kAXMinimizedAttribute, kAXModalAttribute] {
+            let access = BatchedInventoryFixture(scalarValues: [name: .number])
+            let reader = AXWindowReader(accessibility: access)
+            let element = try XCTUnwrap(access.desktop.elements[1001])
+            XCTAssertNil(reader.boolAttribute(name as CFString, from: element))
+        }
+    }
+
+    func testHeightAdjustmentCannotTreatNumericZeroAsFalse() throws {
+        for key in [kAXMinimizedAttribute, "AXFullScreen"] {
+            let access = BatchedInventoryFixture(fieldValues: [key: .zero])
+            access.requestGeometry()
+            let reader = AXWindowReader(accessibility: access)
+            let element = try XCTUnwrap(access.desktop.elements[1001])
+            XCTAssertNil(reader.heightAdjustmentFrame(of: element))
+        }
+    }
+
     func testSuccessfulTitleReadPreservesOriginalNonemptyText() {
         let original = "  Window  "
         XCTAssertEqual(AXWindowTitleRead.classify(result: .success, value: original as CFString),
@@ -464,11 +483,12 @@ final class PublishedWindowInventoryTests: XCTestCase {
 }
 
 private enum MalformedAXValue {
-    case number, point, text, null
+    case number, zero, point, text, null
 
     var rawValue: CFTypeRef {
         switch self {
         case .number: return NSNumber(value: 1)
+        case .zero: return NSNumber(value: 0)
         case .point:
             var point = CGPoint(x: 10, y: 20)
             return unsafe AXValueCreate(.cgPoint, &point)!
@@ -501,6 +521,9 @@ private final class BatchedInventoryFixture: AccessibilityOperations {
     private let scalarReads = Mutex<[String]>([])
     var batches: Int { batchCount.withLock { $0 } }
     var scalarWindowAttributes: [String] { scalarReads.withLock { $0 } }
+
+    private let geometryRequested = Mutex(false)
+    func requestGeometry() { geometryRequested.withLock { $0 = true } }
 
     func clearErrors() { errors.withLock { $0 = Errors() } }
 
@@ -544,7 +567,8 @@ private final class BatchedInventoryFixture: AccessibilityOperations {
         batchCount.withLock { $0 += 1 }
         let failure = errors.withLock { $0 }
         guard failure.result == .success else { return (failure.result, nil) }
-        XCTAssertEqual(Set(attributes), windowAttributes)
+        let geometry = [kAXPositionAttribute, kAXSizeAttribute, kAXMinimizedAttribute, "AXFullScreen"]
+        XCTAssertEqual(Set(attributes), geometryRequested.withLock { $0 } ? Set(geometry) : windowAttributes)
         defer { afterBatchRead() }
         return (.success, attributes.map { attribute in
             if var error = fieldErrors[attribute] { return unsafe AXValueCreate(.axError, &error)! }
@@ -1536,16 +1560,8 @@ private struct FixedAppTrackerProcessProvider: AppTrackerProcessProviding {
 
 final class WindowLabInputTests: XCTestCase {
     func testCloseVerificationUsesNativeIdentityAndDistinguishesFailedCapture() {
-        let sibling: [String: Any] = [
-            kCGWindowNumber as String: CGWindowID(20),
-            kCGWindowOwnerPID as String: pid_t(42),
-            kCGWindowName as String: "Untitled"
-        ]
-        let target: [String: Any] = [
-            kCGWindowNumber as String: CGWindowID(21),
-            kCGWindowOwnerPID as String: pid_t(42),
-            kCGWindowName as String: "Untitled"
-        ]
+        let sibling = WindowDescription(id: 20, ownerPID: 42, layer: nil, isOnScreen: nil, alpha: nil, bounds: nil)
+        let target = WindowDescription(id: 21, ownerPID: 42, layer: nil, isOnScreen: nil, alpha: nil, bounds: nil)
         XCTAssertEqual(WindowLabInput.didClose(windowID: 21, pid: 42, windowInfo: [sibling]), true)
         XCTAssertEqual(WindowLabInput.didClose(windowID: 21, pid: 42, windowInfo: [sibling, target]), false)
         XCTAssertNil(WindowLabInput.didClose(windowID: 21, pid: 42, windowInfo: nil))
@@ -1610,10 +1626,7 @@ final class WindowLabInputTests: XCTestCase {
     }
 
     func testMinimizeRequiresSuccessfulCaptureWithoutExactNativeWindow() {
-        let target: [String: Any] = [
-            kCGWindowNumber as String: CGWindowID(21),
-            kCGWindowOwnerPID as String: pid_t(42)
-        ]
+        let target = WindowDescription(id: 21, ownerPID: 42, layer: nil, isOnScreen: nil, alpha: nil, bounds: nil)
         XCTAssertFalse(WindowLabInput.didMinimize(windowID: 21, pid: 42, windowInfo: nil))
         XCTAssertTrue(WindowLabInput.didMinimize(windowID: 21, pid: 42, windowInfo: []))
         XCTAssertFalse(WindowLabInput.didMinimize(windowID: 21, pid: 42, windowInfo: [target]))

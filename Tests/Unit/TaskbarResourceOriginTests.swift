@@ -3,15 +3,6 @@ import Combine
 import Foundation
 import XCTest
 
-private final class OriginMemoryDefaults: UserDefaults {
-    private var memory: [String: Any] = [:]
-    override func object(forKey key: String) -> Any? { memory[key] }
-    override func integer(forKey key: String) -> Int { memory[key] as? Int ?? 0 }
-    override func stringArray(forKey key: String) -> [String]? { memory[key] as? [String] }
-    override func dictionary(forKey key: String) -> [String: Any]? { memory[key] as? [String: Any] }
-    override func set(_ value: Any?, forKey key: String) { memory[key] = value }
-}
-
 @MainActor
 private final class OriginInventory: WindowInventoryTracking {
     let values: CurrentValueSubject<DockSnapshot, Never>
@@ -54,7 +45,7 @@ final class TaskbarResourceOriginTests: XCTestCase {
         let inventory = OriginInventory(DockSnapshot(
             windows: Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) }), orderedWindowIDs: records.map(\.id)))
         let runtime = AppRuntime(tracker: inventory)
-        let ordering = StripOrderStore(defaults: OriginMemoryDefaults(), bootTimeProvider: { 1 })
+        let ordering = StripOrderStore(defaults: TaskbarMemoryDefaults(), bootTimeProvider: { 1 })
         let topology = DisplayTopologyStore(initialSnapshot: .init(physicalDisplayCount: 1,
             identifiedDisplayUUIDs: ["fixture"], attributionTable: .init(displays: [
                 .init(uuid: "fixture", cgFrame: CGRect(x: 0, y: 0, width: 1920, height: 1080))

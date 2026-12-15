@@ -987,7 +987,7 @@ struct AXWindowReader: AppTrackerWindowReading, Sendable {
 
     func boolAttribute(_ attribute: CFString, from element: AXUIElement, maxAttempts: Int = 2) -> Bool? {
         guard let value = copyAttributeValue(attribute, from: element, maxAttempts: maxAttempts),
-              let number = value as? NSNumber else {
+              CFGetTypeID(value) == CFBooleanGetTypeID(), let number = value as? NSNumber else {
             return nil
         }
         return number.boolValue
@@ -1086,7 +1086,7 @@ struct AXWindowReader: AppTrackerWindowReading, Sendable {
 
     private func isInactiveWindowFlag(_ value: CFTypeRef) -> Bool {
         if CFGetTypeID(value) == CFNullGetTypeID() { return true }
-        if let flag = value as? NSNumber { return !flag.boolValue }
+        if CFGetTypeID(value) == CFBooleanGetTypeID(), let flag = value as? NSNumber { return !flag.boolValue }
         guard let axValue = axValue(from: value) else { return false }
         var error = AXError.failure
         return unsafe AXValueGetValue(axValue, .axError, &error) && (error == .attributeUnsupported || error == .noValue)

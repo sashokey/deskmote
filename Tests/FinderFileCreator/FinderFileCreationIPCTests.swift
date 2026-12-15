@@ -110,8 +110,7 @@ enum FinderFileCreationIPCTests {
             defer { connection.invalidate() }
 
             let readiness = FinderFileCreationClient.awaitReply(deadline: .now() + .seconds(4)) { complete in
-                let proxy = connection.remoteObjectProxyWithErrorHandler { _ in complete(.unconfirmed) }
-                guard let peer = proxy as? LegacyFinderFileCreationProtocol else {
+                guard let peer = connection.remoteObjectProxyWithErrorHandler({ _ in complete(.unconfirmed) }) as? LegacyFinderFileCreationProtocol else {
                     complete(.failed)
                     return
                 }
@@ -125,8 +124,7 @@ enum FinderFileCreationIPCTests {
                 response.withLock { $0 = result }
                 signal.signal()
             }
-            let proxy = connection.remoteObjectProxyWithErrorHandler { complete(.failure($0 as NSError)) }
-            guard let peer = proxy as? LegacyFinderFileCreationProtocol else {
+            guard let peer = connection.remoteObjectProxyWithErrorHandler({ complete(.failure($0 as NSError)) }) as? LegacyFinderFileCreationProtocol else {
                 throw Failure(description: "The old client must be able to issue the legacy request")
             }
             peer.createFile(1, in: directory.path, identity: identity) { complete(.success($0)) }

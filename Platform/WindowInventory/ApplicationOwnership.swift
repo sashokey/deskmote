@@ -104,7 +104,7 @@ struct ApplicationOwnership: Sendable {
         guard unsafe SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode else { return nil }
         var information: CFDictionary?
         guard unsafe SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
-              let information = information as? [String: Any],
+              let information = information as NSDictionary?,
               information[kSecCodeInfoIdentifier as String] as? String == identifier,
               let team = information[kSecCodeInfoTeamIdentifier as String] as? String, !team.isEmpty else { return nil }
         return team

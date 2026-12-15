@@ -28,15 +28,20 @@ xcodebuild test \
   -parallel-testing-enabled NO \
   DESKMOTE_VARIANT="$configuration" DESKMOTE_APPS_TEST_HOOKS=YES CODE_SIGNING_ALLOWED=NO \
   2>&1 | tee "$test_dir/xcodebuild.log"
+python3 -Werror -B Scripts/check_swift_policy.py --build-log "$test_dir/xcodebuild.log" "$variant" test >&2
 python3 -Werror -B Scripts/check_availability_warnings.py "$test_dir/xcodebuild.log"
 
 if [[ "$variant" == full ]]; then
   swift=(xcrun swiftc -swift-version 6 -strict-concurrency=complete -strict-memory-safety -warnings-as-errors -target arm64-apple-macos27.0 -module-cache-path "$test_dir/module-cache" -parse-as-library)
-  "${swift[@]}" Extensions/FinderFileCreator/{FileCreator,FinderSync,FinderFileCreationIPC}.swift \
-    Tests/FinderFileCreator/FileCreatorTests.swift \
-    -o "$test_dir/FinderFileCreatorTests"
-  "$test_dir/FinderFileCreatorTests"
-  "${swift[@]}" Extensions/FinderFileCreator/{FileCreator,FinderFileCreationIPC,FinderFileCreationServer}.swift \
-    Tests/FinderFileCreator/FinderFileCreationIPCTests.swift -o "$test_dir/FinderFileCreationIPCTests"
-  "$test_dir/FinderFileCreationIPCTests"
+  run_finder_test() {
+    local name="$1"
+    shift
+    python3 -Werror -B Scripts/check_swift_policy.py --direct "$@"
+    "${swift[@]}" "$@" -o "$test_dir/$name"
+    "$test_dir/$name"
+  }
+  run_finder_test FinderFileCreatorTests Extensions/FinderFileCreator/{FileCreator,FinderSync,FinderFileCreationIPC}.swift \
+    Tests/FinderFileCreator/FileCreatorTests.swift
+  run_finder_test FinderFileCreationIPCTests Extensions/FinderFileCreator/{FileCreator,FinderFileCreationIPC,FinderFileCreationServer}.swift \
+    Tests/FinderFileCreator/FinderFileCreationIPCTests.swift
 fi

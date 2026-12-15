@@ -5,6 +5,9 @@ import re
 import shlex
 import subprocess
 import sys
+from collections.abc import Sequence
+
+from check_release_inputs import VARIANT_TARGETS
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -145,6 +148,120 @@ def check_scripts(root):
     return errors
 
 
+NATIVE_BINDINGS = {
+    ("Modules/Apps/AppsPopup.swift", "localMonitor", "Any?"):
+        "let localMonitor = NSEvent.addLocalMonitorForEvents(matching: Self.outsideClickMask) { event in",
+    ("Modules/Apps/AppsPopup.swift", "globalMonitor", "Any?"):
+        "let globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: Self.outsideClickMask) { event in",
+    ("Modules/Apps/AppsPopup.swift", "localMonitor", "Any"):
+        "if let localMonitor { NSEvent.removeMonitor(localMonitor) }",
+    ("Modules/Apps/AppsPopup.swift", "globalMonitor", "Any"):
+        "if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }",
+    ("Tests/Unit/PresenterCrossDisplayRegressionTests.swift", "objectValue", "Any?"):
+        "override var objectValue: Any? {",
+    ("Tests/Unit/TaskbarRendererTests.swift", "draggingSource", "Any?"):
+        "var draggingSource: Any? { nil }",
+}
+DECLARATION = re.compile(rb'\((?:pattern_binding_decl|if_stmt) .*?range=\[.+?\.swift:(\d+):\d+ ')
+CLOSURE = re.compile(r'\(closure_expr type="([^"]*\bAny\b[^"]*)"')
+BINDING = re.compile(r'\(pattern_named type="([^"]*\bAny\b[^"]*)" "([^"]+)"')
+SOURCE = re.compile(r'^\(source_file "([^"]+)"')
+
+
+def check_inferred_types(arguments: Sequence[str]) -> list[str]:
+    errors: list[str] = []
+    remaining = dict(NATIVE_BINDINGS)
+    line_number = 0
+    lines: list[str] = []
+    path = ""
+    seen: set[Path] = set()
+    command = ["xcrun", "swiftc", *DRIVER_FLAGS, "-dump-ast", "-j4", *arguments]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+        assert process.stdout is not None
+        for raw in process.stdout:
+            if raw.startswith(b"(source_file "):
+                match = SOURCE.match(raw.decode())
+                if match is None:
+                    raise ValueError("Unrecognized Swift source record")
+                source = Path(match.group(1)).resolve()
+                seen.add(source)
+                path = str(source.relative_to(ROOT)) if source.is_relative_to(ROOT) else str(source)
+                line_number = 0
+                lines = source.read_text().splitlines() if any(key[0] == path for key in remaining) else []
+            elif lines and (b"(pattern_binding_decl " in raw or b"(if_stmt " in raw):
+                declaration = DECLARATION.search(raw)
+                line_number = int(declaration.group(1)) if declaration else 0
+            elif b"(closure_expr type=" in raw and b"Any" in raw:
+                closure = CLOSURE.search(raw.decode())
+                if closure:
+                    errors.append(f"{path}: closure has erased type {closure.group(1)}")
+            elif b"(pattern_named type=" in raw and b"Any" in raw:
+                binding = BINDING.search(raw.decode())
+                if binding:
+                    kind = binding.group(1)
+                    name = binding.group(2)
+                    key = (path, name, kind)
+                    if 0 < line_number <= len(lines) and remaining.get(key) == lines[line_number - 1].strip():
+                        del remaining[key]
+                    else:
+                        errors.append(f"{path}: {name} has erased type {kind}")
+            elif b": error:" in raw or raw.startswith((b"error:", b"warning:")):
+                errors.append(raw.decode().strip())
+        if process.wait():
+            errors.append(f"Swift type inspection failed for {path or 'module'}")
+    inputs = {Path(arg).resolve() for arg in arguments if arg.endswith(".swift")}
+    if not inputs or inputs != seen:
+        errors.append(f"Swift did not inspect the expected source files: {sorted(inputs ^ seen)}")
+    return errors
+
+
+def inspection_arguments(flags: list[str]) -> list[str]:
+    arguments: list[str] = []
+    tokens = iter(flags)
+    for token in tokens:
+        if token in {"-module-name", "-sdk", "-target", "-I", "-F", "-Isystem", "-plugin-path",
+                     "-enable-experimental-feature", "-D"}:
+            arguments.extend((token, next(tokens)))
+        elif token in {"-Xcc", "-Xfrontend"}:
+            next(tokens)
+        elif token in {"-enable-testing", "-parse-as-library"} or token.startswith("-D"):
+            arguments.append(token)
+        elif token.startswith("@") and token.endswith(".SwiftFileList"):
+            arguments.extend(Path(token[1:]).read_text().splitlines())
+        elif token.endswith(".swift"):
+            arguments.append(token)
+    return arguments
+
+
+def check_build_log(log: Path, expected: set[str]) -> list[str]:
+    errors: list[str] = []
+    seen: set[str] = set()
+    for line in log.read_text().splitlines():
+        if not line.lstrip().startswith("builtin-SwiftDriver -- "):
+            continue
+        flags = shlex.split(line)[3:]
+        name = flags[flags.index("-module-name") + 1]
+        seen.add(name)
+        errors.extend(check_flags(" ".join(flags), name))
+        if not {"-strict-memory-safety", "-warnings-as-errors"} <= set(flags) or "-swift-version" not in flags:
+            errors.append(f"{name}: missing Swift safety flags")
+        elif flags[flags.index("-swift-version") + 1] != "6":
+            errors.append(f"{name}: Swift 6 required")
+        elif not errors:
+            errors.extend(check_inferred_types(inspection_arguments(flags)))
+    if seen != expected:
+        errors.append(f"Unexpected Swift target coverage: {sorted(seen ^ expected)}")
+    return errors
+
+
+def check_build(arguments: list[str]) -> list[str]:
+    log, variant, action = arguments
+    targets = set(VARIANT_TARGETS[variant])
+    if action == "test":
+        targets.add("DeskMoteTests")
+    return check_build_log(Path(log), targets)
+
+
 def check_sources(root):
     compiler = Path(subprocess.check_output(["xcrun", "--find", "swift"], text=True).strip())
     host = compiler.parents[1] / "lib/swift/host"
@@ -154,18 +271,30 @@ def check_sources(root):
     return subprocess.check_output(command, cwd=root, text=True).splitlines()
 
 
-def main():
+def inspect_sources():
     try:
+        if sys.argv[1:2] == ["--build-log"]:
+            return check_build(sys.argv[2:])
+        if sys.argv[1:2] == ["--direct"]:
+            return check_inferred_types(["-parse-as-library", *sys.argv[2:]])
         if sys.argv[1:] == ["--xcode-phase"]:
             location = f"{os.environ['TARGET_NAME']} {os.environ['CONFIGURATION']}"
             errors = check_settings(os.environ, location, True)
         else:
             errors = check_xcode(ROOT)
+            swift = Path(subprocess.check_output(["xcrun", "--find", "swift"], text=True).strip())
+            host = str(swift.parents[1] / "lib/swift/host")
+            errors.extend(check_inferred_types(["-I", host, "-L", host, str(ROOT / "Scripts/SwiftExceptions.swift")]))
         if not errors:
             errors = check_project(ROOT) + check_scripts(ROOT) + check_sources(ROOT)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         print(f"Swift policy check failed: {error}", file=sys.stderr)
-        return 1
+        return ["Swift policy inspection failed"]
+    return errors
+
+
+def main():
+    errors = inspect_sources()
     for error in errors:
         print(error, file=sys.stderr)
     return int(bool(errors))

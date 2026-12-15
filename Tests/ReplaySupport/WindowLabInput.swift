@@ -160,11 +160,11 @@ enum WindowLabInput {
         return WindowCommandIdentity.validate(record, element: element, reader: reader, system: system)
     }
 
-    static func didClose(windowID: CGWindowID, pid: pid_t, windowInfo: [[String: Any]]?) -> Bool? {
+    static func didClose(windowID: CGWindowID, pid: pid_t, windowInfo: [WindowDescription]?) -> Bool? {
         isWindowAbsent(windowID: windowID, pid: pid, windowInfo: windowInfo)
     }
 
-    static func didMinimize(windowID: CGWindowID, pid: pid_t, windowInfo: [[String: Any]]?) -> Bool {
+    static func didMinimize(windowID: CGWindowID, pid: pid_t, windowInfo: [WindowDescription]?) -> Bool {
         isWindowAbsent(windowID: windowID, pid: pid, windowInfo: windowInfo) == true
     }
 
@@ -212,12 +212,12 @@ enum WindowLabInput {
         return (analyzed, match)
     }
 
-    private static func isWindowAbsent(windowID: CGWindowID, pid: pid_t, windowInfo: [[String: Any]]?) -> Bool? {
+    private static func isWindowAbsent(windowID: CGWindowID, pid: pid_t, windowInfo: [WindowDescription]?) -> Bool? {
         guard let windowInfo else { return nil }
         for info in windowInfo {
-            guard let id = nativeWindowNumber(in: info) else { return nil }
+            guard let id = info.id else { return nil }
             guard id == windowID else { continue }
-            guard let owner = info[kCGWindowOwnerPID as String] as? pid_t else { return nil }
+            guard let owner = info.ownerPID else { return nil }
             if owner == pid { return false }
         }
         return true

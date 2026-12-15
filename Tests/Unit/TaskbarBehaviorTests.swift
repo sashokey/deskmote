@@ -460,23 +460,22 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
             return true
         }
     }
-    func windowInfo(_ options: CGWindowListOption, _ relative: CGWindowID) -> [[String: Any]]? {
+    func windowInfo(_ options: CGWindowListOption, _ relative: CGWindowID) -> [WindowDescription]? {
         state.withLock { value in
             value.windows.values.filter { (relative == 0 || $0.cgWindowID == relative) && !value.omittedCG.contains($0.cgWindowID!) }
                 .sorted { ($0.cgWindowID == value.focused ? 0 : 1, $0.cgWindowID!) < ($1.cgWindowID == value.focused ? 0 : 1, $1.cgWindowID!) }
-                .map { [kCGWindowNumber as String: $0.cgWindowID!, kCGWindowOwnerPID as String: NSNumber(value: value.cgOwnerOverride ?? $0.pid),
-                        kCGWindowLayer as String: 0, kCGWindowIsOnscreen as String: $0.status != .minimized,
-                        kCGWindowBounds as String: $0.bounds!.dictionaryRepresentation] }
+                .map { WindowDescription(id: $0.cgWindowID, ownerPID: value.cgOwnerOverride ?? $0.pid, layer: 0,
+                                         isOnScreen: $0.status != .minimized, alpha: nil, bounds: $0.bounds) }
         }
     }
-    func windowDescriptions(for ids: [CGWindowID]) -> [[String: Any]]? {
+    func windowDescriptions(for ids: [CGWindowID]) -> [WindowDescription]? {
         let requested = Set(ids)
         defer { state.withLock { $0.afterDescriptionRead }?() }
         let visibility = state.withLock { $0.descriptionVisibility }
         return windowInfo(.optionAll, kCGNullWindowID)?.compactMap { row in
-            guard let id = nativeWindowNumber(in: row), requested.contains(id) else { return nil }
+            guard let id = row.id, requested.contains(id) else { return nil }
             var description = row
-            if let value = visibility[id] { description[kCGWindowIsOnscreen as String] = value }
+            if let value = visibility[id] { description.isOnScreen = value }
             return description
         }
     }

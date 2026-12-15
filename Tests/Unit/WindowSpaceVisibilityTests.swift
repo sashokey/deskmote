@@ -410,6 +410,13 @@ final class WindowSpaceVisibilityTests: XCTestCase {
         XCTAssertEqual(layouts["right"]?.fullscreenSpaceIDs, [])
     }
 
+    func testBooleanIsNotASpaceID() {
+        XCTAssertNil(ManagedSpaceLayoutReader.parse([[
+            "Display Identifier": "left", "Current Space": ["ManagedSpaceID": true],
+            "Spaces": [["ManagedSpaceID": 1, "type": 0]]
+        ]]))
+    }
+
     func testInconsistentLayoutIsUnknownRatherThanAWindowedDesktop() {
         XCTAssertNil(ManagedSpaceLayoutReader.parse([]))
         XCTAssertNil(ManagedSpaceLayoutReader.parse([["Display Identifier": "left",
@@ -422,7 +429,7 @@ final class WindowSpaceVisibilityTests: XCTestCase {
             ["Display Identifier": "left", "Current Space": ["ManagedSpaceID": 1],
              "Spaces": [["ManagedSpaceID": 1, "type": 8]]]
         ]))
-        let known: [String: Any] = [
+        let known: NSDictionary = [
             "Display Identifier": "left", "Current Space": ["ManagedSpaceID": 1],
             "Spaces": [["ManagedSpaceID": 1, "type": 0]]
         ]
@@ -430,14 +437,14 @@ final class WindowSpaceVisibilityTests: XCTestCase {
     }
 
     func testLayoutFailureIdentifiesSchemaFieldAndUnexpectedType() {
-        let changed: [[String: Any]] = [
+        let changed: [NSDictionary] = [
             ["Display Identifier": "left", "Current Space": ["ManagedSpaceID": 1],
              "Spaces": [["ManagedSpaceID": 1, "type": 8]]]
         ]
-        XCTAssertEqual(ManagedSpaceLayoutReader.parseChecked(changed), .failure(SpaceReadFailure(
+        XCTAssertEqual(ManagedSpaceLayoutReader.parseChecked(changed as NSArray), .failure(SpaceReadFailure(
             api: "SLSCopyManagedDisplaySpaces", reason: .unknownSpaceType, field: "Space type", value: 8
         )))
-        XCTAssertEqual(ManagedSpaceLayoutReader.parseChecked(["Spaces": []]), .failure(SpaceReadFailure(
+        XCTAssertEqual(ManagedSpaceLayoutReader.parseChecked(["Spaces": []] as NSDictionary), .failure(SpaceReadFailure(
             api: "SLSCopyManagedDisplaySpaces", reason: .invalidType, field: "displays"
         )))
     }

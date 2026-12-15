@@ -81,14 +81,14 @@ private enum SpaceNativeReader {
         }
     }
 
-    static func integer(_ value: Any?) -> Int? {
-        guard let number = value as? NSNumber, CFGetTypeID(number) == CFNumberGetTypeID() else { return nil }
+    static func integer(_ value: NSNumber?) -> Int? {
+        guard let number = value, CFGetTypeID(number) == CFNumberGetTypeID() else { return nil }
         return number as? Int
     }
 
     static func identifiers(_ result: CFTypeRef?, api: String) -> Result<[Int], SpaceReadFailure> {
         guard let result else { return .failure(SpaceReadFailure(api: api, reason: .nullResponse)) }
-        guard CFGetTypeID(result) == CFArrayGetTypeID(), let values = result as? [Any] else {
+        guard CFGetTypeID(result) == CFArrayGetTypeID(), let values = result as? [NSNumber] else {
             return .failure(SpaceReadFailure(api: api, reason: .invalidType, field: "response"))
         }
         var ids: [Int] = []
@@ -132,12 +132,12 @@ enum ManagedSpaceLayoutReader {
         }
     }
 
-    static func parse(_ displays: [[String: Any]]) -> [String: SpaceLayoutSnapshot]? {
-        try? parseChecked(displays).get()
+    static func parse(_ displays: [NSDictionary]) -> [String: SpaceLayoutSnapshot]? {
+        try? parseChecked(displays as NSArray).get()
     }
 
-    static func parseChecked(_ response: Any) -> Result<[String: SpaceLayoutSnapshot], SpaceReadFailure> {
-        guard let displays = response as? [[String: Any]] else { return failure(.invalidType, field: "displays") }
+    static func parseChecked(_ response: CFTypeRef) -> Result<[String: SpaceLayoutSnapshot], SpaceReadFailure> {
+        guard let displays = response as? [NSDictionary] else { return failure(.invalidType, field: "displays") }
         guard !displays.isEmpty else { return failure(.invalidValue, field: "displays", value: 0) }
         var result: [String: SpaceLayoutSnapshot] = [:]
         for display in displays {
@@ -145,10 +145,10 @@ enum ManagedSpaceLayoutReader {
                 return failure(.invalidType, field: "Display Identifier")
             }
             guard result[uuid] == nil else { return failure(.duplicateValue, field: "Display Identifier") }
-            guard let spaces = display["Spaces"] as? [[String: Any]] else {
+            guard let spaces = display["Spaces"] as? [NSDictionary] else {
                 return failure(.invalidType, field: "Spaces")
             }
-            guard let current = display["Current Space"] as? [String: Any] else {
+            guard let current = display["Current Space"] as? NSDictionary else {
                 return failure(.invalidType, field: "Current Space")
             }
             guard let currentID = spaceID(current) else { return failure(.invalidValue, field: "Current Space ID") }
@@ -160,7 +160,7 @@ enum ManagedSpaceLayoutReader {
             for space in spaces {
                 guard let id = spaceID(space) else { return failure(.invalidValue, field: "Space ID") }
                 guard seen.insert(id).inserted else { return failure(.duplicateValue, field: "Space ID", value: id) }
-                guard let type = SpaceNativeReader.integer(space["type"]) else {
+                guard let type = SpaceNativeReader.integer(space["type"] as? NSNumber) else {
                     return failure(.invalidType, field: "Space type")
                 }
                 switch type {
@@ -172,8 +172,8 @@ enum ManagedSpaceLayoutReader {
                 if id == currentID { currentType = type }
             }
             guard let currentType else { return failure(.missingCurrentSpace, field: "Current Space ID", value: currentID) }
-            if let value = current["type"] {
-                guard let type = SpaceNativeReader.integer(value) else {
+            if current["type"] != nil {
+                guard let type = SpaceNativeReader.integer(current["type"] as? NSNumber) else {
                     return failure(.invalidType, field: "Current Space type")
                 }
                 guard type == 0 || type == SpaceLayoutSnapshot.fullscreenSpaceType else {
@@ -195,8 +195,8 @@ enum ManagedSpaceLayoutReader {
         .failure(SpaceReadFailure(api: api, reason: reason, field: field, value: value))
     }
 
-    private static func spaceID(_ dict: [String: Any]) -> Int? {
-        guard let id = SpaceNativeReader.integer(dict["ManagedSpaceID"]) ?? SpaceNativeReader.integer(dict["id64"]),
+    private static func spaceID(_ dict: NSDictionary) -> Int? {
+        guard let id = SpaceNativeReader.integer(dict["ManagedSpaceID"] as? NSNumber) ?? SpaceNativeReader.integer(dict["id64"] as? NSNumber),
               id > 0 else { return nil }
         return id
     }

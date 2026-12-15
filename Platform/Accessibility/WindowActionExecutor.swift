@@ -30,8 +30,8 @@ protocol WindowSystemAccess: Sendable {
     func activate(_ pid: pid_t) -> Bool
     func unhide(_ pid: pid_t)
     func terminate(_ pid: pid_t, generation: ProcessGeneration, origin: ApplicationOrigin?) -> Bool
-    func windowInfo(_ options: CGWindowListOption, _ relative: CGWindowID) -> [[String: Any]]?
-    func windowDescriptions(for ids: [CGWindowID]) -> [[String: Any]]?
+    func windowInfo(_ options: CGWindowListOption, _ relative: CGWindowID) -> [WindowDescription]?
+    func windowDescriptions(for ids: [CGWindowID]) -> [WindowDescription]?
 }
 
 struct NativeWindowSystem: WindowSystemAccess {
@@ -49,14 +49,14 @@ struct NativeWindowSystem: WindowSystemAccess {
               ApplicationOrigin(bundleURL: app.bundleURL) == origin, generation(pid) == expected else { return false }
         return app.terminate()
     }
-    func windowInfo(_ options: CGWindowListOption, _ relative: CGWindowID) -> [[String: Any]]? {
-        CGWindowListCopyWindowInfo(options, relative) as? [[String: Any]]
+    func windowInfo(_ options: CGWindowListOption, _ relative: CGWindowID) -> [WindowDescription]? {
+        WindowDescription.decode(CGWindowListCopyWindowInfo(options, relative))
     }
-    func windowDescriptions(for ids: [CGWindowID]) -> [[String: Any]]? {
+    func windowDescriptions(for ids: [CGWindowID]) -> [WindowDescription]? {
         guard !ids.isEmpty else { return [] }
         var values = unsafe ids.map { unsafe UnsafeRawPointer(bitPattern: UInt($0)) }
         guard let array = values.withUnsafeMutableBufferPointer({ unsafe CFArrayCreate(nil, $0.baseAddress, $0.count, nil) }) else { return nil }
-        return CGWindowListCreateDescriptionFromArray(array) as? [[String: Any]]
+        return WindowDescription.decode(CGWindowListCreateDescriptionFromArray(array))
     }
 }
 
@@ -107,10 +107,8 @@ enum WindowCommandIdentity {
                        accessibilityOwnerPID: accessibilityPID, accessibilityWindowID: accessibilityWindowID)
     }
 
-    fileprivate static func ownerPID(for windowID: CGWindowID, in descriptions: [[String: Any]]?) -> pid_t? {
-        guard let value = descriptions?.first(where: { nativeWindowNumber(in: $0) == windowID }),
-              let number = value[kCGWindowOwnerPID as String] as? NSNumber else { return nil }
-        return pid_t(exactly: number.int64Value)
+    fileprivate static func ownerPID(for windowID: CGWindowID, in descriptions: [WindowDescription]?) -> pid_t? {
+        descriptions?.first(where: { $0.id == windowID })?.ownerPID
     }
 }
 
@@ -347,8 +345,8 @@ struct AccessibilityWindowActionExecutor: Sendable {
         guard result == .acceptedUnchanged else { return result }
         guard let rows = system.windowDescriptions(for: [id]), rows.count == 1,
               WindowCommandIdentity.ownerPID(for: id, in: rows) == handle.pid,
-              rows[0][kCGWindowLayer as String] as? Int == 0,
-              rows[0][kCGWindowIsOnscreen as String] as? Bool == true else { return .rejected }
+              rows[0].layer == 0,
+              rows[0].isOnScreen == true else { return .rejected }
         return pressMinimizeButton(button, for: handle)
     }
 
@@ -502,8 +500,8 @@ struct AccessibilityWindowActionExecutor: Sendable {
             guard isCurrent else { return false }
             if let windowID = windowNumber(), let list = system.windowDescriptions(for: [windowID]),
                let info = list.first,
-               (info[kCGWindowIsOnscreen as String] as? Bool) == true,
-               (info[kCGWindowLayer as String] as? Int) == 0 {
+               (info.isOnScreen) == true,
+               (info.layer) == 0 {
                 return true
             }
             usleep(2_000)
@@ -641,9 +639,9 @@ struct AccessibilityWindowActionExecutor: Sendable {
 
         var zOrder: [MinimizeHandoffTarget.ZOrderedWindow] = []
         for info in list {
-            guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0 else { continue }
-            guard let ownerPID = info[kCGWindowOwnerPID as String] as? pid_t, ownerPID != ourPID else { continue }
-            guard let wid = nativeWindowNumber(in: info) else { continue }
+            guard let layer = info.layer, layer == 0 else { continue }
+            guard let ownerPID = info.ownerPID, ownerPID != ourPID else { continue }
+            guard let wid = info.id else { continue }
             zOrder.append(.init(pid: ownerPID, cgWindowID: CGWindowID(wid)))
         }
 
@@ -1109,8 +1107,8 @@ struct PlatformActionExecutor: WindowActionExecuting {
             guard let app = system.app(pid), !app.isTerminated, !app.isHidden,
                   let rows = system.windowDescriptions(for: [windowID]), rows.count == 1, let row = rows.first,
                   WindowCommandIdentity.ownerPID(for: windowID, in: rows) == pid,
-                  row[kCGWindowLayer as String] as? Int == 0 else { return false }
-            if let value = row[kCGWindowIsOnscreen as String] { return value as? Bool == true }
+                  row.layer == 0 else { return false }
+            if let visible = row.isOnScreen { return visible }
             let snapshot = AppTrackerCGWindowSnapshot.capture(windowID: windowID, system: system, descriptions: rows)
             return snapshot.ownerPIDByWindowID[windowID] == pid && snapshot.onScreenWindowIDs.contains(windowID)
         }

@@ -22,8 +22,8 @@ final class FnCommandTapPair: Sendable {
 
     @safe struct Callbacks: Sendable {
         let event: CGEventTapCallBack
-        let owner: any AnyObject & Sendable
-        var context: UnsafeMutableRawPointer { unsafe Unmanaged.passUnretained(owner as AnyObject).toOpaque() }
+        fileprivate let owner: Worker
+        var context: UnsafeMutableRawPointer { unsafe Unmanaged.passUnretained(owner).toOpaque() }
         let mayRegister: @Sendable () -> Bool
         let onInvalidation: @Sendable () -> Void
     }
@@ -155,7 +155,7 @@ final class FnCommandTap: FnCommandTapSession {
     isolated deinit { stop() }
 }
 
-private final class Worker: Sendable {
+fileprivate final class Worker: Sendable {
     private enum Phase { case preparing, activating, running }
 
     private struct Lifetime {

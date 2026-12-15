@@ -151,7 +151,8 @@ private final class AppsPopupViewport: NSView {
         applyFrame()
         let fractions: [CGFloat] = [0, 0.009, 0.042, 0.112, 0.234, 0.414, 0.70, 1]
         let motion = CAKeyframeAnimation(keyPath: "transform.translation.y")
-        motion.values = fractions.map { NSNumber(value: Double(-(initial + (1 - initial) * $0) * travel)) }
+        let positions = fractions.map { NSNumber(value: Double(-(initial + (1 - initial) * $0) * travel)) }
+        motion.values = positions
         motion.keyTimes = [0, 0.13, 0.27, 0.42, 0.57, 0.71, 0.85, 1]
         motion.duration = Self.duration
         motion.isRemovedOnCompletion = false

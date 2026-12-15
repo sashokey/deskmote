@@ -284,10 +284,10 @@ final class AppsMenuStoreTests: XCTestCase {
         let hidden = directory.appendingPathComponent("Hidden.app")
         let launcher = directory.appendingPathComponent("Apps.app")
         let own = directory.appendingPathComponent("DeskMote.app")
-        try createApplication(at: passwords, identifier: "test.passwords", attributes: ["CFBundlePackageType": "XPC!"])
+        try createApplication(at: passwords, identifier: "test.passwords", package: "XPC!")
         try createApplication(at: browser, identifier: "test.browser",
-                              attributes: ["LSBackgroundOnly": true, "LSUIElement": true])
-        try createApplication(at: errorReporter, identifier: "test.error", attributes: ["LSBackgroundOnly": true])
+                              background: true, agent: true)
+        try createApplication(at: errorReporter, identifier: "test.error", background: true)
         try createApplication(at: game, identifier: "test.game", name: "Internal Game")
         try createApplication(at: embedded, identifier: "test.helper")
         try createApplication(at: hidden, identifier: "test.hidden")
@@ -426,14 +426,16 @@ final class AppsMenuStoreTests: XCTestCase {
     }
 
     private func createApplication(at url: URL, identifier: String? = nil, name: String? = nil,
-                                   category: String? = nil, attributes: [String: Any] = [:]) throws {
+                                   category: String? = nil, package: String = "APPL",
+                                   background: Bool? = nil, agent: Bool? = nil) throws {
         let contents = url.appendingPathComponent("Contents")
         try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
-        var metadata: [String: Any] = ["CFBundlePackageType": "APPL"]
+        let metadata: NSMutableDictionary = ["CFBundlePackageType": package]
         metadata["CFBundleIdentifier"] = identifier
         metadata["CFBundleDisplayName"] = name
         metadata["LSApplicationCategoryType"] = category
-        metadata.merge(attributes) { _, supplied in supplied }
+        metadata["LSBackgroundOnly"] = background
+        metadata["LSUIElement"] = agent
         try PropertyListSerialization.data(fromPropertyList: metadata, format: .xml, options: 0)
             .write(to: contents.appendingPathComponent("Info.plist"))
     }
@@ -701,8 +703,8 @@ extension AppsMenuStoreTests {
         let root = try makeCatalogDirectory()
         let finder = root.appendingPathComponent("Finder.app", isDirectory: true)
         let indexed = root.appendingPathComponent("Indexed.app", isDirectory: true)
-        try createApplication(at: finder, identifier: "test.finder", attributes: ["CFBundlePackageType": "FNDR"])
-        try createApplication(at: indexed, identifier: "test.indexed", attributes: ["CFBundlePackageType": "XPC!"])
+        try createApplication(at: finder, identifier: "test.finder", package: "FNDR")
+        try createApplication(at: indexed, identifier: "test.indexed", package: "XPC!")
         let manager = AppsMenuApplication(id: "test.finder", name: "Finder", url: finder.resolvingSymlinksInPath(), category: "utilities")
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

@@ -23,9 +23,9 @@ final class SystemInputSourcesTests: XCTestCase {
 
     func testQueryRequestsOnlyEnabledSelectableKeyboardSources() {
         MainActor.assumeIsolated {
-            var query: [String: Any]?
+            var query: NSDictionary?
             let status = SystemInputSources.selectNext(
-                readSources: { filter -> [Fixture] in query = filter as? [String: Any]; return [] },
+                readSources: { filter -> [Fixture] in query = filter as NSDictionary; return [] },
                 readCurrent: { nil },
                 identifier: \.id,
                 select: { _ in XCTFail("Selected a source from an empty catalog"); return -50 }

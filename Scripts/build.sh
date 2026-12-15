@@ -56,6 +56,7 @@ if [[ -n "$excluded_targets" ]] &&
   exit 1
 fi
 
+python3 -Werror -B Scripts/check_swift_policy.py --build-log "$output/xcodebuild.log" "$variant" build >&2
 python3 -Werror -B Scripts/check_release_inputs.py "$variant" "$output/DerivedData" >&2
 app="$output/DerivedData/Build/Products/Release/DeskMote.app"
 binary="$app/Contents/MacOS/DeskMote"

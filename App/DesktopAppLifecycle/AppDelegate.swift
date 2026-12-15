@@ -11,7 +11,7 @@ struct ApplicationEnvironment {
     var permissionService = PermissionService()
     var makeModules: (@MainActor () -> [DeskMoteModuleToggle])?
     var moduleSessionIsActive: @MainActor () -> Bool = {
-        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+        let session = CGSessionCopyCurrentDictionary() as NSDictionary?
         return session?["kCGSSessionOnConsoleKey"] as? Bool ?? true
     }
     var moduleSessionNotifications = NSWorkspace.shared.notificationCenter

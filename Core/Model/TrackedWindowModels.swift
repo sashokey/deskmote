@@ -1,16 +1,42 @@
 import Foundation
 import CoreGraphics
 
-func nativeWindowNumber(in info: [String: Any]) -> CGWindowID? {
-    nativeWindowNumber(from: info[kCGWindowNumber as String])
-}
+struct WindowDescription: Sendable {
+    let id: CGWindowID?
+    let ownerPID: pid_t?
+    let layer: Int?
+    var isOnScreen: Bool?
+    let alpha: Double?
+    let bounds: CGRect?
 
-func nativeWindowNumber(from value: Any?) -> CGWindowID? {
-    if let number = value as? CGWindowID { return number }
-    if let number = value as? Int32 { return CGWindowID(bitPattern: number) }
-    guard let number = value as? Int else { return nil }
-    if let signed = Int32(exactly: number) { return CGWindowID(bitPattern: signed) }
-    return CGWindowID(exactly: number)
+    static func decode(_ raw: CFArray?) -> [Self]? {
+        (raw as? [[String: Any]])?.map(decodeRow)
+    }
+
+    private static func decodeRow(_ row: [String: Any]) -> Self {
+        func number(_ key: CFString) -> NSNumber? {
+            guard let value = row[key as String] as? NSNumber,
+                  CFGetTypeID(value) == CFNumberGetTypeID() else { return nil }
+            return value
+        }
+
+        let visibility = kCGWindowIsOnscreen as String
+        let visible: Bool?
+        if let flag = row[visibility] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() {
+            visible = flag.boolValue
+        } else {
+            visible = row[visibility] == nil ? nil : false
+        }
+        let bounds = (row[kCGWindowBounds as String] as? NSDictionary).flatMap(CGRect.init(dictionaryRepresentation:))
+        return Self(id: number(kCGWindowNumber).flatMap(windowID),
+                    ownerPID: number(kCGWindowOwnerPID) as? pid_t, layer: number(kCGWindowLayer) as? Int,
+                    isOnScreen: visible, alpha: number(kCGWindowAlpha)?.doubleValue, bounds: bounds)
+    }
+
+    private static func windowID(_ number: NSNumber) -> CGWindowID? {
+        if let id = number as? CGWindowID { return id }
+        return (number as? Int32).map(CGWindowID.init(bitPattern:))
+    }
 }
 
 struct ProcessGeneration: Hashable, Sendable {

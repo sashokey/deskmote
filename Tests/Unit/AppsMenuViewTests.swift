@@ -48,18 +48,62 @@ final class AppsMenuViewTests: XCTestCase {
 
     private final class RunningFixture: NSRunningApplication, @unchecked Sendable {
         let suppliedIcon = NSImage(size: CGSize(width: 16, height: 16))
-        var hideRequests = 0
-        var activateRequests = 0
-        var terminateRequests = 0
-        var acceptsTermination = true
-        var onTerminate: (() -> Void)?
-        var terminatedState = false
-        var activeState = false
-        var hiddenState = false
-        var pid: pid_t = 50_101
-        var name = "Running Fixture"
-        var identifier = "test.running.fixture"
-        var location: URL? = URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app")
+        private struct State: Sendable {
+            var hideRequests: Int = 0
+            var activateRequests: Int = 0
+            var terminateRequests: Int = 0
+            var acceptsTermination: Bool = true
+            var onTerminate: (@MainActor @Sendable () -> Void)? = nil
+            var terminatedState: Bool = false
+            var activeState: Bool = false
+            var hiddenState: Bool = false
+            var pid: pid_t = 50_101
+            var name: String = "Running Fixture"
+            var identifier: String = "test.running.fixture"
+            var location: URL? = URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app")
+        }
+
+        private let state = Mutex(State())
+
+        var hideRequests: Int { state.withLock { $0.hideRequests } }
+        var activateRequests: Int { state.withLock { $0.activateRequests } }
+        var terminateRequests: Int { state.withLock { $0.terminateRequests } }
+        var acceptsTermination: Bool {
+            get { state.withLock { $0.acceptsTermination } }
+            set { state.withLock { $0.acceptsTermination = newValue } }
+        }
+        var onTerminate: (@MainActor @Sendable () -> Void)? {
+            get { state.withLock { $0.onTerminate } }
+            set { state.withLock { $0.onTerminate = newValue } }
+        }
+        var terminatedState: Bool {
+            get { state.withLock { $0.terminatedState } }
+            set { state.withLock { $0.terminatedState = newValue } }
+        }
+        var activeState: Bool {
+            get { state.withLock { $0.activeState } }
+            set { state.withLock { $0.activeState = newValue } }
+        }
+        var hiddenState: Bool {
+            get { state.withLock { $0.hiddenState } }
+            set { state.withLock { $0.hiddenState = newValue } }
+        }
+        var pid: pid_t {
+            get { state.withLock { $0.pid } }
+            set { state.withLock { $0.pid = newValue } }
+        }
+        var name: String {
+            get { state.withLock { $0.name } }
+            set { state.withLock { $0.name = newValue } }
+        }
+        var identifier: String {
+            get { state.withLock { $0.identifier } }
+            set { state.withLock { $0.identifier = newValue } }
+        }
+        var location: URL? {
+            get { state.withLock { $0.location } }
+            set { state.withLock { $0.location = newValue } }
+        }
         override var processIdentifier: pid_t { pid }
         override var localizedName: String? { name }
         override var bundleIdentifier: String? { identifier }
@@ -69,11 +113,17 @@ final class AppsMenuViewTests: XCTestCase {
         override var isActive: Bool { activeState }
         override var icon: NSImage? { suppliedIcon }
         override var bundleURL: URL? { location }
-        override func hide() -> Bool { hideRequests += 1; return true }
-        override func activate(options: NSApplication.ActivationOptions) -> Bool { activateRequests += 1; return true }
+        override func hide() -> Bool {
+            state.withLock { $0.hideRequests += 1 }
+            return true
+        }
+        override func activate(options: NSApplication.ActivationOptions) -> Bool {
+            state.withLock { $0.activateRequests += 1 }
+            return true
+        }
         override func terminate() -> Bool {
-            terminateRequests += 1
-            onTerminate?()
+            state.withLock { $0.terminateRequests += 1 }
+            MainActor.assumeIsolated { onTerminate?() }
             return acceptsTermination
         }
         override func isEqual(_ object: Any?) -> Bool { self === (object as? RunningFixture) }
@@ -401,7 +451,7 @@ final class AppsMenuViewTests: XCTestCase {
         view.prepareForPresentation(size: frame.size)
         let host = try XCTUnwrap(catalogButton(app.id, in: view)?.parentView)
         func lastElement() throws -> NSAccessibilityElement {
-            try XCTUnwrap(host.accessibilityChildren()?.compactMap { $0 as? NSAccessibilityElement }
+            try XCTUnwrap((host.accessibilityChildren() as? [any NSAccessibilityProtocol])?.compactMap { $0 as? NSAccessibilityElement }
                 .first { $0.accessibilityLabel() == names.last })
         }
         let stale = try lastElement()
@@ -1706,7 +1756,7 @@ final class AppsMenuViewTests: XCTestCase {
         let labels = header.subviews.compactMap { $0 as? NSTextField }
         let heading = try XCTUnwrap(labels.first { $0.stringValue == "All" })
         let host = mode == .category ? header : try XCTUnwrap(header.parentView)
-        let children = try XCTUnwrap(host.accessibilityChildren())
+        let children = try XCTUnwrap(host.accessibilityChildren() as? [any NSAccessibilityProtocol])
         XCTAssertFalse(labels.contains { $0.stringValue == "View:" })
         if mode != .category {
             XCTAssertTrue(children.contains { $0 as? NSTextField === heading })
@@ -1993,7 +2043,7 @@ final class AppsMenuViewTests: XCTestCase {
         XCTAssertLessThan(gridHost.subviews.compactMap { $0 as? NSButton }.count, names.count)
         XCTAssertNil(catalogButton(last.id, in: view))
 
-        let offscreen = try XCTUnwrap(gridHost.accessibilityChildren()?.compactMap { $0 as? NSAccessibilityElement }
+        let offscreen = try XCTUnwrap((gridHost.accessibilityChildren() as? [any NSAccessibilityProtocol])?.compactMap { $0 as? NSAccessibilityElement }
             .first { $0.accessibilityLabel() == last.name })
         XCTAssertTrue(offscreen.accessibilityPerformPress())
         let revealed = try XCTUnwrap(catalogButton(last.id, in: view))
@@ -2079,7 +2129,7 @@ final class AppsMenuViewTests: XCTestCase {
         let original = try XCTUnwrap(catalogButton(first.id, in: view))
         let host = try XCTUnwrap(original.parentView)
         func firstAccessibilityItem() -> AnyObject? {
-            host.accessibilityChildren()?.first { item in
+            (host.accessibilityChildren() as? [any NSAccessibilityProtocol])?.first { item in
                 if let button = item as? NSButton { return button.accessibilityLabel() == first.name }
                 return (item as? NSAccessibilityElement)?.accessibilityLabel() == first.name
             }.map { $0 as AnyObject }
@@ -2118,7 +2168,7 @@ final class AppsMenuViewTests: XCTestCase {
         XCTAssertEqual(snapshot.all?.map(\.id), [application.id])
         let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem, frame: CGRect(x: 0, y: 0, width: 642, height: 676), store: failing) {}
         let host = try XCTUnwrap(catalogButton(application.id, in: view)?.parentView)
-        let accessible = (host.accessibilityChildren() ?? []).compactMap { item -> String? in
+        let accessible = (host.accessibilityChildren() as? [any NSAccessibilityProtocol] ?? []).compactMap { item -> String? in
             if let text = item as? NSTextField { return text.stringValue }
             if let button = item as? NSButton { return button.accessibilityLabel() }
             return (item as? NSAccessibilityElement)?.accessibilityLabel()

@@ -62,7 +62,7 @@ enum FinderFileCreationIPC {
 
         var information: CFDictionary?
         guard unsafe SecCodeCopySigningInformation(code, flags, &information) == errSecSuccess,
-              let signature = (information as? [String: Any])?[kSecCodeInfoUnique as String] as? Data,
+              let signature = (information as NSDictionary?)?[kSecCodeInfoUnique as String] as? Data,
               !signature.isEmpty else { return nil }
 
         let digits = Array("0123456789abcdef".utf8)
@@ -130,10 +130,9 @@ enum FinderFileCreationClient {
         _ invoke: (FinderFileCreationProtocol, @escaping @Sendable (Reply) -> Void) -> Void
     ) -> Outcome {
         awaitReply(deadline: deadline) { complete in
-            let proxy = connection.remoteObjectProxyWithErrorHandler { _ in
+            guard let service = connection.remoteObjectProxyWithErrorHandler({ _ in
                 complete(.unconfirmed)
-            }
-            guard let service = proxy as? FinderFileCreationProtocol else {
+            }) as? FinderFileCreationProtocol else {
                 complete(.failed)
                 return
             }

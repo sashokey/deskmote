@@ -45,7 +45,7 @@ enum AppDisplayNameResolver {
             return spotlight
         }
         let bundle = Bundle(url: url)
-        for dict in [bundle?.localizedInfoDictionary, bundle?.infoDictionary] {
+        for dict in [bundle?.localizedInfoDictionary as NSDictionary?, bundle?.infoDictionary as NSDictionary?] {
             for key in ["CFBundleDisplayName", "CFBundleName"] {
                 if let name = sanitizedDisplayName(dict?[key] as? String) { return name }
             }

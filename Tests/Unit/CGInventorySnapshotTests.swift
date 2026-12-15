@@ -3,6 +3,29 @@ import Synchronization
 import XCTest
 
 final class CGWindowSnapshotTests: XCTestCase {
+    func testVisibilityRequiresCFBooleanAndPreservesMissingValues() throws {
+        let key = kCGWindowIsOnscreen as String
+        let rows: [[String: NSNumber]] = [[key: 1], [key: 0], [key: true], [key: false], [:]]
+        let values = try XCTUnwrap(WindowDescription.decode(rows as CFArray))
+        XCTAssertEqual(values.map(\.isOnScreen), [false, false, true, false, nil])
+    }
+
+    func testWindowFieldsRejectBooleansAndOutOfRangeNumbers() throws {
+        let row: [String: NSNumber] = [
+            kCGWindowNumber as String: true,
+            kCGWindowOwnerPID as String: NSNumber(value: Int64.max),
+            kCGWindowLayer as String: false,
+            kCGWindowAlpha as String: true
+        ]
+        let decoded = try XCTUnwrap(WindowDescription.decode([row] as CFArray)?.first)
+        XCTAssertNil(decoded.id)
+        XCTAssertNil(decoded.ownerPID)
+        XCTAssertNil(decoded.layer)
+        XCTAssertNil(decoded.alpha)
+        XCTAssertNil(WindowDescription.decode(["invalid"] as CFArray))
+        XCTAssertEqual(WindowDescription.decode([] as CFArray)?.count, 0)
+    }
+
     func testHeightCaptureProjectsOnlyEligibleRowsInOrder() {
         let display = heightDisplay(x: 0, uuid: "left")
         let context = WindowHeightFallbackContext(epoch: 1, displays: [display], desktopIDs: ["left": 1])
@@ -13,14 +36,14 @@ final class CGWindowSnapshotTests: XCTestCase {
         let sample = [
             heightRow(1001, frame: shifted, layer: 2),
             heightRow(1002, frame: contact),
-            heightRow(Int32(-1), frame: aligned),
+            heightRow(-1, frame: aligned),
             heightRow(0, frame: aligned),
             heightRow(11, frame: aligned, pid: 500),
             heightRow(12, frame: aligned, pid: -1),
             heightRow(13, frame: aligned, pid: Int(Int32.max) + 1),
             heightRow(14, frame: aligned, alpha: 0),
             heightRow(15, frame: aligned, layer: -1),
-            heightRow(16, frame: "invalid"),
+            heightRow(16, frame: nil),
             heightRow(17, frame: contact),
             heightRow(18, frame: nearMiss),
             heightRow(1002, frame: aligned, alpha: nil, layer: nil)
@@ -38,10 +61,10 @@ final class CGWindowSnapshotTests: XCTestCase {
     func testHeightCaptureDistinguishesFailedMalformedAndEmptySamples() {
         let aligned = CGRect(x: 80, y: 39, width: 700, height: 1130)
         let valid = heightRow(1001, frame: aligned)
-        let invalid = NSMutableDictionary(dictionary: valid)
+        let invalid = heightRow(1001, frame: aligned)
         invalid[NSNumber(value: 1)] = "unexpected key"
 
-        for sample in [nil, [valid, "invalid"] as [Any] as CFArray, [valid, invalid] as [Any] as CFArray] {
+        for sample in [nil, [valid, "invalid"] as NSArray as CFArray, [valid, invalid] as NSArray as CFArray] {
             XCTAssertNil(OnScreenWindowSnapshot.parse(sample))
         }
         XCTAssertEqual(OnScreenWindowSnapshot.parse([] as CFArray)?.windows.count, 0)
@@ -67,14 +90,14 @@ final class CGWindowSnapshotTests: XCTestCase {
         )
     }
 
-    private func heightRow(_ id: Any, frame: Any, pid: Int = 100, alpha: Double? = 1, layer: Int? = 0) -> [String: Any] {
-        var row: [String: Any] = [
-            kCGWindowNumber as String: id,
-            kCGWindowOwnerPID as String: pid,
-            kCGWindowBounds as String: (frame as? CGRect)?.dictionaryRepresentation as Any? ?? frame
-        ]
-        row[kCGWindowAlpha as String] = alpha
-        row[kCGWindowLayer as String] = layer
+    private func heightRow(_ id: Int, frame: CGRect?, pid: Int = 100, alpha: Double? = 1, layer: Int? = 0) -> NSMutableDictionary {
+        let row = NSMutableDictionary()
+        row[kCGWindowNumber] = id
+        row[kCGWindowOwnerPID] = pid
+        if let frame { row[kCGWindowBounds] = frame.dictionaryRepresentation }
+        else { row[kCGWindowBounds] = "invalid" }
+        row[kCGWindowAlpha] = alpha
+        row[kCGWindowLayer] = layer
         return row
     }
 
@@ -198,7 +221,7 @@ final class CGWindowSnapshotTests: XCTestCase {
         let old = windowInfo(id: 11, layer: 0, isOnScreen: nil, pid: 100, bounds: bounds)
         let current = windowInfo(id: 11, layer: 0, isOnScreen: nil, pid: 100, bounds: bounds)
         let reused = windowInfo(id: 11, layer: 0, isOnScreen: nil, pid: 200, bounds: bounds)
-        let candidates: [[[String: any Sendable]]?] = [
+        let candidates: [[WindowDescription]?] = [
             nil,
             [],
             [windowInfo(id: 22, layer: 0, isOnScreen: nil, pid: 100, bounds: bounds)],
@@ -217,8 +240,8 @@ final class CGWindowSnapshotTests: XCTestCase {
         }
     }
 
-    func testParseIgnoresMalformedEntriesAndHandlesEmptyInput() {
-        let malformed: [[String: Any]] = [
+    func testParseIgnoresMalformedEntriesAndHandlesEmptyInput() throws {
+        let malformed: [NSDictionary] = [
             [kCGWindowLayer as String: 0],
             [kCGWindowNumber as String: 31],
             [kCGWindowLayer as String: "0", kCGWindowNumber as String: 32],
@@ -230,7 +253,7 @@ final class CGWindowSnapshotTests: XCTestCase {
             windowIDsByPID: [:],
             alphaByWindowID: [:]
         )
-        XCTAssertEqual(AppTrackerCGWindowSnapshot.parse(malformed), empty)
+        XCTAssertEqual(AppTrackerCGWindowSnapshot.parse(try XCTUnwrap(WindowDescription.decode(malformed as CFArray))), empty)
         XCTAssertEqual(AppTrackerCGWindowSnapshot.parse([]), empty)
     }
 
@@ -278,35 +301,25 @@ final class CGWindowSnapshotTests: XCTestCase {
         pid: Int?,
         alpha: Double? = nil,
         bounds: CGRect? = nil
-    ) -> [String: any Sendable] {
-        var info: [String: any Sendable] = [
-            kCGWindowNumber as String: id,
-            kCGWindowLayer as String: layer,
-        ]
-        if let isOnScreen {
-            info[kCGWindowIsOnscreen as String] = isOnScreen
-        }
-        if let pid {
-            info[kCGWindowOwnerPID as String] = pid
-        }
-        if let alpha {
-            info[kCGWindowAlpha as String] = alpha
-        }
-        if let bounds {
-            info[kCGWindowBounds as String] = ["X": bounds.origin.x, "Y": bounds.origin.y,
-                                               "Width": bounds.width, "Height": bounds.height]
-        }
-        return info
+    ) -> WindowDescription {
+        let row = NSMutableDictionary()
+        row[kCGWindowNumber] = id
+        row[kCGWindowLayer] = layer
+        row[kCGWindowIsOnscreen] = isOnScreen
+        row[kCGWindowOwnerPID] = pid
+        row[kCGWindowAlpha] = alpha
+        row[kCGWindowBounds] = bounds?.dictionaryRepresentation
+        return WindowDescription.decode([row] as CFArray)![0]
     }
 }
 
 private final class ExactSnapshotSystem: WindowSystemAccess {
     func frontmostPID() -> pid_t? { nil }
-    let descriptions: [[String: any Sendable]]
-    let onScreenDescriptions: [[String: any Sendable]]?
+    let descriptions: [WindowDescription]
+    let onScreenDescriptions: [WindowDescription]?
     let onScreenRequests = Mutex(0)
 
-    init(descriptions: [[String: any Sendable]], onScreenDescriptions: [[String: any Sendable]]?) {
+    init(descriptions: [WindowDescription], onScreenDescriptions: [WindowDescription]?) {
         self.descriptions = descriptions
         self.onScreenDescriptions = onScreenDescriptions
     }
@@ -316,11 +329,11 @@ private final class ExactSnapshotSystem: WindowSystemAccess {
     func activate(_ pid: pid_t) -> Bool { false }
     func unhide(_ pid: pid_t) {}
     func terminate(_ pid: pid_t, generation: ProcessGeneration, origin: ApplicationOrigin?) -> Bool { false }
-    func windowInfo(_ options: CGWindowListOption, _ relative: CGWindowID) -> [[String: Any]]? {
+    func windowInfo(_ options: CGWindowListOption, _ relative: CGWindowID) -> [WindowDescription]? {
         onScreenRequests.withLock { $0 += 1 }
         guard options == [.optionOnScreenOnly, .excludeDesktopElements], relative == kCGNullWindowID else { return nil }
         return onScreenDescriptions
     }
 
-    func windowDescriptions(for ids: [CGWindowID]) -> [[String: Any]]? { ids == [11] ? descriptions : [] }
+    func windowDescriptions(for ids: [CGWindowID]) -> [WindowDescription]? { ids == [11] ? descriptions : [] }
 }

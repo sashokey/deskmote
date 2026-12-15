@@ -210,7 +210,7 @@ final class ApplicationOwnershipTests: XCTestCase {
                                                 withIntermediateDirectories: true)
         try Data().write(to: helperURL.appendingPathComponent("Contents/MacOS/Executable"))
         try Data().write(to: hostURL.appendingPathComponent("Contents/MacOS/Executable"))
-        let hostInfo: [String: Any] = ["CFBundlePackageType": "APPL", "CFBundleIdentifier": "test.host"]
+        let hostInfo: [String: String] = ["CFBundlePackageType": "APPL", "CFBundleIdentifier": "test.host"]
         try PropertyListSerialization.data(fromPropertyList: hostInfo, format: .xml, options: 0)
             .write(to: hostURL.appendingPathComponent("Contents/Info.plist"))
         try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: helperURL)

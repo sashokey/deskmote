@@ -119,7 +119,7 @@ private func naturalSwitchRegistryChanged(_ context: UnsafeMutableRawPointer?, _
             var raw: Unmanaged<CFMutableDictionary>?
             let propertyStatus = unsafe IORegistryEntryCreateCFProperties(service, &raw, kCFAllocatorDefault, 0)
             if propertyStatus == kIOReturnNoDevice || propertyStatus == kIOReturnNotFound { continue }
-            guard propertyStatus == KERN_SUCCESS, var properties = unsafe raw?.takeRetainedValue() as? [String: Any] else {
+            guard propertyStatus == KERN_SUCCESS, let properties = unsafe raw?.takeRetainedValue() as NSMutableDictionary? else {
                 throw NaturalSwitchError.registry(propertyStatus)
             }
             for key in [kIOHIDTransportKey, kIOHIDBuiltInKey, kIOHIDVirtualHIDevice] where properties[key] == nil {

@@ -4,13 +4,52 @@ import Foundation
 import XCTest
 
 final class TaskbarMemoryDefaults: UserDefaults {
-    private var memory: [String: Any] = [:]
+    private enum Value {
+        case session(String)
+        case number(Int)
+        case order([String])
+        case applications([String: String])
+        case elapsed([String: TimeInterval])
+        case dates([String: Date])
+    }
 
-    override func object(forKey defaultName: String) -> Any? { memory[defaultName] }
-    override func integer(forKey defaultName: String) -> Int { memory[defaultName] as? Int ?? 0 }
-    override func stringArray(forKey defaultName: String) -> [String]? { memory[defaultName] as? [String] }
-    override func dictionary(forKey defaultName: String) -> [String: Any]? { memory[defaultName] as? [String: Any] }
-    override func set(_ value: Any?, forKey defaultName: String) { memory[defaultName] = value }
+    private var memory: [String: Value] = [:]
+
+    override func object(forKey key: String) -> Any? {
+        switch memory[key] {
+        case .session(let id): id
+        case .number(let value): value
+        case .order(let ids): ids
+        case .applications(let apps): apps
+        case .elapsed(let times): times
+        case .dates(let dates): dates
+        case nil: nil
+        }
+    }
+
+    override func integer(forKey key: String) -> Int { object(forKey: key) as? Int ?? 0 }
+    override func stringArray(forKey key: String) -> [String]? { object(forKey: key) as? [String] }
+    override func dictionary(forKey key: String) -> [String: Any]? {
+        switch memory[key] {
+        case .applications(let apps): apps
+        case .elapsed(let times): times
+        case .dates(let dates): dates
+        default: nil
+        }
+    }
+
+    override func set(_ value: Any?, forKey key: String) {
+        switch value {
+        case nil: memory[key] = nil
+        case let id as String: memory[key] = .session(id)
+        case let number as Int: memory[key] = .number(number)
+        case let ids as [String]: memory[key] = .order(ids)
+        case let apps as [String: String]: memory[key] = .applications(apps)
+        case let times as [String: TimeInterval]: memory[key] = .elapsed(times)
+        case let dates as [String: Date]: memory[key] = .dates(dates)
+        default: XCTFail("Unexpected ordering value for \(key)")
+        }
+    }
 }
 
 @MainActor

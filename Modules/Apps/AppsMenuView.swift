@@ -50,8 +50,8 @@ private final class AppsAllViewport {
     func accessibilityChildren(
         for layout: AppsAlphabeticalLayout, requiresCurrentBinding: Bool = false,
         perform: @escaping (Item, AppsAlphabeticalAccessibilityItem.Action) -> Bool
-    ) -> [Any] {
-        var children: [Any] = header?.subviews ?? []
+    ) -> [any NSAccessibilityProtocol] {
+        var children: [any NSAccessibilityProtocol] = header?.subviews ?? []
         var current: [NSUserInterfaceItemIdentifier: AppsAlphabeticalAccessibilityItem] = [:]
         for item in layout.items {
             let element: AppsAlphabeticalAccessibilityItem
@@ -805,9 +805,9 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
         }
     }
 
-    private func searchAccessibilityChildren() -> [Any]? {
+    private func searchAccessibilityChildren() -> [any NSAccessibilityProtocol]? {
         guard let layout = activeSearchLayout else { return nil }
-        let status: [Any] = searchStatusViews
+        let status: [any NSAccessibilityProtocol] = searchStatusViews
         return status + searchViewport.accessibilityChildren(for: layout, requiresCurrentBinding: true) { [weak self] item, action in
             guard let self, self.acceptsMenuActions, self.folderID == nil,
                   let current = self.activeSearchLayout?.item(for: item.identifier), current.role == item.role else { return false }
@@ -943,7 +943,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
         return button
     }
 
-    private func alphabeticalAccessibilityChildren() -> [Any]? {
+    private func alphabeticalAccessibilityChildren() -> [any NSAccessibilityProtocol]? {
         guard let layout = activeAlphabeticalLayout else { return nil }
         let revision = presentationRevision
         return allViewport.accessibilityChildren(for: layout) { [weak self] item, action in
@@ -1784,7 +1784,7 @@ class AppsMenuCanvas: NSView {
 }
 
 private final class AppsAllDocument: AppsMenuCanvas {
-    var catalogAccessibilityChildren: (() -> [Any]?)?
+    var catalogAccessibilityChildren: (() -> [any NSAccessibilityProtocol]?)?
 
     override func accessibilityChildren() -> [Any]? {
         catalogAccessibilityChildren?() ?? super.accessibilityChildren()

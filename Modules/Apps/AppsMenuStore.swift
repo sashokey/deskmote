@@ -139,6 +139,27 @@ final class AppsMenuStore {
         var indexedCopies: [AppsMenuCopy]?
     }
 
+    private struct BundleMetadata {
+        let package: String?
+        let identifier: String?
+        let background: Bool
+        let agent: Bool
+        let category: String?
+        let displayName: String?
+        let name: String?
+
+        init?(_ info: NSDictionary?) {
+            guard let info else { return nil }
+            package = info["CFBundlePackageType"] as? String
+            identifier = info["CFBundleIdentifier"] as? String
+            background = info["LSBackgroundOnly"] as? Bool == true
+            agent = info["LSUIElement"] as? Bool == true
+            category = info["LSApplicationCategoryType"] as? String
+            displayName = info["CFBundleDisplayName"] as? String
+            name = info["CFBundleName"] as? String
+        }
+    }
+
     private struct Discovery: Sendable {
         var listed: [AppsMenuApplication] = []
         var duplicates: [AppsMenuCopy] = []
@@ -157,7 +178,7 @@ final class AppsMenuStore {
         var seen = Set(preferred.map(\.url))
         var resolved: [AppsMenuCopy] = []
         for var copy in candidates where seen.insert(copy.url).inserted {
-            if pinned.contains(copy.url), let bundle = Bundle(url: copy.url), let metadata = bundle.infoDictionary {
+            if pinned.contains(copy.url), let bundle = Bundle(url: copy.url), let metadata = BundleMetadata(bundle.infoDictionary as NSDictionary?) {
                 copy.name = nonEmpty(copy.name).map(displayTitle)
                     ?? bundleDisplayTitle(bundle, metadata: metadata, url: copy.url)
                 copy.category = applicationCategory(metadata)
@@ -382,8 +403,8 @@ final class AppsMenuStore {
             guard !entry.hiddenBySystem, entry.url.isFileURL, url.pathExtension.lowercased() == "app",
                   !url.pathComponents.dropLast().contains(where: { $0.lowercased().hasSuffix(".app") }),
                   paths.insert(url).inserted, let bundle = Bundle(url: url),
-                  let metadata = bundle.infoDictionary,
-                  (metadata["LSBackgroundOnly"] as? Bool != true || metadata["LSUIElement"] as? Bool == true) else { continue }
+                  let metadata = BundleMetadata(bundle.infoDictionary as NSDictionary?),
+                  (!metadata.background || metadata.agent) else { continue }
             let identifier = nonEmpty(bundle.bundleIdentifier) ?? url.path
             guard identifier != "com.apple.apps.launcher", !isDeskMote(identifier) else { continue }
             result.add(id: identifier, url: url, indexedName: entry.displayName, application: .init(id: identifier,
@@ -401,8 +422,8 @@ final class AppsMenuStore {
                                                                   options: [.skipsHiddenFiles]) else { return nil }
         let candidates = children.compactMap { path -> AppsMenuApplication? in
             guard path.pathExtension.lowercased() == "app", let bundle = Bundle(url: path),
-                  let identifier = nonEmpty(bundle.bundleIdentifier), let metadata = bundle.infoDictionary,
-                  metadata["CFBundlePackageType"] as? String == "FNDR" else { return nil }
+                  let identifier = nonEmpty(bundle.bundleIdentifier), let metadata = BundleMetadata(bundle.infoDictionary as NSDictionary?),
+                  metadata.package == "FNDR" else { return nil }
             let url = path.standardizedFileURL.resolvingSymlinksInPath()
             return .init(id: identifier, name: bundleDisplayTitle(bundle, metadata: metadata, url: url), url: url,
                          category: applicationCategory(metadata))
@@ -421,9 +442,9 @@ final class AppsMenuStore {
             let url = candidate.standardizedFileURL.resolvingSymlinksInPath()
             guard paths.insert(url).inserted,
                   let bundle = Bundle(url: url),
-                  let metadata = bundle.infoDictionary,
-                  metadata["CFBundlePackageType"] as? String == "APPL",
-                  metadata["LSBackgroundOnly"] as? Bool != true else { return }
+                  let metadata = BundleMetadata(bundle.infoDictionary as NSDictionary?),
+                  metadata.package == "APPL",
+                  !metadata.background else { return }
             let identifier = nonEmpty(bundle.bundleIdentifier) ?? url.path
             result.add(id: identifier, url: url, application: .init(id: identifier, name: bundleDisplayTitle(bundle, metadata: metadata, url: url), url: url,
                                       category: applicationCategory(metadata)))
@@ -454,19 +475,19 @@ final class AppsMenuStore {
         name.lowercased().hasSuffix(".app") && name.count > 4 ? String(name.dropLast(4)) : name
     }
 
-    private nonisolated static func bundleDisplayTitle(_ bundle: Bundle, metadata: [String: Any], url: URL) -> String {
-        let local = bundle.localizedInfoDictionary
-        let name = nonEmpty(local?["CFBundleDisplayName"] as? String)
-            ?? nonEmpty(local?["CFBundleName"] as? String)
-            ?? nonEmpty(metadata["CFBundleDisplayName"] as? String)
-            ?? nonEmpty(metadata["CFBundleName"] as? String)
+    private nonisolated static func bundleDisplayTitle(_ bundle: Bundle, metadata: BundleMetadata, url: URL) -> String {
+        let local = BundleMetadata(bundle.localizedInfoDictionary as NSDictionary?)
+        let name = nonEmpty(local?.displayName)
+            ?? nonEmpty(local?.name)
+            ?? nonEmpty(metadata.displayName)
+            ?? nonEmpty(metadata.name)
             ?? FileManager.default.displayName(atPath: url.path)
         return displayTitle(name)
     }
 
-    private nonisolated static func applicationCategory(_ metadata: [String: Any]) -> String {
+    private nonisolated static func applicationCategory(_ metadata: BundleMetadata) -> String {
         let prefix = "public.app-category."
-        return (metadata["LSApplicationCategoryType"] as? String)
+        return metadata.category
             .flatMap { $0.hasPrefix(prefix) ? nonEmpty(String($0.dropFirst(prefix.count))) : nil } ?? "other"
     }
 
@@ -628,15 +649,15 @@ final class AppsMenuStore {
         let url = application.url
         guard url.isFileURL, url.pathExtension.lowercased() == "app",
               url.resolvingSymlinksInPath().standardizedFileURL.path == url.path,
-              let info = CFBundleCopyInfoDictionaryForURL(url as CFURL) as? [String: Any],
-              (Self.nonEmpty(info["CFBundleIdentifier"] as? String) ?? url.path) == application.id else { return false }
-        let package = info["CFBundlePackageType"] as? String
+              let info = BundleMetadata(CFBundleCopyInfoDictionaryForURL(url as CFURL) as NSDictionary?),
+              (Self.nonEmpty(info.identifier) ?? url.path) == application.id else { return false }
+        let package = info.package
         if package == "FNDR" {
             return systemFileManager?.url == url && systemFileManager?.id == application.id
         }
-        let background = info["LSBackgroundOnly"] as? Bool == true
+        let background = info.background
         if package == "APPL", !background { return true }
-        guard !background || info["LSUIElement"] as? Bool == true else { return false }
+        guard !background || info.agent else { return false }
         return catalogSnapshot?.all?.contains { $0.id == application.id && $0.url == url } == true ||
             lastIndexDuplicates.contains { $0.id == application.id && $0.url == url }
     }
@@ -822,10 +843,13 @@ private final class AppsMenuSpotlightQuery {
     private func finishGathering(queryID: ObjectIdentifier) {
         guard let query, ObjectIdentifier(query) == queryID else { return }
         query.disableUpdates()
-        let results = query.results
-        let entries: [Entry] = results.compactMap { result in
-            guard let item = result as? NSMetadataItem,
-                  let path = item.value(forAttribute: NSMetadataItemPathKey) as? String,
+        guard let results = query.results as? [NSMetadataItem] else {
+            stopQuery()
+            finish(nil)
+            return
+        }
+        let entries: [Entry] = results.compactMap { item in
+            guard let path = item.value(forAttribute: NSMetadataItemPathKey) as? String,
                   path.hasPrefix("/") else { return nil }
             return Entry(url: URL(fileURLWithPath: path),
                          displayName: item.value(forAttribute: NSMetadataItemDisplayNameKey) as? String)

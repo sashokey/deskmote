@@ -509,9 +509,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         }, parents: { _ in [73: 0] }, readWindow: { id in
             probes.withLock { $0.append(id) }
             guard let frame = observed.withLock({ $0 }) else { return nil }
-            return [[kCGWindowNumber as String: id, kCGWindowOwnerPID as String: 42,
-                     kCGWindowLayer as String: 0, kCGWindowIsOnscreen as String: true,
-                     kCGWindowBounds as String: frame.dictionaryRepresentation]]
+            return [WindowDescription(id: id, ownerPID: 42, layer: 0, isOnScreen: true, alpha: nil, bounds: frame)]
         }, schedule: fixture.clock.install)
         let orchestrator = TaskbarScreenOrchestrator(runtime: runtime,
             stripOrderStore: StripOrderStore(defaults: TaskbarMemoryDefaults()),
@@ -574,10 +572,8 @@ final class WindowHeightFallbackTests: XCTestCase {
         let poller = OnScreenWindowPoller(capture: { XCTFail("Unexpected full capture"); return nil },
             readWindow: { id in
                 let current = sample.withLock { $0 }
-                var row: [String: Any] = [kCGWindowNumber as String: id, kCGWindowOwnerPID as String: 42,
-                    kCGWindowLayer as String: 0, kCGWindowBounds as String: current.frame.dictionaryRepresentation]
-                row[kCGWindowIsOnscreen as String] = current.visible
-                return [row]
+                return [WindowDescription(id: id, ownerPID: 42, layer: 0, isOnScreen: current.visible,
+                                          alpha: nil, bounds: current.frame)]
             }, schedule: clock.install)
         defer { poller.stop() }
         poller.watchWindow(73, pid: 42, frame: full) { frame, _ in changes.withLock { $0.append(frame) } }

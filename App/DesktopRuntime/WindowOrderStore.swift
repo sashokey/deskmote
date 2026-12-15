@@ -35,10 +35,9 @@ final class StripOrderStore: ObservableObject {
         bootSession = bootSessionProvider()
 
         guard let saved = defaults.stringArray(forKey: orderKey) else { return }
-        let storedBoot = defaults.object(forKey: bootSessionKey)
-        let storedSession = (storedBoot as? String).flatMap(UUID.init(uuidString:))
+        let storedSession = (defaults.object(forKey: bootSessionKey) as? String).flatMap(UUID.init(uuidString:))
         let sameSession = bootSession != nil && storedSession == bootSession
-        let legacy = storedBoot == nil
+        let legacy = storedSession == nil && defaults.object(forKey: bootSessionKey) == nil
             && defaults.object(forKey: bootKey) != nil
             && bootTimeProvider() == defaults.integer(forKey: bootKey)
         guard sameSession || legacy else { return }
@@ -49,9 +48,13 @@ final class StripOrderStore: ObservableObject {
         let retiredAbsences: [String: TimeInterval]
         if legacy {
             let wallNow = now()
-            retiredAbsences = (defaults.dictionary(forKey: retiredAbsenceKey) ?? [:]).compactMapValues { value in
-                (value as? Date).map { timestamp - wallNow.timeIntervalSince($0) }
+            var elapsedByID: [String: TimeInterval] = [:]
+            if let stored = defaults.dictionary(forKey: retiredAbsenceKey) as NSDictionary? {
+                for case let id as String in stored.allKeys {
+                    if let date = stored[id] as? Date { elapsedByID[id] = timestamp - wallNow.timeIntervalSince(date) }
+                }
             }
+            retiredAbsences = elapsedByID
         } else {
             retiredAbsences = defaults.dictionary(forKey: retiredElapsedKey) as? [String: TimeInterval] ?? [:]
         }

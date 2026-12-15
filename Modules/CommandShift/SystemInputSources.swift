@@ -17,12 +17,11 @@ enum SystemInputSources {
         identifier: (Source) -> String?,
         select: (Source) -> OSStatus
     ) -> OSStatus {
-        let filter = [
-            kTISPropertyInputSourceCategory: kTISCategoryKeyboardInputSource as Any,
-            kTISPropertyInputSourceIsEnabled: true,
-            kTISPropertyInputSourceIsSelectCapable: true
-        ] as CFDictionary
-        let sources = readSources(filter).compactMap { source in
+        guard let category = kTISPropertyInputSourceCategory, let keyboard = kTISCategoryKeyboardInputSource,
+              let enabled = kTISPropertyInputSourceIsEnabled, let selectable = kTISPropertyInputSourceIsSelectCapable
+        else { return OSStatus(paramErr) }
+        let filter: NSDictionary = [category: keyboard, enabled: true, selectable: true]
+        let sources = readSources(filter as CFDictionary).compactMap { source in
             identifier(source).map { (id: $0, source: source) }
         }
         let currentID = readCurrent().flatMap(identifier)
