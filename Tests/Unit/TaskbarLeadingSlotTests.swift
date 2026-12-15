@@ -1,6 +1,6 @@
 import AppKit
 import XCTest
-#if DEBUG && !DESKMOTE_BASE
+#if !DESKMOTE_BASE
 @testable import DeskMoteApps
 #endif
 
@@ -52,7 +52,7 @@ final class TaskbarLeadingSlotTests: XCTestCase {
     }
     #endif
 
-    #if DEBUG && !DESKMOTE_BASE
+    #if !DESKMOTE_BASE
     func testFullLeadingSlotPreservesFramesAndDisplayLifecycle() throws {
         _ = try XCTUnwrap(NSScreen.main)
         let snapshot = MainActorFixture(ScreenTopologySnapshot(physicalDisplayCount: 0, identifiedDisplayUUIDs: [], attributionTable: .empty))

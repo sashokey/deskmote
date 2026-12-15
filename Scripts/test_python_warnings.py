@@ -85,7 +85,7 @@ class WarningProbe(unittest.TestCase):
         (self.scripts / "check_swift_policy.py").write_text(PROBE)
         objects = project_objects(SCRIPTS.parent)
         phases = [obj for obj in objects.values() if obj.get("name") == "Check Swift policy"]
-        self.assertEqual(len(phases), 2)
+        self.assertEqual(len(phases), 8)
         for phase in phases:
             with self.subTest(phase=phase["shellScript"]):
                 self.assert_warning_stops([text(phase["shellPath"]), "-c", text(phase["shellScript"])])

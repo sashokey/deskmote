@@ -268,7 +268,7 @@ final class AppsMenuStore {
         expanded = defaults.bool(forKey: Self.expandedKey)
     }
 
-    #if DEBUG
+    #if DEBUG || DESKMOTE_TEST
     func installedApplications() -> [AppsMenuApplication] {
         Self.installedApplications(in: applicationDirectories, fileManagerApplication: systemFileManager).listed
     }
@@ -543,7 +543,7 @@ final class AppsMenuStore {
         }
     }
 
-    #if DEBUG
+    #if DEBUG || DESKMOTE_TEST
     static func runningApplications<Application>(in snapshot: [Application],
                                                   state: (Application) -> RunningApplicationState) -> [Application] {
         identifiedRunningApplications(in: snapshot, state: state).map(\.application)

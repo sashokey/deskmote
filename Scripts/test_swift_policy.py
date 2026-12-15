@@ -75,6 +75,12 @@ class SwiftPolicyTests(unittest.TestCase):
         self.assertFalse(policy.check_build_log(self.write("build.log", good), {"Check"}))
         self.assertTrue(policy.check_build_log(self.write("build.log", good), {"Check", "Other"}))
 
+    def test_missing_apps_suite_blocks_a_full_or_no_finder_build(self) -> None:
+        files = [str(path) for path in (ROOT / "Tests").rglob("*.swift") if path.name != "AppsMenuViewTests.swift"]
+        for variant in ("full", "no-finder"):
+            errors = policy.check_membership("DeskMoteTests", files, variant)
+            self.assertIn("AppsMenuViewTests.swift", str(errors))
+
     def test_direct_swift_scripts(self) -> None:
         for name in ("tool", "tool.bash", "tool.sh"):
             self.write(name, "#!/bin/bash\nswift Helper.swift\n")
@@ -278,10 +284,10 @@ class SwiftPolicyTests(unittest.TestCase):
                 self.assertIn("Tool", str(errors))
                 self.assertIn("Release", str(errors))
 
-    def test_native_app_and_test_build_phases_reject_overrides(self) -> None:
+    def test_all_native_build_phases_reject_overrides(self) -> None:
         objects = policy.project_objects(ROOT)
         for target in objects.values():
-            if target.get("name") not in {"DeskMote", "DeskMoteTests"} or target["isa"] != "PBXNativeTarget":
+            if target["isa"] != "PBXNativeTarget":
                 continue
             with self.subTest(target=target["name"]):
                 phase = objects[text(sequence(target["buildPhases"])[0])]
@@ -343,7 +349,7 @@ class SwiftPolicyIntegrationTests(unittest.TestCase):
             shutil.copyfile(ROOT / "Scripts/fixtures/xcode.sh", scripts / "lib/xcode.sh")
             for name in ("check_localization.py", "check_static.py", "check_swift_policy.py"):
                 (scripts / name).touch()
-            for configuration in ("Debug",):
+            for configuration in ("Debug", "Release"):
                 result = subprocess.run(["/bin/bash", "Scripts/test.sh", "no-finder", configuration], cwd=root,
                                         env={"PATH": os.environ["PATH"], "TMPDIR": directory, "FIXTURE_PRINT_ARGUMENTS": "YES"},
                                         capture_output=True, text=True)

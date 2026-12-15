@@ -243,7 +243,36 @@ def inspection_arguments(flags: list[str]) -> list[str]:
     return arguments
 
 
-def check_build_log(log: Path, expected: set[str]) -> list[str]:
+def expected_sources(name: str, variant: str) -> set[Path]:
+    if name in {"DeskMote", "DeskMoteTests"}:
+        directories = ["App", "Core", "Platform", "UI"]
+        if name == "DeskMoteTests":
+            directories.extend(["Tests/Unit", "Tests/ReplaySupport"])
+        excluded = ({"DeskMoteApp.swift"} if name == "DeskMoteTests" else
+                    {"WindowIdentityResolver.swift", "ApplicationWindowIdentityRules.swift",
+                     "ObservationMergeRules.swift", "WindowDecisions.swift"})
+        paths = {path for directory in directories for path in (ROOT / directory).rglob("*.swift")
+                 if path.name not in excluded}
+        if variant == "base":
+            paths = {path for path in paths if path.name != "FullTaskbarAccessories.swift"
+                     and not re.fullmatch(r"(Apps|CommandShift|NaturalSwitch|FnCommand).*Tests\.swift", path.name)}
+        return paths
+    if name in {"DeskMoteFinderService", "DeskMoteFinder"}:
+        files = ({"FileCreator", "FinderFileCreationIPC", "FinderFileCreationServer", "FinderFileCreationServiceMain"}
+                 if name == "DeskMoteFinderService" else {"FinderSync", "FinderFileCreationIPC"})
+        return {ROOT / "Extensions/FinderFileCreator" / f"{file}.swift" for file in files}
+    if name == "DeskMoteApps":
+        return set((ROOT / "Modules/Apps").rglob("*.swift")) | {ROOT / "UI/ViewHierarchy.swift"}
+    return set((ROOT / "Modules" / name).rglob("*.swift"))
+
+
+def check_membership(name: str, arguments: list[str], variant: str) -> list[str]:
+    inputs = {Path(arg).resolve() for arg in arguments if arg.endswith(".swift")}
+    missing = expected_sources(name, variant) - inputs
+    return [f"{name}: missing source {path.relative_to(ROOT)}" for path in sorted(missing)]
+
+
+def check_build_log(log: Path, expected: set[str], variant: str = "full") -> list[str]:
     errors: list[str] = []
     seen: set[str] = set()
     for line in log.read_text().splitlines():
@@ -258,7 +287,10 @@ def check_build_log(log: Path, expected: set[str]) -> list[str]:
         elif flags[flags.index("-swift-version") + 1] != "6":
             errors.append(f"{name}: Swift 6 required")
         elif not errors:
-            errors.extend(check_inferred_types(inspection_arguments(flags)))
+            arguments = inspection_arguments(flags)
+            errors.extend(check_membership(name, arguments, variant))
+            if not errors:
+                errors.extend(check_inferred_types(arguments))
     if seen != expected:
         errors.append(f"Unexpected Swift target coverage: {sorted(seen ^ expected)}")
     return errors
@@ -269,7 +301,7 @@ def check_build(arguments: list[str]) -> list[str]:
     targets = set(VARIANT_TARGETS[variant])
     if action == "test":
         targets.add("DeskMoteTests")
-    return check_build_log(Path(log), targets)
+    return check_build_log(Path(log), targets, variant)
 
 
 def check_sources(root: Path) -> list[str]:
@@ -287,9 +319,14 @@ def inspect_sources() -> list[str]:
             return check_build(sys.argv[2:])
         if sys.argv[1:2] == ["--direct"]:
             return check_inferred_types(["-parse-as-library", *sys.argv[2:]])
-        if sys.argv[1:] == ["--xcode-phase"]:
+        if sys.argv[1:] in (["--xcode-phase"], ["--target-settings"]):
             location = f"{os.environ['TARGET_NAME']} {os.environ['CONFIGURATION']}"
             errors = check_settings(os.environ, location, True)
+            if (os.environ["CONFIGURATION"] == "Release" and os.environ.get("DESKMOTE_APPS_TEST_HOOKS") == "YES"
+                    and os.environ.get("ENABLE_TESTABILITY") != "YES"):
+                errors.append(f"{location}: test hooks require testable dependencies")
+            if sys.argv[1] == "--target-settings":
+                return errors
             if not errors:
                 subprocess.run([sys.executable, "-Werror", "-B", ROOT / "Scripts/check_static.py"], check=True)
         else:

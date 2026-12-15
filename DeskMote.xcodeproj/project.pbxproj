@@ -993,6 +993,78 @@
  
 
  
+		B0FE18A356D47A3E00000013 = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ();
+			name = "Check Swift policy";
+			outputPaths = ();
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "python3 -Werror -B \"$SRCROOT/Scripts/check_swift_policy.py\" --target-settings";
+		};
+		B0FE18A356D47A3E00000014 = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ();
+			name = "Check Swift policy";
+			outputPaths = ();
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "python3 -Werror -B \"$SRCROOT/Scripts/check_swift_policy.py\" --target-settings";
+		};
+		B0FE18A356D47A3E00000015 = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ();
+			name = "Check Swift policy";
+			outputPaths = ();
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "python3 -Werror -B \"$SRCROOT/Scripts/check_swift_policy.py\" --target-settings";
+		};
+		B0FE18A356D47A3E00000016 = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ();
+			name = "Check Swift policy";
+			outputPaths = ();
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "python3 -Werror -B \"$SRCROOT/Scripts/check_swift_policy.py\" --target-settings";
+		};
+		B0FE18A356D47A3E00000017 = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ();
+			name = "Check Swift policy";
+			outputPaths = ();
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "python3 -Werror -B \"$SRCROOT/Scripts/check_swift_policy.py\" --target-settings";
+		};
+		B0FE18A356D47A3E00000018 = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ();
+			name = "Check Swift policy";
+			outputPaths = ();
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "python3 -Werror -B \"$SRCROOT/Scripts/check_swift_policy.py\" --target-settings";
+		};
 		B0FE18A356D47A3E00000011 = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
@@ -1067,12 +1139,12 @@
 			productReference = A00000000000000000000059  ;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
-		7CA376383AE987038F34EB34 = {isa = PBXNativeTarget; buildConfigurationList = D896E5291B04914BBE7D710D; buildPhases = (A840018B17C1AA221C72B4F7, 8133E8BFD7A9C2781DB007C3,); buildRules = (); dependencies = (); name = CommandShift; productName = CommandShift; productReference = 304C4B1B701E8A51A36273A9; productType = "com.apple.product-type.library.static";};
-		5117CA9A161F8C9170319218 = {isa = PBXNativeTarget; buildConfigurationList = 9511341CDB2D853B60F19EC8; buildPhases = (61A6376FA81B1F32381EF062, 2F6799294630F32813BA16AB,); buildRules = (); dependencies = (); name = NaturalSwitch; productName = NaturalSwitch; productReference = DD4B91D71FF62B07FA1FFD9A; productType = "com.apple.product-type.library.static";};
-		FC0D00000000000000000020 = {isa = PBXNativeTarget; buildConfigurationList = FC0D00000000000000000025; buildPhases = (FC0D00000000000000000021, FC0D00000000000000000014,); buildRules = (); dependencies = (); name = FnCommand; productName = FnCommand; productReference = FC0D00000000000000000013; productType = "com.apple.product-type.library.static";};
-		581E3271CE28A5CE2CFCDAA5 = {isa = PBXNativeTarget; buildConfigurationList = 53858066BC7F3E3421444660; buildPhases = (9B939B6B003EFA7715AB8803, 2456BDC76D1F2752B211268F, A703775A8249F1D39D14675D, F100C0000000000000000022,); buildRules = (); dependencies = (F100C0000000000000000023,); name = DeskMoteFinder; productName = DeskMoteFinder; productReference = FEC41A171F2D24815F8B1F51; productType = "com.apple.product-type.app-extension";};
-		F100C0000000000000000041 = {isa = PBXNativeTarget; buildConfigurationList = F100C0000000000000000051; buildPhases = (F100C0000000000000000031,); buildRules = (); dependencies = (); name = DeskMoteFinderService; productName = DeskMoteFinderService; productReference = F100C0000000000000000012; productType = "com.apple.product-type.xpc-service";};
-		AF9900000000000000000032 = {isa = PBXNativeTarget; buildConfigurationList = AF9900000000000000000037; buildPhases = (AF9900000000000000000035,); buildRules = (); dependencies = (); name = DeskMoteApps; productName = DeskMoteApps; productReference = AF990000000000000000000A; productType = "com.apple.product-type.library.static"; };
+		7CA376383AE987038F34EB34 = {isa = PBXNativeTarget; buildConfigurationList = D896E5291B04914BBE7D710D; buildPhases = (B0FE18A356D47A3E00000013, A840018B17C1AA221C72B4F7, 8133E8BFD7A9C2781DB007C3,); buildRules = (); dependencies = (); name = CommandShift; productName = CommandShift; productReference = 304C4B1B701E8A51A36273A9; productType = "com.apple.product-type.library.static";};
+		5117CA9A161F8C9170319218 = {isa = PBXNativeTarget; buildConfigurationList = 9511341CDB2D853B60F19EC8; buildPhases = (B0FE18A356D47A3E00000014, 61A6376FA81B1F32381EF062, 2F6799294630F32813BA16AB,); buildRules = (); dependencies = (); name = NaturalSwitch; productName = NaturalSwitch; productReference = DD4B91D71FF62B07FA1FFD9A; productType = "com.apple.product-type.library.static";};
+		FC0D00000000000000000020 = {isa = PBXNativeTarget; buildConfigurationList = FC0D00000000000000000025; buildPhases = (B0FE18A356D47A3E00000015, FC0D00000000000000000021, FC0D00000000000000000014,); buildRules = (); dependencies = (); name = FnCommand; productName = FnCommand; productReference = FC0D00000000000000000013; productType = "com.apple.product-type.library.static";};
+		581E3271CE28A5CE2CFCDAA5 = {isa = PBXNativeTarget; buildConfigurationList = 53858066BC7F3E3421444660; buildPhases = (B0FE18A356D47A3E00000016, 9B939B6B003EFA7715AB8803, 2456BDC76D1F2752B211268F, A703775A8249F1D39D14675D, F100C0000000000000000022,); buildRules = (); dependencies = (F100C0000000000000000023,); name = DeskMoteFinder; productName = DeskMoteFinder; productReference = FEC41A171F2D24815F8B1F51; productType = "com.apple.product-type.app-extension";};
+		F100C0000000000000000041 = {isa = PBXNativeTarget; buildConfigurationList = F100C0000000000000000051; buildPhases = (B0FE18A356D47A3E00000017, F100C0000000000000000031,); buildRules = (); dependencies = (); name = DeskMoteFinderService; productName = DeskMoteFinderService; productReference = F100C0000000000000000012; productType = "com.apple.product-type.xpc-service";};
+		AF9900000000000000000032 = {isa = PBXNativeTarget; buildConfigurationList = AF9900000000000000000037; buildPhases = (B0FE18A356D47A3E00000018, AF9900000000000000000035,); buildRules = (); dependencies = (); name = DeskMoteApps; productName = DeskMoteApps; productReference = AF990000000000000000000A; productType = "com.apple.product-type.library.static"; };
  
 
  
@@ -1616,8 +1688,9 @@
 			buildSettings = {
 				DESKMOTE_VARIANT = "full";
 				EXCLUDED_EXPLICIT_TARGET_DEPENDENCIES = "$(inherited) $(VARIANT_TARGETS_$(DESKMOTE_VARIANT))";
-				EXCLUDED_SOURCE_FILE_NAMES = "$(inherited) $(VARIANT_FILES_$(DESKMOTE_VARIANT)) Apps*Tests.swift";
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DESKMOTE_TEST $(VARIANT_CONDITIONS_$(DESKMOTE_VARIANT))";
+				EXCLUDED_SOURCE_FILE_NAMES = "$(inherited) $(VARIANT_FILES_$(DESKMOTE_VARIANT))";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DESKMOTE_TEST $(VARIANT_CONDITIONS_$(DESKMOTE_VARIANT)) $(APPS_TEST_CONDITIONS_$(DESKMOTE_APPS_TEST_HOOKS))";
+				APPS_TEST_CONDITIONS_YES = DESKMOTE_APPS_TEST_HOOKS;
 				VARIANT_CONDITIONS_base = DESKMOTE_BASE;
 				VARIANT_TARGETS_base = "CommandShift NaturalSwitch FnCommand DeskMoteApps";
 				VARIANT_FILES_base = "libCommandShift.a CommandShift*Tests.swift libNaturalSwitch.a NaturalSwitch*Tests.swift libFnCommand.a FnCommand*Tests.swift libDeskMoteApps.a FullTaskbarAccessories.swift Apps*Tests.swift";
@@ -1649,7 +1722,7 @@
 		F100C0000000000000000052 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "DeskMoteFinderService"; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = "Extensions/FinderFileCreator/Service-Info.plist"; PRODUCT_BUNDLE_IDENTIFIER = io.github.sashokey.deskmote.finder-sync.service; CODE_SIGN_IDENTITY = "-"; SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; }; name = Debug;};
 		F100C0000000000000000053 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "DeskMoteFinderService"; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = "Extensions/FinderFileCreator/Service-Info.plist"; PRODUCT_BUNDLE_IDENTIFIER = io.github.sashokey.deskmote.finder-sync.service; CODE_SIGN_IDENTITY = "-"; SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; }; name = Release;};
 		AF990000000000000000003A = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = DeskMoteApps; DEFINES_MODULE = YES; ENABLE_TESTABILITY = YES; SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) $(APPS_TEST_CONDITIONS_$(DESKMOTE_APPS_TEST_HOOKS))"; APPS_TEST_CONDITIONS_YES = DESKMOTE_TEST; }; name = Debug; };
-		AF990000000000000000003B = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = DeskMoteApps; DEFINES_MODULE = YES; SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; }; name = Release; };
+		AF990000000000000000003B = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = DeskMoteApps; DEFINES_MODULE = YES; SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) $(APPS_TEST_CONDITIONS_$(DESKMOTE_APPS_TEST_HOOKS))"; APPS_TEST_CONDITIONS_YES = DESKMOTE_TEST; SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; }; name = Release; };
  
 
  

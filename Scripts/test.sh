@@ -10,6 +10,11 @@ python3 -Werror -B Scripts/check_static.py >&2
 python3 -Werror -B Scripts/check_swift_policy.py
 
 variant="${1:-}"
+build_mode="${2:-Debug}"
+case "${build_mode}" in
+  Debug|Release) ;;
+  *) printf 'Expected Debug or Release.\n' >&2; exit 2 ;;
+esac
 case "${variant}" in
   full|base) configuration="${variant}" ;;
   no-finder) configuration=no_finder ;;
@@ -21,19 +26,20 @@ test_dir="$(mktemp -d "${TMPDIR:-/tmp}/deskmote-${variant}-tests.XXXXXXXX")"
 xcodebuild test \
   -project DeskMote.xcodeproj \
   -scheme DeskMote \
-  -configuration Debug \
+  -configuration "${build_mode}" \
   -derivedDataPath "${test_dir}" \
   -resultBundlePath "${test_dir}/Tests.xcresult" \
   -destination 'platform=macOS,arch=arm64' \
   -disableAutomaticPackageResolution -skipPackageUpdates \
   -parallel-testing-enabled NO \
-  DESKMOTE_VARIANT="${configuration}" DESKMOTE_APPS_TEST_HOOKS=YES CODE_SIGNING_ALLOWED=NO \
+  DESKMOTE_VARIANT="${configuration}" DESKMOTE_APPS_TEST_HOOKS=YES ENABLE_TESTABILITY=YES CODE_SIGNING_ALLOWED=NO \
   2>&1 | tee "${test_dir}/xcodebuild.log"
 python3 -Werror -B Scripts/check_swift_policy.py --build-log "${test_dir}/xcodebuild.log" "${variant}" test >&2
 python3 -Werror -B Scripts/check_availability_warnings.py "${test_dir}/xcodebuild.log"
 
 if [[ "${variant}" == full ]]; then
   swift=(xcrun swiftc -swift-version 6 -strict-concurrency=complete -strict-memory-safety -warnings-as-errors -target arm64-apple-macos27.0 -module-cache-path "${test_dir}/module-cache" -parse-as-library)
+  if [[ "${build_mode}" == Release ]]; then swift+=(-O); fi
   run_finder_test() {
     local name="${1}"
     shift
