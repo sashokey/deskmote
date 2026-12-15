@@ -11,7 +11,8 @@ class CoverageSummaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "coverage.json"
             path.write_text(json.dumps(report))
-            return subprocess.run([sys.executable, str(pathlib.Path(__file__).with_name("coverage_summary.py")), str(path)],
+            script = pathlib.Path(__file__).with_name("coverage_summary.py")
+            return subprocess.run([sys.executable, "-Werror", "-B", str(script), str(path)],
                                   capture_output=True, text=True)
 
     def report(self):

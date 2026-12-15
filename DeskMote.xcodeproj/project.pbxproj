@@ -998,7 +998,7 @@
 			outputPaths = ();
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "python3 \"$SRCROOT/Scripts/check_swift_policy.py\" --xcode-phase";
+			shellScript = "python3 -Werror -B \"$SRCROOT/Scripts/check_swift_policy.py\" --xcode-phase";
 		};
 		B0FE18A356D47A3E00000012 = {
 			isa = PBXShellScriptBuildPhase;
@@ -1010,7 +1010,7 @@
 			outputPaths = ();
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "python3 \"$SRCROOT/Scripts/check_swift_policy.py\" --xcode-phase";
+			shellScript = "python3 -Werror -B \"$SRCROOT/Scripts/check_swift_policy.py\" --xcode-phase";
 		};
 		A00000000000000000000038   = {
 			isa = PBXNativeTarget;

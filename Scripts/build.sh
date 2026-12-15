@@ -24,7 +24,7 @@ source Scripts/lib/version.sh
 version="$(deskmote_version)"
 require_deskmote_platform
 select_deskmote_xcode
-python3 Scripts/check_swift_policy.py
+python3 -Werror -B Scripts/check_swift_policy.py
 revision="$(git rev-parse --verify HEAD)"
 committed_config="$(git show "$revision:Version.xcconfig")"
 if [[ "$(<Version.xcconfig)" != "$committed_config" ]]; then
@@ -56,7 +56,7 @@ if [[ -n "$excluded_targets" ]] &&
   exit 1
 fi
 
-python3 Scripts/check_release_inputs.py "$variant" "$output/DerivedData" >&2
+python3 -Werror -B Scripts/check_release_inputs.py "$variant" "$output/DerivedData" >&2
 app="$output/DerivedData/Build/Products/Release/DeskMote.app"
 binary="$app/Contents/MacOS/DeskMote"
 strip_release_binary "$binary" >&2
@@ -72,6 +72,6 @@ if [[ -d "$app/Contents/PlugIns/DeskMoteFinder.appex" ]]; then
 fi
 sign "$app"
 
-python3 Scripts/check_availability_warnings.py "$output/xcodebuild.log" >&2
-python3 Scripts/check_bundle.py "$app" "$variant" "$version" "$revision" >&2
+python3 -Werror -B Scripts/check_availability_warnings.py "$output/xcodebuild.log" >&2
+python3 -Werror -B Scripts/check_bundle.py "$app" "$variant" "$version" "$revision" >&2
 printf '%s\n' "$app"

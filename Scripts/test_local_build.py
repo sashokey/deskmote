@@ -185,6 +185,12 @@ xcodebuild() {{
             failed = package()
             self.assertEqual(failed.returncode, 31, failed.stderr)
             self.assertFalse(archive.exists())
+            (scripts / "check_bundle.py").write_text(
+                'import warnings\nwarnings.warn("archive warning probe", DeprecationWarning)\n')
+            warned = package()
+            self.assertEqual(warned.returncode, 1, warned.stderr)
+            self.assertIn("DeprecationWarning: archive warning probe", warned.stderr)
+            self.assertFalse(archive.exists())
             (scripts / "check_bundle.py").write_text("")
             retried = package()
             self.assertEqual(retried.returncode, 0, retried.stderr)
