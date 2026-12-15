@@ -33,13 +33,10 @@ class NonConstrainingPanel: NSPanel {
         frameRect
     }
 
-    override func accessibilityIsAttributeSettable(_ attribute: NSAccessibility.Attribute) -> Bool {
-        if attribute == .position || attribute == .size { return false }
-        return super.accessibilityIsAttributeSettable(attribute)
+    override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {
+        guard selector != #selector(setAccessibilityFrame(_:)) else { return false }
+        return super.isAccessibilitySelectorAllowed(selector)
     }
 
-    override func accessibilitySetValue(_ value: Any?, forAttribute attribute: NSAccessibility.Attribute) {
-        if attribute == .position || attribute == .size { return }
-        super.accessibilitySetValue(value, forAttribute: attribute)
-    }
+    override func setAccessibilityFrame(_ frame: NSRect) {}
 }

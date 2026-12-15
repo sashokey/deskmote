@@ -14,23 +14,19 @@ final class NonConstrainingPanelTests: XCTestCase {
 
     func testAccessibilityPositionAndSizeAreNotSettable() {
         let panel = makePanel()
-        let attributes: [NSAccessibility.Attribute] = [.position, .size]
-        for attribute in attributes {
-            XCTAssertFalse(panel.accessibilityIsAttributeSettable(attribute), attribute.rawValue)
-        }
+        XCTAssertFalse(panel.isAccessibilitySelectorAllowed(#selector(NSPanel.setAccessibilityFrame(_:))))
+        XCTAssertTrue(panel.isAccessibilitySelectorAllowed(#selector(panel.accessibilityFrame as () -> NSRect)))
     }
 
     func testAccessibilityPositionAndSizeWritesLeaveTheFrameAlone() {
         let panel = makePanel()
         let frame = panel.frame
-        let writes: [(attribute: NSAccessibility.Attribute, value: NSValue)] = [
-            (.position, NSValue(point: NSPoint(x: 10, y: 10))),
-            (.size, NSValue(size: NSSize(width: 10, height: 10))),
-        ]
-        for (attribute, value) in writes {
-            panel.accessibilitySetValue(value, forAttribute: attribute)
-            XCTAssertEqual(panel.frame, frame, attribute.rawValue)
-        }
+        let accessibleFrame = panel.accessibilityFrame()
+        panel.setAccessibilityFrame(NSRect(origin: NSPoint(x: 10, y: 10), size: frame.size))
+        XCTAssertEqual(panel.frame, frame)
+        panel.setAccessibilityFrame(NSRect(origin: frame.origin, size: NSSize(width: 10, height: 10)))
+        XCTAssertEqual(panel.frame, frame)
+        XCTAssertEqual(panel.accessibilityFrame(), accessibleFrame)
     }
 
     func testFrameIsNotConstrainedToTheScreen() {
