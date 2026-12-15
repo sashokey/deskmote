@@ -1,5 +1,6 @@
 import ApplicationServices
 import Foundation
+import Synchronization
 
 protocol WindowObservationSession: Sendable {
     func add(_ notification: String, element: AXElementKey?) -> AXError
@@ -9,17 +10,19 @@ protocol WindowObservationSession: Sendable {
     @MainActor func detach()
 }
 
-final class AXWindowObservationSession: WindowObservationSession, @unchecked Sendable {
+@MainActor
+final class AXWindowObservationSession: WindowObservationSession {
     private final class Callback: Sendable {
         let receive: @Sendable (AXElementKey, String) -> Void
         init(_ receive: @escaping @Sendable (AXElementKey, String) -> Void) { self.receive = receive }
     }
 
-    private let observer: AXObserver
-    private let application: AXUIElement
-    private let callback: Callback
+    private nonisolated let observer: Mutex<AXObserver>
+    private nonisolated let application: AXElementKey
+    private nonisolated let callback: Callback
+    private var attachedSource: CFRunLoopSource?
 
-    init?(pid: pid_t, receive: @escaping @Sendable (AXElementKey, String) -> Void) {
+    nonisolated init?(pid: pid_t, receive: @escaping @Sendable (AXElementKey, String) -> Void) {
         var observer: AXObserver?
         let result = AXObserverCreate(pid, { _, element, notification, refcon in
             guard let refcon else { return }
@@ -29,35 +32,42 @@ final class AXWindowObservationSession: WindowObservationSession, @unchecked Sen
         guard result == .success, let observer else {
             return nil
         }
-        self.observer = observer
-        application = AXUIElementCreateApplication(pid)
+        self.observer = Mutex(observer)
+        application = AXElementKey(e: AXUIElementCreateApplication(pid))
         callback = Callback(receive)
     }
 
-    func add(_ notification: String, element: AXElementKey?) -> AXError {
-        let target = element?.e ?? application
-        let timeout = AXUIElementSetMessagingTimeout(target, 0.05)
-        guard timeout != .apiDisabled else { return timeout }
-        return AXObserverAddNotification(observer, target, notification as CFString,
-                                         Unmanaged.passUnretained(callback).toOpaque())
+    nonisolated func add(_ notification: String, element: AXElementKey?) -> AXError {
+        observer.withLock { observer in
+            let target = (element ?? application).e
+            let timeout = AXUIElementSetMessagingTimeout(target, 0.05)
+            guard timeout != .apiDisabled else { return timeout }
+            return AXObserverAddNotification(observer, target, notification as CFString,
+                                             Unmanaged.passUnretained(callback).toOpaque())
+        }
     }
 
     @discardableResult
-    func remove(_ notification: String, element: AXElementKey) -> AXError {
-        let timeout = AXUIElementSetMessagingTimeout(element.e, 0.05)
-        guard timeout != .apiDisabled else { return timeout }
-        return AXObserverRemoveNotification(observer, element.e, notification as CFString)
+    nonisolated func remove(_ notification: String, element: AXElementKey) -> AXError {
+        observer.withLock { observer in
+            let timeout = AXUIElementSetMessagingTimeout(element.e, 0.05)
+            guard timeout != .apiDisabled else { return timeout }
+            return AXObserverRemoveNotification(observer, element.e, notification as CFString)
+        }
     }
 
-    @MainActor func attach() {
-        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+    func attach() {
+        guard attachedSource == nil else { return }
+        let source = observer.withLock { AXObserverGetRunLoopSource($0) }
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        attachedSource = source
     }
 
-    @MainActor func detach() {
-        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+    func detach() {
+        guard let attachedSource else { return }
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), attachedSource, .commonModes)
+        self.attachedSource = nil
     }
 
-    deinit {
-        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
-    }
+    isolated deinit { detach() }
 }

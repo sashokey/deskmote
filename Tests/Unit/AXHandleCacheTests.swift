@@ -3,6 +3,21 @@ import CoreGraphics
 import XCTest
 
 final class AXElementCacheTests: XCTestCase {
+    func testConcurrentReplacementAndRemovalKeepTheNewHandle() async throws {
+        let cache = AXElementCache()
+        let old = AXElementKey(e: AXUIElementCreateApplication(45))
+        let replacement = AXElementKey(e: AXUIElementCreateApplication(46))
+        cache.store(pid: 45, cgWindowID: 1, element: old.e)
+        let removal = Task.detached { cache.remove(pid: 45, cgWindowID: 1, matching: old.e) }
+        let update = Task.detached { cache.store(pid: 45, cgWindowID: 1, element: replacement.e) }
+        await removal.value
+        await update.value
+
+        XCTAssertTrue(try XCTUnwrap(cache.element(pid: 45, cgWindowID: 1)) === replacement.e)
+        cache.remove(pid: 45, cgWindowID: 1, matching: AXUIElementCreateApplication(46))
+        XCTAssertEqual(cache.countForTesting, 0)
+    }
+
     func testOldFailedLookupCannotEvictANewerElement() throws {
         let cache = AXElementCache()
         let first = AXUIElementCreateApplication(45)

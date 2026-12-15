@@ -90,6 +90,25 @@ final class ObservationFixture: WindowObservationSession, Sendable {
 
 @MainActor
 final class WindowObservationLifecycleTests: XCTestCase {
+    func testObserverReleaseDetachesOnceWhileAnOutstandingRegistrationFinishes() async {
+        let fixture = ObservationFixture(blockWindows: true)
+        var observer: AppWindowObserver? = AppWindowObserver(pid: 42, makeSession: { _, _ in fixture })
+        observer?.start()
+        for task in observer?.pendingWorkForTesting ?? [] { await task.value }
+        _ = observer?.registerWindow(AXUIElementCreateApplication(42), cgWindowID: 1)
+        await waitUntil { fixture.windowCalls.withLock { $0 == 1 } }
+        let pending = observer?.pendingWorkForTesting ?? []
+        weak let owner = observer
+        observer = nil
+        XCTAssertNil(owner)
+        XCTAssertEqual(fixture.detachments, 1)
+        fixture.gate.signal()
+        for task in pending { await task.value }
+        XCTAssertEqual(fixture.windowCalls.withLock { $0 }, 1)
+        XCTAssertEqual(fixture.attachments, 1)
+        XCTAssertEqual(fixture.detachments, 1)
+    }
+
     func testDefaultObserverUsesOnlyWindowCreationAndFocusNotificationsAtApplicationLevel() async {
         let fixture = ObservationFixture()
         let observer = AppWindowObserver(pid: 42, makeSession: { _, _ in fixture })

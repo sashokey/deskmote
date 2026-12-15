@@ -45,7 +45,7 @@ enum AXWindowTitleRead: Equatable {
     }
 }
 
-struct AXWindowSnapshot {
+struct AXWindowSnapshot: Sendable {
     let pid: Int32
     let cgWindowID: UInt32?
     let titleRead: AXWindowTitleRead
@@ -54,7 +54,8 @@ struct AXWindowSnapshot {
     let subrole: String?
     let isMinimized: Bool
     var isFocusedWindow: Bool
-    let element: AXUIElement
+    private let elementKey: AXElementKey
+    var element: AXUIElement { elementKey.e }
 
     let isMinimizedRead: Bool?
     let focusReadUptime: TimeInterval?
@@ -76,7 +77,7 @@ struct AXWindowSnapshot {
         self.subrole = subrole
         self.isMinimized = isMinimized
         self.isFocusedWindow = isFocusedWindow
-        self.element = element
+        elementKey = AXElementKey(e: element)
         self.isMinimizedRead = isMinimizedRead
         self.focusReadUptime = focusReadUptime
         self.isModal = isModal
@@ -100,7 +101,7 @@ struct AXWindowHandle {
     let element: AXUIElement
 }
 
-enum AXWindowReadResult {
+enum AXWindowReadResult: Sendable {
     case success([AXWindowSnapshot])
     case unread(AXError)
 

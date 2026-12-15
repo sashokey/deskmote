@@ -1,61 +1,52 @@
 import ApplicationServices
 import CoreGraphics
 import Foundation
+import Synchronization
 
-final class AXElementCache: @unchecked Sendable {
+final class AXElementCache: Sendable {
     static let shared = AXElementCache()
 
-
-    struct Key: Hashable {
+    private struct Key: Hashable {
         let pid: pid_t
         let cgWindowID: CGWindowID
     }
 
-    private let lock = NSLock()
-    private var elements: [Key: AXUIElement] = [:]
-
-    init() {}
+    private let elements = Mutex<[Key: AXElementKey]>([:])
 
     func store(pid: pid_t, cgWindowID: CGWindowID, element: AXUIElement) {
         guard pid > 0, cgWindowID != 0 else { return }
-        lock.lock()
-        elements[Key(pid: pid, cgWindowID: cgWindowID)] = element
-        lock.unlock()
+        let key = Key(pid: pid, cgWindowID: cgWindowID)
+        let value = AXElementKey(e: element)
+        elements.withLock { $0[key] = value }
     }
 
     func element(pid: pid_t, cgWindowID: CGWindowID) -> AXUIElement? {
         guard pid > 0, cgWindowID != 0 else { return nil }
-        lock.lock()
-        defer { lock.unlock() }
-        return elements[Key(pid: pid, cgWindowID: cgWindowID)]
+        let key = Key(pid: pid, cgWindowID: cgWindowID)
+        return elements.withLock { $0[key] }?.e
     }
 
     func remove(pid: pid_t, cgWindowID: CGWindowID, matching expected: AXUIElement? = nil) {
-        lock.lock()
-        defer { lock.unlock() }
         let key = Key(pid: pid, cgWindowID: cgWindowID)
-        if let expected, let current = elements[key], !CFEqual(current, expected) { return }
-        elements.removeValue(forKey: key)
+        let expected = expected.map(AXElementKey.init)
+        elements.withLock { entries in
+            if let expected, entries[key] != expected { return }
+            entries[key] = nil
+        }
     }
 
     func removeAll(pid: pid_t) {
-        lock.lock()
-        elements = elements.filter { $0.key.pid != pid }
-        lock.unlock()
+        retain(pid: pid, liveCGWindowIDs: [])
     }
 
     func retain(pid: pid_t, liveCGWindowIDs: Set<CGWindowID>) {
-        lock.lock()
-        elements = elements.filter { $0.key.pid != pid || liveCGWindowIDs.contains($0.key.cgWindowID) }
-        lock.unlock()
+        elements.withLock { entries in
+            entries = entries.filter { $0.key.pid != pid || liveCGWindowIDs.contains($0.key.cgWindowID) }
+        }
     }
 
     #if DESKMOTE_TEST
-    var countForTesting: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return elements.count
-    }
+    var countForTesting: Int { elements.withLock { $0.count } }
 
     func containsForTesting(pid: pid_t, cgWindowID: CGWindowID) -> Bool {
         element(pid: pid, cgWindowID: cgWindowID) != nil
