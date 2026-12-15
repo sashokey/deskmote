@@ -55,8 +55,8 @@ final class TaskbarLeadingSlotTests: XCTestCase {
     #if DEBUG && !DESKMOTE_BASE
     func testFullLeadingSlotPreservesFramesAndDisplayLifecycle() throws {
         _ = try XCTUnwrap(NSScreen.main)
-        var snapshot = ScreenTopologySnapshot(physicalDisplayCount: 0, identifiedDisplayUUIDs: [], attributionTable: .empty)
-        let orchestrator = makeOrchestrator { snapshot }
+        let snapshot = MainActorFixture(ScreenTopologySnapshot(physicalDisplayCount: 0, identifiedDisplayUUIDs: [], attributionTable: .empty))
+        let orchestrator = makeOrchestrator { snapshot.value }
         let module = AppsModule(store: makeAppsFixtureStore(), appearance: appsTaskbarAppearance,
                                 makePanel: Self.makePanel, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
                                 observeWorkspace: false, reduceMotion: { true })
@@ -67,7 +67,7 @@ final class TaskbarLeadingSlotTests: XCTestCase {
         orchestrator.start()
         XCTAssertTrue(orchestrator.units.isEmpty)
 
-        snapshot = ScreenTopologySnapshot(physicalDisplayCount: 2, identifiedDisplayUUIDs: ["A", "B"],
+        snapshot.value = ScreenTopologySnapshot(physicalDisplayCount: 2, identifiedDisplayUUIDs: ["A", "B"],
                                           attributionTable: .empty)
         NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
         XCTAssertEqual(orchestrator.units.map(\.key), ["A", "B"])
@@ -85,7 +85,7 @@ final class TaskbarLeadingSlotTests: XCTestCase {
         XCTAssertFalse(first.hasExplicitPopup)
         XCTAssertTrue(last.hasExplicitPopup)
 
-        snapshot = ScreenTopologySnapshot(physicalDisplayCount: 0, identifiedDisplayUUIDs: [], attributionTable: .empty)
+        snapshot.value = ScreenTopologySnapshot(physicalDisplayCount: 0, identifiedDisplayUUIDs: [], attributionTable: .empty)
         NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
         XCTAssertTrue(orchestrator.units.isEmpty)
         XCTAssertFalse(last.hasExplicitPopup)

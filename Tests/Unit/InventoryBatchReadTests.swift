@@ -1536,8 +1536,8 @@ final class AppTrackerPeriodicBatchTests: XCTestCase {
     }
 }
 
-private final class SelectivePeriodicReader: AppTrackerWindowReading, @unchecked Sendable {
-    private let lock = NSLock()
+private final class SelectivePeriodicReader: AppTrackerWindowReading {
+    private let state = Mutex(State())
     private let semaphore = DispatchSemaphore(value: 0)
     private let blockedPID: pid_t
     private let firstReadGatePID: pid_t?
@@ -1545,10 +1545,12 @@ private final class SelectivePeriodicReader: AppTrackerWindowReading, @unchecked
     private let results: [pid_t: [AXWindowSnapshot]]
     private let unreadPIDs: Set<pid_t>
     private let returnsAllSnapshots: Bool
-    private var counts: [pid_t: Int] = [:]
-    private var blocked = false
-    private var finishedBlocked = false
-    private var firstReadBlocked = false
+    private struct State {
+        var counts: [pid_t: Int] = [:]
+        var blocked = false
+        var finishedBlocked = false
+        var firstReadBlocked = false
+    }
 
     init(blockedPID: pid_t, results: [pid_t: [AXWindowSnapshot]], firstReadGatePID: pid_t? = nil,
          unreadPIDs: Set<pid_t> = [], returnsAllSnapshots: Bool = false) {
@@ -1559,29 +1561,27 @@ private final class SelectivePeriodicReader: AppTrackerWindowReading, @unchecked
         self.returnsAllSnapshots = returnsAllSnapshots
     }
 
-    var isBlocked: Bool { lock.lock(); defer { lock.unlock() }; return blocked }
-    var finishedBlockedRead: Bool { lock.lock(); defer { lock.unlock() }; return finishedBlocked }
-    var isFirstReadBlocked: Bool { lock.lock(); defer { lock.unlock() }; return firstReadBlocked }
-    func reads(for pid: pid_t) -> Int { lock.lock(); defer { lock.unlock() }; return counts[pid, default: 0] }
+    var isBlocked: Bool { state.withLock { $0.blocked } }
+    var finishedBlockedRead: Bool { state.withLock { $0.finishedBlocked } }
+    var isFirstReadBlocked: Bool { state.withLock { $0.firstReadBlocked } }
+    func reads(for pid: pid_t) -> Int { state.withLock { $0.counts[pid, default: 0] } }
     func release() { semaphore.signal() }
     func releaseFirstRead() { firstReadSemaphore.signal() }
     func windows(forPID pid: pid_t) -> [AXWindowSnapshot] { [] }
     func windowReadResult(forPID pid: pid_t) -> AXWindowReadResult { .success([]) }
 
     func inventoryWindows(forPID pid: pid_t, messagingTimeout: TimeInterval) -> AXWindowReadResult {
-        lock.lock()
-        counts[pid, default: 0] += 1
-        let count = counts[pid, default: 0]
-        if pid == blockedPID { blocked = true }
-        let holdFirstRead = pid == firstReadGatePID && count == 1
-        if holdFirstRead { firstReadBlocked = true }
-        lock.unlock()
-        if holdFirstRead { firstReadSemaphore.wait() }
+        let count = state.withLock { state in
+            state.counts[pid, default: 0] += 1
+            let count = state.counts[pid, default: 0]
+            if pid == blockedPID { state.blocked = true }
+            if pid == firstReadGatePID && count == 1 { state.firstReadBlocked = true }
+            return count
+        }
+        if pid == firstReadGatePID && count == 1 { firstReadSemaphore.wait() }
         if pid == blockedPID {
             semaphore.wait()
-            lock.lock()
-            finishedBlocked = true
-            lock.unlock()
+            state.withLock { $0.finishedBlocked = true }
         }
         if unreadPIDs.contains(pid) { return .unread(.cannotComplete) }
         guard let snapshots = results[pid], !snapshots.isEmpty else { return .success([]) }
@@ -1590,70 +1590,59 @@ private final class SelectivePeriodicReader: AppTrackerWindowReading, @unchecked
     }
 }
 
-private final class PeriodicBatchReader: AppTrackerWindowReading, @unchecked Sendable {
-    private let lock = NSLock()
+private final class PeriodicBatchReader: AppTrackerWindowReading {
+    private struct State {
+        var count = 0
+        var untimedCount = 0
+        var resultsByPID: [pid_t: AXWindowReadResult]
+    }
+
+    private let state: Mutex<State>
     private let semaphore = DispatchSemaphore(value: 0)
-    private var count = 0
-    private var untimedCount = 0
-    private var resultsByPID: [pid_t: AXWindowReadResult]
     private let blocksTimedReads: Bool
 
     init(resultsByPID: [pid_t: AXWindowReadResult], blocksTimedReads: Bool = false) {
-        self.resultsByPID = resultsByPID
+        state = Mutex(State(resultsByPID: resultsByPID))
         self.blocksTimedReads = blocksTimedReads
     }
 
-    var readCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return count
-    }
+    var readCount: Int { state.withLock { $0.count } }
+    var untimedReadCount: Int { state.withLock { $0.untimedCount } }
 
-    func releaseOne() {
-        semaphore.signal()
-    }
+    func releaseOne() { semaphore.signal() }
 
     func setResult(_ result: AXWindowReadResult, for pid: pid_t) {
-        lock.lock()
-        resultsByPID[pid] = result
-        lock.unlock()
+        state.withLock { $0.resultsByPID[pid] = result }
     }
 
     func windows(forPID pid: pid_t) -> [AXWindowSnapshot] { [] }
 
-    var untimedReadCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return untimedCount
-    }
-
     func windowReadResult(forPID pid: pid_t) -> AXWindowReadResult {
-        lock.lock()
-        defer { lock.unlock() }
-        untimedCount += 1
-        return resultsByPID[pid] ?? .unread(.cannotComplete)
+        state.withLock {
+            $0.untimedCount += 1
+            return $0.resultsByPID[pid] ?? .unread(.cannotComplete)
+        }
     }
 
     func inventoryWindows(forPID pid: pid_t, messagingTimeout: TimeInterval) -> AXWindowReadResult {
-        lock.lock()
-        count += 1
-        let result = resultsByPID[pid] ?? .unread(.cannotComplete)
-        lock.unlock()
+        let result = state.withLock {
+            $0.count += 1
+            return $0.resultsByPID[pid] ?? .unread(.cannotComplete)
+        }
         if blocksTimedReads { semaphore.wait() }
         return result
     }
 }
 
-private final class CGCallCounters: @unchecked Sendable {
-    private let lock = NSLock()
-    private var captureCount = 0
-    private var probeCount = 0
+private final class CGCallCounters: Sendable {
+    private let captureCount = Mutex(0)
+    private let probeCount = Mutex(0)
 
-    func noteCapture() { lock.lock(); captureCount += 1; lock.unlock() }
-    func noteProbe() { lock.lock(); probeCount += 1; lock.unlock() }
+    func noteCapture() { captureCount.withLock { $0 += 1 } }
+    func noteProbe() { probeCount.withLock { $0 += 1 } }
 
-    var captures: Int { lock.lock(); defer { lock.unlock() }; return captureCount }
-    var probes: Int { lock.lock(); defer { lock.unlock() }; return probeCount }
+    var captures: Int { captureCount.withLock { $0 } }
+    var probes: Int { probeCount.withLock { $0 } }
 }
 
 private final class CountingInventoryAbsenceProber: AbsentSeatProbing {
@@ -1666,41 +1655,18 @@ private final class CountingInventoryAbsenceProber: AbsentSeatProbing {
     }
 }
 
-private final class ProbeBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: Set<CGWindowID>?
+private typealias ProbeBox = LockedValue<Set<CGWindowID>?>
+private typealias SnapshotBox = LockedValue<AppTrackerCGWindowSnapshot>
+private typealias UptimeBox = LockedValue<TimeInterval>
 
-    init(value: Set<CGWindowID>?) { self.storage = value }
+private final class LockedValue<Value: Sendable>: Sendable {
+    private let storage: Mutex<Value>
 
-    var value: Set<CGWindowID>? {
-        get { lock.lock(); defer { lock.unlock() }; return storage }
-        set { lock.lock(); storage = newValue; lock.unlock() }
-    }
-}
+    init(value: Value) { storage = Mutex(value) }
 
-private final class SnapshotBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: AppTrackerCGWindowSnapshot
-
-    init(value: AppTrackerCGWindowSnapshot) { self.storage = value }
-
-    var value: AppTrackerCGWindowSnapshot {
-        get { lock.lock(); defer { lock.unlock() }; return storage }
-        set { lock.lock(); storage = newValue; lock.unlock() }
-    }
-}
-
-private final class UptimeBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: TimeInterval
-
-    init(value: TimeInterval) {
-        self.storage = value
-    }
-
-    var value: TimeInterval {
-        get { lock.lock(); defer { lock.unlock() }; return storage }
-        set { lock.lock(); storage = newValue; lock.unlock() }
+    var value: Value {
+        get { storage.withLock { $0 } }
+        set { storage.withLock { $0 = newValue } }
     }
 }
 
@@ -1712,22 +1678,17 @@ private struct BatchFixedProcessProvider: AppTrackerProcessProviding {
     }
 }
 
-private final class BatchMutableProcessProvider: AppTrackerProcessProviding, @unchecked Sendable {
-    private let lock = NSLock()
-    private var generation: Int64 = 1
+private final class BatchMutableProcessProvider: AppTrackerProcessProviding {
+    private let generation = Mutex<Int64>(1)
 
     func advanceGeneration() {
-        lock.lock()
-        generation += 1
-        lock.unlock()
+        generation.withLock { $0 += 1 }
     }
 
     func isAlive(pid: pid_t) -> Bool { true }
 
     func identity(pid: pid_t, bundleID: String?) -> ScanAdmissionDecision.ProcessIdentity {
-        lock.lock()
-        let current = generation
-        lock.unlock()
+        let current = generation.withLock { $0 }
         return ScanAdmissionDecision.ProcessIdentity(
             pid: pid,
             startTimeSec: current,

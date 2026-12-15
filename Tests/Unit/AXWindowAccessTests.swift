@@ -236,10 +236,7 @@ final class PublishedWindowInventoryTests: XCTestCase {
     func testInventoryRecoversMalformedSuccessfulBatchFieldsWithCorrectScalarTypes() throws {
         let names = [kAXMinimizedAttribute, kAXTitleAttribute, kAXPositionAttribute, kAXSizeAttribute,
                      kAXRoleAttribute, kAXSubroleAttribute]
-        var point = CGPoint(x: 10, y: 20)
-        let pointValue = try XCTUnwrap(AXValueCreate(.cgPoint, &point))
-        let malformed: [CFTypeRef] = [NSNumber(value: 1), NSNumber(value: 1), NSNumber(value: 1), pointValue,
-                                     NSNumber(value: 1), NSNumber(value: 1)]
+        let malformed: [MalformedAXValue] = [.number, .number, .number, .point, .number, .number]
         let access = BatchedInventoryFixture(fieldValues: Dictionary(uniqueKeysWithValues: zip(names, malformed)))
         let window = try XCTUnwrap(AXWindowReader(accessibility: access).inventoryWindows(forPID: -41000, messagingTimeout: 0.1)
             .windowsOrEmpty.first)
@@ -252,7 +249,7 @@ final class PublishedWindowInventoryTests: XCTestCase {
     }
 
     func testMalformedScalarSubroleDoesNotConfirmAnAbsentSubrole() {
-        let malformed: [String: CFTypeRef] = [kAXSubroleAttribute: NSNumber(value: 1)]
+        let malformed: [String: MalformedAXValue] = [kAXSubroleAttribute: .number]
         for batchStatus: AXError in [.success, .notImplemented] {
             let access = BatchedInventoryFixture(result: batchStatus, fieldValues: malformed, scalarValues: malformed)
             let result = AXWindowReader(accessibility: access).inventoryWindows(forPID: -41000, messagingTimeout: 0.1)
@@ -333,9 +330,7 @@ final class PublishedWindowInventoryTests: XCTestCase {
             case .unread(.apiDisabled): break
             default: XCTFail("An explicit AX denial must be unread")
             }
-            fixture.result = .success
-            fixture.titleError = nil
-            fixture.scalarErrors = [:]
+            fixture.clearErrors()
             XCTAssertTrue(reader.inventoryWindows(forPID: -41000, messagingTimeout: 0.1).isSuccess)
         }
 
@@ -415,9 +410,9 @@ final class PublishedWindowInventoryTests: XCTestCase {
         XCTAssertNil(try snapshot().focusReadUptime)
         _ = access.desktop.state.withLock { $0.unreadFocusedWindows.remove(-41000) }
 
-        let malformed: [CFTypeRef] = ["not an element" as CFString, kCFNull]
+        let malformed: [MalformedAXValue] = [.text, .null]
         for value in malformed {
-            access.focusedValue = value
+            access.focusedValue.withLock { $0 = value }
             XCTAssertNil(try snapshot().focusReadUptime)
             XCTAssertNil(reader.focusedWindow(forPID: -41000))
         }
@@ -435,7 +430,7 @@ final class PublishedWindowInventoryTests: XCTestCase {
 
     func testUnreadListDoesNotBecomeASuccessfulPartialInventory() {
         let desktop = BehaviorDesktop()
-        desktop.state.withLock { $0.unreadInventories.insert(-41000) }
+        XCTAssertTrue(desktop.state.withLock { $0.unreadInventories.insert(-41000).inserted })
         guard case .unread(.cannotComplete) = AXWindowReader(accessibility: desktop)
             .inventoryWindows(forPID: -41000, messagingTimeout: 0.1) else {
             return XCTFail("A focused window must not turn an unanswered inventory into confirmed absence of its siblings")
@@ -468,33 +463,54 @@ final class PublishedWindowInventoryTests: XCTestCase {
     }
 }
 
-private final class BatchedInventoryFixture: AccessibilityOperations, @unchecked Sendable {
+private enum MalformedAXValue {
+    case number, point, text, null
+
+    var rawValue: CFTypeRef {
+        switch self {
+        case .number: return NSNumber(value: 1)
+        case .point:
+            var point = CGPoint(x: 10, y: 20)
+            return AXValueCreate(.cgPoint, &point)!
+        case .text: return "not an element" as CFString
+        case .null: return kCFNull
+        }
+    }
+}
+
+private final class BatchedInventoryFixture: AccessibilityOperations {
+    private struct Errors {
+        var result: AXError = .success
+        var title: AXError?
+        var scalar: [String: AXError] = [:]
+    }
+
     let desktop = BehaviorDesktop()
-    var result: AXError
-    var titleError: AXError?
-    let nullRole: Bool
-    let fieldErrors: [String: AXError]
-    var scalarErrors: [String: AXError]
-    let fieldValues: [String: CFTypeRef]
-    let scalarValues: [String: CFTypeRef]
-    let afterBatchRead: () -> Void
-    var focusedValue: CFTypeRef?
+    private let errors: Mutex<Errors>
+    private let nullRole: Bool
+    private let fieldErrors: [String: AXError]
+    private let fieldValues: [String: MalformedAXValue]
+    private let scalarValues: [String: MalformedAXValue]
+    private let afterBatchRead: @Sendable () -> Void
+    let focusedValue = Mutex<MalformedAXValue?>(nil)
     private let windowAttributes = Set([
         kAXMinimizedAttribute, kAXTitleAttribute, kAXPositionAttribute, kAXSizeAttribute,
         kAXRoleAttribute, kAXSubroleAttribute,
     ].map { $0 as String })
-    private(set) var batches = 0
-    private(set) var scalarWindowAttributes: [String] = []
+    private let batchCount = Mutex(0)
+    private let scalarReads = Mutex<[String]>([])
+    var batches: Int { batchCount.withLock { $0 } }
+    var scalarWindowAttributes: [String] { scalarReads.withLock { $0 } }
+
+    func clearErrors() { errors.withLock { $0 = Errors() } }
 
     init(result: AXError = .success, titleError: AXError? = nil, nullRole: Bool = false,
          fieldErrors: [String: AXError] = [:], scalarErrors: [String: AXError] = [:],
-         fieldValues: [String: CFTypeRef] = [:], scalarValues: [String: CFTypeRef] = [:],
-         afterBatchRead: @escaping () -> Void = {}) {
-        self.result = result
-        self.titleError = titleError
+         fieldValues: [String: MalformedAXValue] = [:], scalarValues: [String: MalformedAXValue] = [:],
+         afterBatchRead: @escaping @Sendable () -> Void = {}) {
+        errors = Mutex(Errors(result: result, title: titleError, scalar: scalarErrors))
         self.nullRole = nullRole
         self.fieldErrors = fieldErrors
-        self.scalarErrors = scalarErrors
         self.fieldValues = fieldValues
         self.scalarValues = scalarValues
         self.afterBatchRead = afterBatchRead
@@ -515,34 +531,37 @@ private final class BatchedInventoryFixture: AccessibilityOperations, @unchecked
 
     func copy(_ element: AXUIElement, _ attribute: CFString) -> (AXError, CFTypeRef?) {
         let name = attribute as String
-        if windowAttributes.contains(name) { scalarWindowAttributes.append(name) }
-        if let error = scalarErrors[name] { return (error, nil) }
-        if let value = scalarValues[name] { return (.success, value) }
-        if name == kAXFocusedWindowAttribute as String, let focusedValue { return (.success, focusedValue) }
+        if windowAttributes.contains(name) { scalarReads.withLock { $0.append(name) } }
+        if let error = errors.withLock({ $0.scalar[name] }) { return (error, nil) }
+        if let value = scalarValues[name] { return (.success, value.rawValue) }
+        if name == kAXFocusedWindowAttribute as String, let value = focusedValue.withLock({ $0 }) {
+            return (.success, value.rawValue)
+        }
         return desktop.copy(element, attribute)
     }
 
     func copyAttributes(_ element: AXUIElement, _ attributes: [String]) -> (AXError, [CFTypeRef]?) {
-        batches += 1
-        guard result == .success else { return (result, nil) }
+        batchCount.withLock { $0 += 1 }
+        let failure = errors.withLock { $0 }
+        guard failure.result == .success else { return (failure.result, nil) }
         XCTAssertEqual(Set(attributes), windowAttributes)
         defer { afterBatchRead() }
         return (.success, attributes.map { attribute in
             if var error = fieldErrors[attribute] { return AXValueCreate(.axError, &error)! }
-            if let value = fieldValues[attribute] { return value }
+            if let value = fieldValues[attribute] { return value.rawValue }
             switch attribute {
-            case kAXTitleAttribute as String:
-                if var titleError {
+            case kAXTitleAttribute:
+                if var titleError = failure.title {
                     return AXValueCreate(.axError, &titleError)!
                 }
                 return "Batched title" as CFString
-            case kAXPositionAttribute as String:
+            case kAXPositionAttribute:
                 var point = CGPoint(x: 30, y: 70)
                 return AXValueCreate(.cgPoint, &point)!
-            case kAXSizeAttribute as String:
+            case kAXSizeAttribute:
                 var size = CGSize(width: 800, height: 600)
                 return AXValueCreate(.cgSize, &size)!
-            case kAXRoleAttribute as String where nullRole:
+            case kAXRoleAttribute where nullRole:
                 return kCFNull
             default:
                 return desktop.copy(element, attribute as CFString).1 ?? kCFNull
@@ -1435,11 +1454,10 @@ final class AppTrackerReadSemanticsTests: XCTestCase {
     }
 }
 
-private final class ControlledAppTrackerReader: AppTrackerWindowReading, @unchecked Sendable {
-    private let lock = NSLock()
+private final class ControlledAppTrackerReader: AppTrackerWindowReading {
     private let semaphore = DispatchSemaphore(value: 0)
-    private var count = 0
-    private var untimedCount = 0
+    private let count = Mutex(0)
+    private let untimedCount = Mutex(0)
     private let result: AXWindowReadResult
     private let untimedResult: AXWindowReadResult
     private let blocksTimedReads: Bool
@@ -1454,17 +1472,9 @@ private final class ControlledAppTrackerReader: AppTrackerWindowReading, @unchec
         self.blocksTimedReads = blocksTimedReads
     }
 
-    var readCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return count
-    }
+    var readCount: Int { count.withLock { $0 } }
 
-    var untimedReadCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return untimedCount
-    }
+    var untimedReadCount: Int { untimedCount.withLock { $0 } }
 
     func releaseOne() {
         semaphore.signal()
@@ -1473,42 +1483,33 @@ private final class ControlledAppTrackerReader: AppTrackerWindowReading, @unchec
     func windows(forPID pid: pid_t) -> [AXWindowSnapshot] { [] }
 
     func windowReadResult(forPID pid: pid_t) -> AXWindowReadResult {
-        lock.lock()
-        untimedCount += 1
-        lock.unlock()
+        untimedCount.withLock { $0 += 1 }
         return untimedResult
     }
 
     func inventoryWindows(forPID pid: pid_t, messagingTimeout: TimeInterval) -> AXWindowReadResult {
-        lock.lock()
-        count += 1
-        lock.unlock()
+        count.withLock { $0 += 1 }
         if blocksTimedReads { semaphore.wait() }
         return result
     }
 }
 
-private final class MutableAppTrackerProcessProvider: AppTrackerProcessProviding, @unchecked Sendable {
-    private let lock = NSLock()
+private final class MutableAppTrackerProcessProvider: AppTrackerProcessProviding {
     private let pid: pid_t
-    private var generation: Int64 = 1
+    private let generation = Mutex<Int64>(1)
 
     init(pid: pid_t) {
         self.pid = pid
     }
 
     func advanceGeneration() {
-        lock.lock()
-        generation += 1
-        lock.unlock()
+        generation.withLock { $0 += 1 }
     }
 
     func isAlive(pid: pid_t) -> Bool { pid == self.pid }
 
     func identity(pid: pid_t, bundleID: String?) -> ScanAdmissionDecision.ProcessIdentity {
-        lock.lock()
-        let current = generation
-        lock.unlock()
+        let current = generation.withLock { $0 }
         return ScanAdmissionDecision.ProcessIdentity(
             pid: pid,
             startTimeSec: current,

@@ -745,12 +745,12 @@ final class AppTrackerDisplayAttributionTests: XCTestCase {
         tracker.installFixtureForTesting(makeApp(bounds: frameOnB, displayUUID: nil))
         tracker.rebuildSnapshotForTesting()
         let windowID = WindowID(rawValue: "cgw-\(cgWindow)")
-        var snapshot = incomplete
+        let snapshot = MainActorFixture(incomplete)
         var retryCallbacks: [() -> Void] = []
         let orchestrator = TaskbarScreenOrchestrator(runtime: AppRuntime(tracker: tracker),
             stripOrderStore: StripOrderStore(), displayTopologyStore: store,
             spaceStore: TaskbarSpaceStore(read: { _ in nil }),
-            topologySnapshotProvider: { snapshot }, startCoordinator: { _ in true },
+            topologySnapshotProvider: { snapshot.value }, startCoordinator: { _ in true },
             topologyRetryScheduler: { _, action in
                 retryCallbacks.append(action)
                 return DispatchWorkItem(block: action)
@@ -759,7 +759,7 @@ final class AppTrackerDisplayAttributionTests: XCTestCase {
         orchestrator.start()
         XCTAssertNil(tracker.snapshot.windows[windowID]?.displayUUID)
 
-        snapshot = complete
+        snapshot.value = complete
         XCTAssertEqual(retryCallbacks.count, 2)
         retryCallbacks.first?()
 

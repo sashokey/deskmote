@@ -36,8 +36,6 @@ final class CGWindowSnapshotTests: XCTestCase {
     }
 
     func testHeightCaptureDistinguishesFailedMalformedAndEmptySamples() {
-        let display = heightDisplay(x: 0, uuid: "left")
-        let context = WindowHeightFallbackContext(epoch: 1, displays: [display], desktopIDs: ["left": 1])
         let aligned = CGRect(x: 80, y: 39, width: 700, height: 1130)
         let valid = heightRow(1001, frame: aligned)
         let invalid = NSMutableDictionary(dictionary: valid)
@@ -200,7 +198,7 @@ final class CGWindowSnapshotTests: XCTestCase {
         let old = windowInfo(id: 11, layer: 0, isOnScreen: nil, pid: 100, bounds: bounds)
         let current = windowInfo(id: 11, layer: 0, isOnScreen: nil, pid: 100, bounds: bounds)
         let reused = windowInfo(id: 11, layer: 0, isOnScreen: nil, pid: 200, bounds: bounds)
-        let candidates: [[[String: Any]]?] = [
+        let candidates: [[[String: any Sendable]]?] = [
             nil,
             [],
             [windowInfo(id: 22, layer: 0, isOnScreen: nil, pid: 100, bounds: bounds)],
@@ -280,8 +278,8 @@ final class CGWindowSnapshotTests: XCTestCase {
         pid: Int?,
         alpha: Double? = nil,
         bounds: CGRect? = nil
-    ) -> [String: Any] {
-        var info: [String: Any] = [
+    ) -> [String: any Sendable] {
+        var info: [String: any Sendable] = [
             kCGWindowNumber as String: id,
             kCGWindowLayer as String: layer,
         ]
@@ -295,19 +293,20 @@ final class CGWindowSnapshotTests: XCTestCase {
             info[kCGWindowAlpha as String] = alpha
         }
         if let bounds {
-            info[kCGWindowBounds as String] = bounds.dictionaryRepresentation
+            info[kCGWindowBounds as String] = ["X": bounds.origin.x, "Y": bounds.origin.y,
+                                               "Width": bounds.width, "Height": bounds.height]
         }
         return info
     }
 }
 
-private final class ExactSnapshotSystem: WindowSystemAccess, @unchecked Sendable {
+private final class ExactSnapshotSystem: WindowSystemAccess {
     func frontmostPID() -> pid_t? { nil }
-    let descriptions: [[String: Any]]
-    let onScreenDescriptions: [[String: Any]]?
+    let descriptions: [[String: any Sendable]]
+    let onScreenDescriptions: [[String: any Sendable]]?
     let onScreenRequests = Mutex(0)
 
-    init(descriptions: [[String: Any]], onScreenDescriptions: [[String: Any]]?) {
+    init(descriptions: [[String: any Sendable]], onScreenDescriptions: [[String: any Sendable]]?) {
         self.descriptions = descriptions
         self.onScreenDescriptions = onScreenDescriptions
     }

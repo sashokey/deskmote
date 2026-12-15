@@ -2006,10 +2006,10 @@ final class AppsMenuViewTests: XCTestCase {
         let names = (0..<90).map { String(format: "Catalog App %03d", $0) }
         let artwork = NSImage(size: CGSize(width: 64, height: 64))
         var delayed: CheckedContinuation<NSImage, Never>?
-        var awaitingOld = true
+        let awaitingOld = MainActorFixture(true)
         var opened: [URL] = []
         let fixture = try makeCatalog(names: names, readIcon: { url in
-            if awaitingOld, url.deletingPathExtension().lastPathComponent == names[0] {
+            if awaitingOld.value, url.deletingPathExtension().lastPathComponent == names[0] {
                 return await withCheckedContinuation { delayed = $0 }
             }
             return artwork
@@ -2041,7 +2041,7 @@ final class AppsMenuViewTests: XCTestCase {
         let iconDeadline = ContinuousClock.now + .seconds(2)
         while imageView.image == nil, ContinuousClock.now < iconDeadline { await Task.yield() }
         let image = try XCTUnwrap(imageView.image)
-        awaitingOld = false
+        awaitingOld.value = false
         delayed?.resume(returning: NSImage(size: CGSize(width: 24, height: 24)))
         delayed = nil
         await Task.yield()
@@ -2143,13 +2143,13 @@ final class AppsMenuViewTests: XCTestCase {
     func testCatalogShowsRowsBeforeRequestedIconsArrive() async throws {
         let icon = NSImage(size: CGSize(width: 48, height: 48))
         var waiting: [CheckedContinuation<Void, Never>] = []
-        var ready = false
+        let ready = MainActorFixture(false)
         let fixture = try makeCatalog(names: ["Test App"], readIcon: { _ in
-            if !ready { await withCheckedContinuation { waiting.append($0) } }
+            if !ready.value { await withCheckedContinuation { waiting.append($0) } }
             return icon
         })
         defer {
-            ready = true
+            ready.value = true
             waiting.forEach { $0.resume() }
             fixture.cleanUp()
         }
@@ -2159,7 +2159,7 @@ final class AppsMenuViewTests: XCTestCase {
         let image = try XCTUnwrap(row.subviews.compactMap { $0 as? NSImageView }.first)
         XCTAssertTrue(row.subviews.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "Test App" })
         XCTAssertNil(image.image)
-        ready = true
+        ready.value = true
         waiting.forEach { $0.resume() }
         waiting.removeAll()
         let deadline = ContinuousClock.now + .seconds(1)

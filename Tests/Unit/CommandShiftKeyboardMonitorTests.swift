@@ -7,14 +7,14 @@ final class KeyboardMonitorTests: XCTestCase {
         try MainActor.assumeIsolated {
             let original = try TapFixture()
             let replacement = try TapFixture()
-            var fixture = original
+            let fixture = MainActorFixture(original)
             var switches = 0
             let monitor = KeyboardMonitor(
                 hasPermission: { true },
-                makeTap: { fixture.makeTap($0, $1, $2, $3, $4, $5) },
-                enableTap: { fixture.setEnabled($0, $1) },
-                isTapEnabled: { _ in fixture.enabled },
-                readTaps: { fixture.installedTaps() },
+                makeTap: { fixture.value.makeTap($0, $1, $2, $3, $4, $5) },
+                enableTap: { fixture.value.setEnabled($0, $1) },
+                isTapEnabled: { _ in fixture.value.enabled },
+                readTaps: { fixture.value.installedTaps() },
                 onShortcut: { switches += 1 }
             )
             defer { monitor.stop() }
@@ -24,7 +24,7 @@ final class KeyboardMonitorTests: XCTestCase {
 
             monitor.stop()
             XCTAssertFalse(CFMachPortIsValid(original.port))
-            fixture = replacement
+            fixture.value = replacement
             XCTAssertEqual(monitor.start(), .running)
             Self.drainQueue()
             XCTAssertEqual(switches, 0)

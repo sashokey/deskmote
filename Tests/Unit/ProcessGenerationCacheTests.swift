@@ -19,10 +19,10 @@ final class ProcessGenerationCacheTests: XCTestCase {
             live.withLock { $0.contains(pid) ? timeval(tv_sec: 1, tv_usec: 0) : nil }
         })
         cache.remember(1, for: 1)
-        live.withLock { $0.remove(1) }
+        XCTAssertEqual(live.withLock { $0.remove(1) }, 1)
         cache.remember(2, for: 2)
         XCTAssertEqual(cache.countForTesting, 1)
-        live.withLock { $0.remove(2) }
+        XCTAssertEqual(live.withLock { $0.remove(2) }, 2)
         XCTAssertNil(cache.value(for: 2))
         XCTAssertEqual(cache.countForTesting, 0)
     }

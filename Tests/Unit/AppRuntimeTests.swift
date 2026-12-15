@@ -453,7 +453,7 @@ final class AppRuntimeTests: XCTestCase {
     func testReleasingRuntimeStopsItsInventorySubscription() {
         let inventory = RuntimeInventory(snapshot())
         var runtime: AppRuntime? = AppRuntime(tracker: inventory, actionExecutor: RuntimeExecutor(results: []))
-        weak var reference = runtime
+        weak let reference = runtime
         runtime?.start()
         runtime = nil
         XCTAssertNil(reference)

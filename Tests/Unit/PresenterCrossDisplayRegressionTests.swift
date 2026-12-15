@@ -3,7 +3,7 @@ import Combine
 import Foundation
 import XCTest
 
-final class TaskbarMemoryDefaults: UserDefaults, @unchecked Sendable {
+final class TaskbarMemoryDefaults: UserDefaults {
     private var memory: [String: Any] = [:]
 
     override func object(forKey defaultName: String) -> Any? { memory[defaultName] }

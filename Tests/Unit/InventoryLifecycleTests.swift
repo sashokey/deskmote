@@ -4,7 +4,7 @@ import Combine
 import Synchronization
 import XCTest
 
-private final class LifecycleReader: AppTrackerWindowReading, @unchecked Sendable {
+private final class LifecycleReader: AppTrackerWindowReading {
     struct State {
         var count = 0
         var usedMainThread = false
@@ -1120,7 +1120,7 @@ final class InventoryLifecycleTests: XCTestCase {
                     allWindowIDs: [2001], onScreenWindowIDs: [2001], windowIDsByPID: [pid: [2001]],
                     alphaByWindowID: [2001: 1], parentWindowIDs: outcome == "unknownParent" ? [:] : [2001: 2000])
             }
-            if outcome == "unreadChild" { desktop.state.withLock { $0.unreadInventories.insert(pid) } }
+            if outcome == "unreadChild" { XCTAssertTrue(desktop.state.withLock { $0.unreadInventories.insert(pid).inserted }) }
             uptime.withLock { $0 += 5 }
             tracker.scheduleEventReadForTesting(pid: pid, source: .frontmostRefresh)
             await drainInventory(tracker)
@@ -1129,7 +1129,7 @@ final class InventoryLifecycleTests: XCTestCase {
             XCTAssertEqual(AXElementCache.shared.containsForTesting(pid: pid, cgWindowID: 2001), !detached, outcome)
             if detached {
                 current.withLock { $0 = original }
-                desktop.state.withLock { $0.unreadInventories.remove(pid) }
+                _ = desktop.state.withLock { $0.unreadInventories.remove(pid) }
                 uptime.withLock { $0 += 5 }
                 tracker.scheduleEventReadForTesting(pid: pid, source: .frontmostRefresh)
                 await drainInventory(tracker)
@@ -3968,9 +3968,9 @@ private struct FinderCreationAccessibility: AccessibilityOperations {
     func copy(_ element: AXUIElement, _ attribute: CFString) -> (AXError, CFTypeRef?) {
         let field: FinderCreationReads.Field?
         switch attribute as String {
-        case kAXPositionAttribute as String: field = .position
-        case kAXRoleAttribute as String: field = .role
-        case kAXTitleAttribute as String: field = .title
+        case kAXPositionAttribute: field = .position
+        case kAXRoleAttribute: field = .role
+        case kAXTitleAttribute: field = .title
         default: field = nil
         }
         if let field, let error = error(for: desktop.number(element), field: field) { return (error, nil) }
@@ -4298,7 +4298,7 @@ private struct FamilyFocusReader: AppTrackerWindowReading {
     }
 }
 
-private final class FamilyFocusAccessibility: AccessibilityOperations, @unchecked Sendable {
+private final class FamilyFocusAccessibility: AccessibilityOperations {
     struct State {
         var focused: CGWindowID? = 1001
         var systemError: AXError?
@@ -4319,10 +4319,15 @@ private final class FamilyFocusAccessibility: AccessibilityOperations, @unchecke
     let state = Mutex(State())
     let gate = DispatchSemaphore(value: 0)
     let desktop: BehaviorDesktop
-    let system = AXUIElementCreateApplication(-47000)
-    let control = AXUIElementCreateApplication(-48000)
-    let replacement = AXUIElementCreateApplication(-49000)
-    let applications = Dictionary(uniqueKeysWithValues: [-41000, -42000, -44000].map { (pid_t($0), AXUIElementCreateApplication(pid_t($0))) })
+    private let systemKey = AXElementKey(e: AXUIElementCreateApplication(-47000))
+    private let controlKey = AXElementKey(e: AXUIElementCreateApplication(-48000))
+    private let replacementKey = AXElementKey(e: AXUIElementCreateApplication(-49000))
+    private let applications = FixtureElements(Dictionary(uniqueKeysWithValues: [-41000, -42000, -44000].map {
+        (pid_t($0), AXUIElementCreateApplication(pid_t($0)))
+    }))
+    var system: AXUIElement { systemKey.e }
+    var control: AXUIElement { controlKey.e }
+    var replacement: AXUIElement { replacementKey.e }
 
     init(additionalHelperWindow: Bool = false) {
         desktop = BehaviorDesktop(additionalWindows: additionalHelperWindow ? 2 : 1)
@@ -4345,7 +4350,7 @@ private final class FamilyFocusAccessibility: AccessibilityOperations, @unchecke
                 value.controlOwner ?? value.focused.flatMap { desktop.elements[$0] }.flatMap { desktop.pid($0) }
             }
         }
-        return applications.first { CFEqual($0.value, element) }?.key ?? desktop.pid(element)
+        return applications.id(for: element) ?? desktop.pid(element)
     }
     func windowID(_ element: AXUIElement) -> CGWindowID? {
         CFEqual(element, replacement) ? 3000 : desktop.windowID(element)
@@ -4387,7 +4392,7 @@ private final class FamilyFocusAccessibility: AccessibilityOperations, @unchecke
             }
             return (.noValue, nil)
         }
-        if let pid = applications.first(where: { CFEqual($0.value, element) })?.key {
+        if let pid = applications.id(for: element) {
             let windows = desktop.state.withLock { $0.windows.values.filter { $0.pid == pid }.sorted { $0.cgWindowID! < $1.cgWindowID! } }
             if name == kAXWindowsAttribute as String {
                 let replaced = state.withLock { value in

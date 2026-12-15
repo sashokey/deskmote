@@ -340,9 +340,9 @@ final class PanelLifecycleTests: XCTestCase {
         _ = NSApplication.shared
         let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
         let display = try XCTUnwrap(DisplayIdentity.uuidString(for: screen))
-        var connected = [screen]
+        let connected = MainActorFixture([screen])
         let coordinator = coordinator(placement: .fixed(displayUUID: display),
-                                      screens: { connected }, mainScreen: { connected.first })
+                                      screens: { connected.value }, mainScreen: { connected.value.first })
         defer { coordinator.tearDown() }
         XCTAssertTrue(coordinator.setupDockPanel(makeDockPanel: { frame in
             DetachedDockPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: true)
@@ -352,13 +352,13 @@ final class PanelLifecycleTests: XCTestCase {
         panel.onOrderFront = { frontOrders += 1 }
 
         coordinator.applySpaceFullscreen(false)
-        connected.removeAll()
+        connected.value.removeAll()
         await flushPanelPresentation()
         XCTAssertEqual(frontOrders, 0)
         XCTAssertFalse(coordinator.panelsAreVisible)
         XCTAssertFalse(panel.ordered)
 
-        connected = [screen]
+        connected.value = [screen]
         coordinator.applyPanelVisibility()
         await flushPanelPresentation()
         XCTAssertEqual(frontOrders, 1)
@@ -798,13 +798,13 @@ final class PanelLifecycleTests: XCTestCase {
         let runtime = AppRuntime(tracker: PanelInventory())
         let table = WindowDisplayAttribution.Table(displays: [.init(uuid: display, cgFrame: screen.frame)], primaryUUID: nil)
         let two = ScreenTopologySnapshot(physicalDisplayCount: 2, identifiedDisplayUUIDs: [display], attributionTable: table)
-        var topology = two
+        let topology = MainActorFixture(two)
         let layouts: TaskbarSpaceStore.Layouts = ["Main": .init(orderedSpaceIDs: [1], fullscreenSpaceIDs: [], currentSpaceID: 1)]
         var modesAtPresentation: [Bool] = []
         let orchestrator = TaskbarScreenOrchestrator(runtime: runtime, stripOrderStore: StripOrderStore(defaults: defaults),
-            displayTopologyStore: DisplayTopologyStore(initialSnapshot: topology),
+            displayTopologyStore: DisplayTopologyStore(initialSnapshot: topology.value),
             spaceStore: TaskbarSpaceStore(read: { _ in .init(layouts: layouts) }, notifications: NotificationCenter()),
-            topologySnapshotProvider: { topology }, startCoordinator: { coordinator in
+            topologySnapshotProvider: { topology.value }, startCoordinator: { coordinator in
                 guard coordinator.setupDockPanel(makeDockPanel: { frame in
                     let panel = DetachedDockPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: true)
                     panel.onOrderFront = { [weak coordinator] in
@@ -844,11 +844,11 @@ final class PanelLifecycleTests: XCTestCase {
             }
         }
 
-        topology = ScreenTopologySnapshot(physicalDisplayCount: 1, identifiedDisplayUUIDs: [], attributionTable: .empty)
+        topology.value = ScreenTopologySnapshot(physicalDisplayCount: 1, identifiedDisplayUUIDs: [], attributionTable: .empty)
         NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
         XCTAssertEqual(orchestrator.units.map(\.key), [nil])
         let beforeReconnect = modesAtPresentation.count
-        topology = two
+        topology.value = two
         NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
         await waitUntil { modesAtPresentation.count > beforeReconnect }
         XCTAssertEqual(Array(modesAtPresentation.dropFirst(beforeReconnect)), [false])
@@ -857,20 +857,20 @@ final class PanelLifecycleTests: XCTestCase {
     }
 
     func testDisplayDisconnectAndReconnectRebuildUnitsWithoutShowingPanels() {
-        var snapshot = ScreenTopologySnapshot(physicalDisplayCount: 0, identifiedDisplayUUIDs: [], attributionTable: .empty)
+        let snapshot = MainActorFixture(ScreenTopologySnapshot(physicalDisplayCount: 0, identifiedDisplayUUIDs: [], attributionTable: .empty))
         var starts = 0
         let orchestrator = TaskbarScreenOrchestrator(runtime: AppRuntime(tracker: PanelInventory()),
             stripOrderStore: StripOrderStore(defaults: TaskbarMemoryDefaults()),
-            displayTopologyStore: DisplayTopologyStore(initialSnapshot: snapshot),
+            displayTopologyStore: DisplayTopologyStore(initialSnapshot: snapshot.value),
             spaceStore: TaskbarSpaceStore(read: { _ in nil }, notifications: NotificationCenter()),
-            topologySnapshotProvider: { snapshot }, startCoordinator: { _ in starts += 1; return true })
+            topologySnapshotProvider: { snapshot.value }, startCoordinator: { _ in starts += 1; return true })
         orchestrator.start()
         XCTAssertTrue(orchestrator.units.isEmpty)
-        snapshot = ScreenTopologySnapshot(physicalDisplayCount: 2, identifiedDisplayUUIDs: ["A", "B"], attributionTable: .empty)
+        snapshot.value = ScreenTopologySnapshot(physicalDisplayCount: 2, identifiedDisplayUUIDs: ["A", "B"], attributionTable: .empty)
         NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
         XCTAssertEqual(orchestrator.units.map(\.key), ["A", "B"])
         XCTAssertEqual(starts, 2)
-        snapshot = ScreenTopologySnapshot(physicalDisplayCount: 0, identifiedDisplayUUIDs: [], attributionTable: .empty)
+        snapshot.value = ScreenTopologySnapshot(physicalDisplayCount: 0, identifiedDisplayUUIDs: [], attributionTable: .empty)
         NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
         XCTAssertTrue(orchestrator.units.isEmpty)
         orchestrator.stop()

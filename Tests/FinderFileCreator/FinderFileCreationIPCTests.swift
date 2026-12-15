@@ -258,7 +258,7 @@ enum FinderFileCreationIPCTests {
         }
     }
 
-    private final class AnonymousConnection: NSXPCConnection, @unchecked Sendable {
+    private final class AnonymousConnection: NSXPCConnection {
         override func setCodeSigningRequirement(_ requirement: String) {}
     }
 
@@ -276,7 +276,7 @@ enum FinderFileCreationIPCTests {
         }
     }
 
-    private final class RecordingConnection: NSXPCConnection, @unchecked Sendable {
+    private final class RecordingConnection: NSXPCConnection {
         var events: [String] = []
         let refusingPeer = RefusingPeer()
 
@@ -298,7 +298,7 @@ enum FinderFileCreationIPCTests {
         }
     }
 
-    private final class RefusingPeer: NSObject, FinderFileCreationProtocol, @unchecked Sendable {
+    private final class RefusingPeer: NSObject, FinderFileCreationProtocol {
         let attemptedCreations = Mutex(0)
 
         func ready(withReply reply: @escaping @Sendable (Bool) -> Void) { reply(false) }

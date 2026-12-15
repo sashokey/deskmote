@@ -15,6 +15,7 @@
 		F80000000000000000000008 = {isa = PBXBuildFile; fileRef = A00000000000000000000062; };
 		F80000000000000000000004 = {isa = PBXBuildFile; fileRef = F80000000000000000000002; };
 		F19FF91A6F83D2C7AD911833   = {isa = PBXBuildFile; fileRef = EED0312221DC81C3ED163263  ; };
+		B0FE18A356D47A3E00000002   = {isa = PBXBuildFile; fileRef = B0FE18A356D47A3E00000001  ; };
 		3638C22D9C3BABDE99D35D02   = {isa = PBXBuildFile; fileRef = 6B00C9AD1B4DC95DF03F4059  ; };
 		3D6C23325D2E94531687F7AF   = {isa = PBXBuildFile; fileRef = 336494F86C61AA4245F118F2  ; };
 		1735B9ACA8F8A628E47E4491   = {isa = PBXBuildFile; fileRef = 5309B5BCB2C53562C1BFED8F  ; };
@@ -335,6 +336,7 @@
 		F80000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowReplayTests.swift; sourceTree = "<group>"; };
 		F80000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = folder; path = ReplayFixtures; sourceTree = "<group>"; };
 		EED0312221DC81C3ED163263   = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestFileSystem.swift; sourceTree = "<group>"; };
+		B0FE18A356D47A3E00000001   = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainActorFixture.swift; sourceTree = "<group>"; };
 		6B00C9AD1B4DC95DF03F4059   = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskbarResourceOriginTests.swift; sourceTree = "<group>"; };
 		336494F86C61AA4245F118F2   = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RuntimeTokenRegression.swift; sourceTree = "<group>"; };
 		5309B5BCB2C53562C1BFED8F   = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PresenterCrossDisplayRegressionTests.swift; sourceTree = "<group>"; };
@@ -909,6 +911,7 @@
 					A00000000000000000000010  ,
 				F80000000000000000000001,
 				EED0312221DC81C3ED163263  ,
+				B0FE18A356D47A3E00000001  ,
 				6B00C9AD1B4DC95DF03F4059  ,
 				336494F86C61AA4245F118F2  ,
 				5309B5BCB2C53562C1BFED8F  ,
@@ -1235,6 +1238,7 @@
 				FC0D00000000000000000002,
 				FC0D00000000000000000007,
 				F19FF91A6F83D2C7AD911833  ,
+				B0FE18A356D47A3E00000002  ,
 				3638C22D9C3BABDE99D35D02  ,
 				3D6C23325D2E94531687F7AF  ,
 				1735B9ACA8F8A628E47E4491  ,

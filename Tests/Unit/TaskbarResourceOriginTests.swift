@@ -3,7 +3,7 @@ import Combine
 import Foundation
 import XCTest
 
-private final class OriginMemoryDefaults: UserDefaults, @unchecked Sendable {
+private final class OriginMemoryDefaults: UserDefaults {
     private var memory: [String: Any] = [:]
     override func object(forKey key: String) -> Any? { memory[key] }
     override func integer(forKey key: String) -> Int { memory[key] as? Int ?? 0 }

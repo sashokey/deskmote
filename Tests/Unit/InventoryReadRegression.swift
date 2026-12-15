@@ -5,9 +5,11 @@ import Foundation
 import Synchronization
 import XCTest
 
-private final class InventoryRegressionAX: AccessibilityOperations, @unchecked Sendable {
-    let app = AXUIElementCreateApplication(-42420)
-    let window = AXUIElementCreateApplication(-42421)
+private final class InventoryRegressionAX: AccessibilityOperations {
+    private let appKey = AXElementKey(e: AXUIElementCreateApplication(-42420))
+    private let windowKey = AXElementKey(e: AXUIElementCreateApplication(-42421))
+    var app: AXUIElement { appKey.e }
+    var window: AXUIElement { windowKey.e }
     let minimizedResult: AXError
     let pidValue: pid_t = -42420
     let id: CGWindowID = 88

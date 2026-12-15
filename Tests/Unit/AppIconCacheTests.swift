@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Synchronization
 import XCTest
 
 final class AppIconStampTests: XCTestCase {
@@ -105,7 +106,7 @@ final class AppIconResolverTests: XCTestCase {
         let notifications = NotificationCenter()
         var resolver: AppIconResolver? = AppIconResolver(notifications: notifications, applicationURL: { _ in nil },
             fallbackImage: { NSImage(size: .init(width: 32, height: 32)) })
-        weak var weakResolver = resolver
+        weak let weakResolver = resolver
         _ = resolver?.icon(for: "test.icon")
         resolver = nil
         notifications.post(name: NSWorkspace.didActivateApplicationNotification, object: nil)
@@ -126,16 +127,15 @@ final class AppIconResolverTests: XCTestCase {
     }
 }
 
-final class IconStampReadProbe: @unchecked Sendable {
+final class IconStampReadProbe: Sendable {
     struct Read: Sendable {
         let path: String
         let onMainThread: Bool
     }
 
-    private let lock = NSLock()
+    private let reads = Mutex<[Read]>([])
+    private let timeouts = Mutex(0)
     private let gates: [Int: DispatchSemaphore]
-    private var reads: [Read] = []
-    private var timeouts = 0
 
     init(blocking reads: [Int] = []) {
         gates = Dictionary(uniqueKeysWithValues: reads.map { ($0, DispatchSemaphore(value: 0)) })
@@ -143,31 +143,20 @@ final class IconStampReadProbe: @unchecked Sendable {
 
     func read(_ path: String) -> AppIconStamp? {
         let stamp = AppIconStamp.stamp(atPath: path)
-        lock.lock()
-        reads.append(Read(path: path, onMainThread: Thread.isMainThread))
-        let gate = gates[reads.count]
-        lock.unlock()
-        if let gate, gate.wait(timeout: .now() + 5) == .timedOut {
-            lock.lock()
-            timeouts += 1
-            lock.unlock()
+        let index = reads.withLock { reads in
+            reads.append(Read(path: path, onMainThread: Thread.isMainThread))
+            return reads.count
+        }
+        if let gate = gates[index], gate.wait(timeout: .now() + 5) == .timedOut {
+            timeouts.withLock { $0 += 1 }
         }
         return stamp
     }
 
     func release(_ read: Int) { gates[read]?.signal() }
 
-    var observations: [Read] {
-        lock.lock()
-        defer { lock.unlock() }
-        return reads
-    }
-
-    var timeoutCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return timeouts
-    }
+    var observations: [Read] { reads.withLock { $0 } }
+    var timeoutCount: Int { timeouts.withLock { $0 } }
 }
 
 @MainActor

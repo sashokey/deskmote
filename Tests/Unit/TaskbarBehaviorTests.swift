@@ -5,7 +5,22 @@ import SwiftUI
 import Synchronization
 import XCTest
 
-final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, WindowFocusRequesting, @unchecked Sendable {
+struct FixtureElements<ID: Hashable & Sendable>: Sendable {
+    private let keys: [ID: AXElementKey]
+
+    init(_ elements: [ID: AXUIElement]) {
+        keys = elements.mapValues(AXElementKey.init)
+    }
+
+    subscript(id: ID) -> AXUIElement? { keys[id]?.e }
+
+    func id(for element: AXUIElement) -> ID? {
+        let key = AXElementKey(e: element)
+        return keys.first { $0.value == key }?.key
+    }
+}
+
+final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, WindowFocusRequesting {
     enum NativeCall: Equatable, Sendable {
         case read(Int32, String)
         case write(CGWindowID, String)
@@ -89,13 +104,31 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
     }
 
     let state: Mutex<State>
-    let values: CurrentValueSubject<DockSnapshot, Never>
-    let elements: [CGWindowID: AXUIElement]
+    final class Snapshots: Sendable {
+        private let subject: Mutex<CurrentValueSubject<DockSnapshot, Never>>
+
+        init(_ snapshot: DockSnapshot) {
+            subject = Mutex(CurrentValueSubject(snapshot))
+        }
+
+        var value: DockSnapshot { subject.withLock { $0.value } }
+
+        func send(_ snapshot: DockSnapshot) {
+            subject.withLock { $0.send(snapshot) }
+        }
+
+        func eraseToAnyPublisher() -> AnyPublisher<DockSnapshot, Never> {
+            subject.withLock { $0.eraseToAnyPublisher() }
+        }
+    }
+
+    let values: Snapshots
+    let elements: FixtureElements<CGWindowID>
     private let replacementElements = Mutex<[CGWindowID: AXElementKey]>([:])
-    let applications: [pid_t: AXUIElement]
-    let closeButtons: [CGWindowID: AXUIElement]
-    let minimizeButtons: [CGWindowID: AXUIElement]
-    let systemElement = AXUIElementCreateApplication(-48000)
+    let applications: FixtureElements<pid_t>
+    let closeButtons: FixtureElements<CGWindowID>
+    let minimizeButtons: FixtureElements<CGWindowID>
+    private let system = AXElementKey(e: AXUIElementCreateApplication(-48000))
 
     init(browserPID: pid_t = -42000, additionalWindows: Int = 0, editorBundleIdentifier: String = "test.Editor",
          editorPID: pid_t = -41000) {
@@ -118,14 +151,20 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
                 processGeneration: ProcessGeneration(timeval(tv_sec: 10, tv_usec: 1))))
         }
         state = Mutex(State(windows: Dictionary(uniqueKeysWithValues: windows.map { ($0.cgWindowID!, $0) })))
-        values = CurrentValueSubject(DockSnapshot(windows: Dictionary(uniqueKeysWithValues: windows.map { ($0.id, $0) }),
-                                                  orderedWindowIDs: windows.map(\.id)))
-        elements = Dictionary(uniqueKeysWithValues: windows.map { ($0.cgWindowID!, AXUIElementCreateApplication(-50000 - Int32($0.cgWindowID!))) })
-        closeButtons = Dictionary(uniqueKeysWithValues: windows.compactMap(\.cgWindowID).map {
+        values = Snapshots(DockSnapshot(windows: Dictionary(uniqueKeysWithValues: windows.map { ($0.id, $0) }),
+                                        orderedWindowIDs: windows.map(\.id)))
+        let ids = windows.compactMap(\.cgWindowID)
+        elements = FixtureElements(Dictionary(uniqueKeysWithValues: ids.map {
+            ($0, AXUIElementCreateApplication(-50000 - Int32($0)))
+        }))
+        closeButtons = FixtureElements(Dictionary(uniqueKeysWithValues: ids.map {
             ($0, AXUIElementCreateApplication(-60000 - Int32($0)))
-        })
-        minimizeButtons = Dictionary(uniqueKeysWithValues: [UInt32(1001), 1002, 2001].map { ($0, AXUIElementCreateApplication(-70000 - Int32($0))) })
-        applications = [editorPID: AXUIElementCreateApplication(editorPID), browserPID: AXUIElementCreateApplication(browserPID)]
+        }))
+        minimizeButtons = FixtureElements(Dictionary(uniqueKeysWithValues: [UInt32(1001), 1002, 2001].map {
+            ($0, AXUIElementCreateApplication(-70000 - Int32($0)))
+        }))
+        applications = FixtureElements([editorPID: AXUIElementCreateApplication(editorPID),
+                                        browserPID: AXUIElementCreateApplication(browserPID)])
     }
 
     func publish() {
@@ -140,7 +179,7 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
     func number(_ element: AXUIElement) -> CGWindowID? {
         replacementElements.withLock { replacements in
             if let match = replacements.first(where: { CFEqual($0.value.e, element) }) { return match.key }
-            let original = elements.first { CFEqual($0.value, element) }?.key
+            let original = elements.id(for: element)
             return original.flatMap { replacements[$0] == nil ? $0 : nil }
         }
     }
@@ -164,7 +203,7 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
         }
     }
 
-    func systemWide() -> AXUIElement? { state.withLock { $0.exposesSystemFocus } ? systemElement : nil }
+    func systemWide() -> AXUIElement? { state.withLock { $0.exposesSystemFocus } ? system.e : nil }
     func application(_ pid: pid_t) -> AXUIElement { applications[pid] ?? AXUIElementCreateApplication(-99999) }
     func windowID(_ element: AXUIElement) -> CGWindowID? {
         guard let id = number(element) else { return nil }
@@ -175,7 +214,7 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
         }
     }
     func pid(_ element: AXUIElement) -> pid_t? {
-        guard let id = number(element) else { return applications.first { CFEqual($0.value, element) }?.key }
+        guard let id = number(element) else { return applications.id(for: element) }
         _ = denies(.pid(id))
         state.withLock { $0.beforeOwnerRead }?(id)
         return state.withLock { $0.unreadOwners.contains(id) ? nil : $0.windows[id]?.pid }
@@ -202,12 +241,12 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
         let name = attribute as String
         let value = state.withLock { $0 }
         value.beforeRead?(name)
-        if CFEqual(element, systemElement) {
+        if CFEqual(element, system.e) {
             guard name == kAXFocusedUIElementAttribute as String else { return (.attributeUnsupported, nil) }
             guard let focused = value.focused, let element = self.element(for: focused) else { return (.noValue, nil) }
             return (.success, element)
         }
-        if let app = applications.first(where: { CFEqual($0.value, element) })?.key {
+        if let app = applications.id(for: element) {
                 if denies(.read(app, name)) { return (.apiDisabled, nil) }
                 if name == kAXFrontmostAttribute as String, value.supportsFrontmostAttribute {
                     let foreground = value.frontmostPIDOverride ?? value.focused.flatMap { value.windows[$0]?.pid }
@@ -250,15 +289,15 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
             case "AXWindowID":
                 guard let id = value.windowIDAttributes[id] else { return (.attributeUnsupported, nil) }
                 return (.success, NSNumber(value: id))
-            case kAXRoleAttribute as String: return (.success, kAXWindowRole as CFString)
-            case kAXSubroleAttribute as String: return (.success, (value.subroles[id] ?? kAXStandardWindowSubrole as String) as CFString)
-            case kAXModalAttribute as String:
+            case kAXRoleAttribute: return (.success, kAXWindowRole as CFString)
+            case kAXSubroleAttribute: return (.success, (value.subroles[id] ?? kAXStandardWindowSubrole as String) as CFString)
+            case kAXModalAttribute:
                 guard let modal = value.modalWindows[id] else { return (.attributeUnsupported, nil) }
                 return (.success, modal ? kCFBooleanTrue : kCFBooleanFalse)
-            case kAXParentAttribute as String:
+            case kAXParentAttribute:
                 return (.success, value.topLevelWindows.contains(id) ? applications[window.pid] : self.element(for: id))
-            case kAXTitleAttribute as String: return (.success, window.title as CFString)
-            case kAXMinimizedAttribute as String:
+            case kAXTitleAttribute: return (.success, window.title as CFString)
+            case kAXMinimizedAttribute:
                 if value.unreadableMinimizedFlag { return (.cannotComplete, nil) }
                 if window.status == .minimized, state.withLock({ state in
                     guard state.delayedMinimizeReads > 0 else { return false }
@@ -269,15 +308,15 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
             case "AXFullScreen":
                 if value.missingFullscreenFlag.contains(id) { return (.attributeUnsupported, nil) }
                 return (.success, value.fullscreenWindows.contains(id) ? kCFBooleanTrue : kCFBooleanFalse)
-            case kAXPositionAttribute as String:
+            case kAXPositionAttribute:
                 if value.unreadPositions.contains(id) { return (.cannotComplete, nil) }
                 var point = window.bounds!.origin
                 return (.success, AXValueCreate(.cgPoint, &point))
-            case kAXSizeAttribute as String:
+            case kAXSizeAttribute:
                 var size = window.bounds!.size
                 return (.success, AXValueCreate(.cgSize, &size))
-            case kAXCloseButtonAttribute as String: return (.success, closeButtons[id])
-            case kAXMinimizeButtonAttribute as String:
+            case kAXCloseButtonAttribute: return (.success, closeButtons[id])
+            case kAXMinimizeButtonAttribute:
                 let unavailable = state.withLock { storage in
                     storage.minimizeButtonReads += 1
                     if storage.transientMinimizeReads > 0 { storage.transientMinimizeReads -= 1; return true }
@@ -355,8 +394,8 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
     }
 
     func perform(_ element: AXUIElement, _ action: CFString) -> AXError {
-        let close = closeButtons.first { CFEqual($0.value, element) }?.key
-        let minimize = minimizeButtons.first { CFEqual($0.value, element) }?.key
+        let close = closeButtons.id(for: element)
+        let minimize = minimizeButtons.id(for: element)
         guard let id = close ?? minimize ?? number(element) else { return .invalidUIElement }
         if denies(.action(id, action as String)) { return .apiDisabled }
         let result = state.withLock { value -> AXError in
@@ -510,6 +549,17 @@ final class BehaviorMenu: TaskbarContextMenuPresenting {
 
 @MainActor
 final class TaskbarBehaviorTests: XCTestCase {
+    func testBackgroundPublicationUpdatesCurrentSnapshotBeforeReturning() async {
+        let desktop = BehaviorDesktop()
+        let published = await Task.detached {
+            desktop.state.withLock { $0.windows.removeAll() }
+            desktop.publish()
+            return desktop.values.value
+        }.value
+        XCTAssertTrue(published.windows.isEmpty)
+        XCTAssertTrue(desktop.values.value.windows.isEmpty)
+    }
+
     @MainActor
     final class Fixture {
         let desktop: BehaviorDesktop
@@ -2142,9 +2192,9 @@ final class TaskbarBehaviorTests: XCTestCase {
                 onHandoffTarget: { _ in predictionSent.withLock { $0 = true } })
         }
         await wait { gate.entered.withLock { $0 } }
-        desktop.state.withLock {
-            if sourceNumberBecomesUnread { $0.unreadNativeWindowIDs.insert(1001) }
-            else { $0.omittedCG.insert(2001) }
+        desktop.state.withLock { storage -> Void in
+            if sourceNumberBecomesUnread { storage.unreadNativeWindowIDs.insert(1001) }
+            else { storage.omittedCG.insert(2001) }
         }
         gate.release.signal()
 
