@@ -24,6 +24,7 @@ source Scripts/lib/version.sh
 version="$(deskmote_version)"
 require_deskmote_platform
 select_deskmote_xcode
+python3 Scripts/check_swift_policy.py
 revision="$(git rev-parse --verify HEAD)"
 committed_config="$(git show "$revision:Version.xcconfig")"
 if [[ "$(<Version.xcconfig)" != "$committed_config" ]]; then

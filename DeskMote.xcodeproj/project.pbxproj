@@ -988,10 +988,35 @@
  
 
  
+		B0FE18A356D47A3E00000011 = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ();
+			name = "Check Swift policy";
+			outputPaths = ();
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "python3 \"$SRCROOT/Scripts/check_swift_policy.py\" --xcode-phase";
+		};
+		B0FE18A356D47A3E00000012 = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ();
+			name = "Check Swift policy";
+			outputPaths = ();
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "python3 \"$SRCROOT/Scripts/check_swift_policy.py\" --xcode-phase";
+		};
 		A00000000000000000000038   = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = A00000000000000000000039  ;
 			buildPhases = (
+				B0FE18A356D47A3E00000011,
 				3A8492EB3B5FC483EAAD53DA,
 				A0000000000000000000003A  ,
 				A0000000000000000000001A  ,
@@ -1018,6 +1043,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = A0000000000000000000005B  ;
 			buildPhases = (
+				B0FE18A356D47A3E00000012,
 				A0000000000000000000005C  ,
 				A0000000000000000000005D  ,
 				F80000000000000000000003,
@@ -1448,7 +1474,7 @@
 				SDKROOT = macosx;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				OTHER_SWIFT_FLAGS = "$(inherited) -continue-building-after-errors";
-				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
 				SWIFT_VERSION = 6.0;
 			};
 			name = Debug;
@@ -1484,7 +1510,7 @@
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				OTHER_SWIFT_FLAGS = "$(inherited) -continue-building-after-errors";
-				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
 				SWIFT_VERSION = 6.0;
 			};
 			name = Release;
@@ -1513,7 +1539,6 @@
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.sashokey.deskmote;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_VERSION = 6.0;
 			};
 			name = Debug;
@@ -1543,7 +1568,6 @@
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.sashokey.deskmote;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_VERSION = 6.0;
 			};
 			name = Release;
@@ -1569,7 +1593,6 @@
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.sashokey.deskmote.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_VERSION = 6.0;
 			};
 			name = Debug;
@@ -1596,7 +1619,6 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
-				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_VERSION = 6.0;
 			};
 			name = Release;

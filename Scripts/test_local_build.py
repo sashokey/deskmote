@@ -130,6 +130,7 @@ class LocalBuildTests(unittest.TestCase):
             scripts = root / "Scripts"
             (scripts / "lib").mkdir(parents=True)
             write_version_config(root, "1.29.1")
+            (scripts / "check_swift_policy.py").touch()
             (scripts / "check_bundle.py").touch()
             (scripts / "check_availability_warnings.py").touch()
             (scripts / "lib/release_binary.sh").write_text(
@@ -197,6 +198,7 @@ xcodebuild() {{
             (root / "Scripts/lib").mkdir(parents=True)
             shutil.copyfile(scripts / "build.sh", root / "Scripts/build.sh")
             shutil.copyfile(scripts / "lib/version.sh", root / "Scripts/lib/version.sh")
+            (root / "Scripts/check_swift_policy.py").touch()
             (root / "Scripts/lib/release_binary.sh").touch()
             (root / "Scripts/lib/xcode.sh").write_text(f"""
 require_deskmote_platform() {{ :; }}

@@ -6,6 +6,7 @@ cd "$root"
 source Scripts/lib/xcode.sh
 require_deskmote_platform
 select_deskmote_xcode
+python3 Scripts/check_swift_policy.py
 
 variant="${1:-}"
 case "$variant" in
@@ -27,7 +28,7 @@ xcodebuild test \
 python3 Scripts/check_availability_warnings.py "$test_dir/xcodebuild.log"
 
 if [[ "$variant" == full ]]; then
-  swift=(xcrun swiftc -swift-version 6 -target arm64-apple-macos27.0 -module-cache-path "$test_dir/module-cache" -parse-as-library)
+  swift=(xcrun swiftc -swift-version 6 -warnings-as-errors -target arm64-apple-macos27.0 -module-cache-path "$test_dir/module-cache" -parse-as-library)
   "${swift[@]}" Extensions/FinderFileCreator/{FileCreator,FinderSync,FinderFileCreationIPC}.swift \
     Tests/FinderFileCreator/FileCreatorTests.swift \
     -o "$test_dir/FinderFileCreatorTests"
