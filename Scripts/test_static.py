@@ -172,6 +172,19 @@ class StaticCheckTests(unittest.TestCase):
         self.assertIn("checks.lock", result.stderr)
         self.assertFalse(dest.exists())
 
+    def test_prepare_rejects_a_modified_installer_before_using_pip(self) -> None:
+        installer = self.scripts / "prepare_checks.sh"
+        shutil.copyfile(SCRIPTS / installer.name, installer)
+        (self.scripts / "installer.lock").write_text("pip==1.0\n")
+        dest = self.root / "tools"
+        dest.mkdir()
+        result = subprocess.run(["/bin/bash", str(installer)], cwd=self.root,
+                                env={"PATH": os.environ["PATH"], "DESKMOTE_TOOLS": str(dest)},
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("installer.lock: FAILED", result.stderr)
+        self.assertIsNone(next(dest.iterdir(), None))
+
     def test_shell_warning_stops_build(self) -> None:
         (self.root / "driver.sh").write_text("echo $1\n")
         result = self.invoke("build")
