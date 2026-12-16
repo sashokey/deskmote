@@ -146,7 +146,7 @@ final class AppRuntimeTests: XCTestCase {
             inventory = RuntimeInventory(Self.snapshot(actual: actual, includesSafari: includesSafari))
             runtime = AppRuntime(tracker: inventory, actionExecutor: executor, isAppFrontmost: { _ in true },
                                  monotonicNow: monotonicNow)
-            defaults = UserDefaults(suiteName: domain)!
+            defaults = makeFixtureDefaults(suiteName: domain)
             let displays = ["left", "right"]
             let attribution = WindowDisplayAttribution.Table(displays: [
                 .init(uuid: "left", cgFrame: CGRect(x: 0, y: 0, width: 1920, height: 1080)),

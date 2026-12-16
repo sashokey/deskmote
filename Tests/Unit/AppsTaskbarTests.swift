@@ -212,8 +212,9 @@ final class AppsTaskbarTests: XCTestCase {
                 for x in 11..<47 {
                     guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
                           color.alphaComponent > 0.6 else { continue }
-                    let components = [color.redComponent, color.greenComponent, color.blueComponent]
-                    if components.max()! - components.min()! > 0.24 { count += 1 }
+                    let brightest = max(color.redComponent, color.greenComponent, color.blueComponent)
+                    let darkest = min(color.redComponent, color.greenComponent, color.blueComponent)
+                    if brightest - darkest > 0.24 { count += 1 }
                 }
             }
             return count

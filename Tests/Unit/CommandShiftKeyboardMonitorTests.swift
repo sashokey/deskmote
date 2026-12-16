@@ -492,7 +492,8 @@ final class KeyboardMonitorTests: XCTestCase {
         event.timestamp = DispatchTime.now().uptimeNanoseconds
         event.flags = flags
         let callback = unsafe try XCTUnwrap(callback)
-        let result = unsafe callback(OpaquePointer(bitPattern: 1)!, type, event, context)
+        let proxy = unsafe try XCTUnwrap(OpaquePointer(bitPattern: 1))
+        let result = unsafe callback(proxy, type, event, context)
         unsafe XCTAssertTrue(result?.takeUnretainedValue() === event)
         XCTAssertEqual(event.flags, flags)
     }

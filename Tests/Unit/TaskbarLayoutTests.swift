@@ -76,7 +76,7 @@ final class TaskbarLayoutTests: XCTestCase {
         }
     }
 
-    func testOverflowRetainsEveryWindowAndKeepsGroupsTogether() {
+    func testOverflowRetainsEveryWindowAndKeepsGroupsTogether() throws {
         let groups = (0..<20).map { group("app-\($0)", count: 2) }
         let result = TaskbarLayout.resolve(groups: groups, width: 400)
         XCTAssertNotNil(result.overflowFrame)
@@ -84,7 +84,7 @@ final class TaskbarLayoutTests: XCTestCase {
         let overflow = Set(result.overflowGroups)
         XCTAssertTrue(visible.isDisjoint(with: overflow))
         XCTAssertEqual(visible.union(overflow), Set(groups.map(\.id)))
-        XCTAssertLessThanOrEqual(result.overflowFrame!.maxX, 390)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(result.overflowFrame).maxX, 390)
     }
 
     func testOverflowUsesPreviewOrderAfterCombiningMixedWidths() {
@@ -99,12 +99,12 @@ final class TaskbarLayoutTests: XCTestCase {
         XCTAssertEqual(result.overflowFrame?.maxX, 162)
     }
 
-    func testShortTitlesKeepTheirWidthWhenLongTitlesShrink() {
+    func testShortTitlesKeepTheirWidthWhenLongTitlesShrink() throws {
         let groups = [group("short", count: 1, width: 80), group("long", count: 2, width: 164)]
         let result = TaskbarLayout.resolve(groups: groups, width: 350)
         XCTAssertEqual(result.buttons[0].frame.width, 80)
         XCTAssertEqual(result.buttons[1].frame.width, result.buttons[2].frame.width)
-        XCTAssertLessThanOrEqual(result.buttons.last!.frame.maxX, 340)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(result.buttons.last).frame.maxX, 340)
     }
 
     func testShortWindowCaptionsAreNotForcedToTheLongButtonCompressionLimit() {

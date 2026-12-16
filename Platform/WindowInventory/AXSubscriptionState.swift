@@ -75,8 +75,11 @@ struct WindowSubscriptionLedger<Element: Hashable> {
         now: TimeInterval
     ) -> (instanceID: UInt64, previousInstanceID: UInt64?, items: [WindowSubscriptionItem]) {
         var previousInstanceID: UInt64?
-        if kind != .retry || records[cgWindowID] == nil {
-            let record = Record(
+        let record: Record
+        if kind == .retry, let existing = records[cgWindowID] {
+            record = existing
+        } else {
+            record = Record(
                 element: element,
                 instanceID: instanceIDs.next(),
                 items: Dictionary(uniqueKeysWithValues: WindowSubscriptionItem.allCases.map { ($0, .pending) }),
@@ -86,7 +89,6 @@ struct WindowSubscriptionLedger<Element: Hashable> {
             )
             previousInstanceID = replaceRecord(record, for: cgWindowID)?.instanceID
         }
-        let record = records[cgWindowID]!
         let items = WindowSubscriptionItem.allCases.filter {
             let state = record.items[$0] ?? .pending
             return state == .pending || state == .failed

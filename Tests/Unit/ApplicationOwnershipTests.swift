@@ -145,8 +145,8 @@ final class ApplicationOwnershipTests: XCTestCase {
         XCTAssertNil(resolver([impostor, host]).owner(for: 31))
     }
 
-    func testAnExecutableOutsideItsClaimedBundleCannotEstablishOwnership() {
-        let outsideHelper = application(31, root: helper.application.bundleURL!.path,
+    func testAnExecutableOutsideItsClaimedBundleCannotEstablishOwnership() throws {
+        let outsideHelper = application(31, root: try XCTUnwrap(helper.application.bundleURL).path,
             identifier: "test.independent-helper-name", helper: true, executable: "/Elsewhere/Renderer")
         let outsideHost = application(30, root: "/Applications/Host", identifier: "test.any-vendor.host",
                                       executable: "/Elsewhere/Host")
@@ -162,8 +162,8 @@ final class ApplicationOwnershipTests: XCTestCase {
         XCTAssertNil(resolver([embedded, inner, outer], teams: [29: "VENDOR", 30: "VENDOR", 31: "VENDOR"]).owner(for: 31))
     }
 
-    func testMissingProcessGenerationsCannotEstablishOwnership() {
-        let unknown = application(31, root: helper.application.bundleURL!.path,
+    func testMissingProcessGenerationsCannotEstablishOwnership() throws {
+        let unknown = application(31, root: try XCTUnwrap(helper.application.bundleURL).path,
                                   identifier: "test.independent-helper-name", helper: true, seconds: nil)
         XCTAssertNil(resolver([unknown, host]).owner(for: 31))
     }

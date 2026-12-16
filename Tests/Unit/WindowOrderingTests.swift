@@ -14,18 +14,10 @@ final class WindowOrderingTests: XCTestCase {
         }
     }
 
-    private var defaults: UserDefaults!
-    private var suite: String!
+    private let suite = "deskmote-order-tests-" + UUID().uuidString
+    private lazy var defaults = makeFixtureDefaults(suiteName: suite)
     private var clock = Date(timeIntervalSince1970: 100)
     private var wallClockOffset: TimeInterval = 0
-
-    @MainActor
-    override func setUp() async throws {
-        suite = "deskmote-order-tests-" + UUID().uuidString
-        defaults = UserDefaults(suiteName: suite)!
-        clock = Date(timeIntervalSince1970: 100)
-        wallClockOffset = 0
-    }
 
     @MainActor
     override func tearDown() async throws {
@@ -392,10 +384,11 @@ final class WindowOrderingTests: XCTestCase {
         let initial = makeStore()
         initial.sync(current: ids)
         initial.reorderGroup(ids[1], relativeTo: ids[0], after: false, current: ids)
-        let keys = [ids[0]: "bundle:/Applications/A.app", ids[1]: "bundle:/Applications/B.app"]
+        let applications = ["bundle:/Applications/A.app", "bundle:/Applications/B.app"]
+        let keys = Dictionary(uniqueKeysWithValues: zip(ids, applications))
         makeStore().sync(current: ids, appKeyOf: keys)
         let current = ["tabgrp-a-new", "tabgrp-b-new"]
-        let newKeys = [current[0]: keys[ids[0]]!, current[1]: keys[ids[1]]!]
+        let newKeys = Dictionary(uniqueKeysWithValues: zip(current, applications))
         let restored = makeStore()
         restored.sync(current: current, appKeyOf: newKeys)
         XCTAssertEqual(restored.reconciled(current: current, appKeyOf: newKeys), [current[1], current[0]])

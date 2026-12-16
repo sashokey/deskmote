@@ -574,7 +574,11 @@ private final class BlockingTapActivation: Sendable {
         guard let callbacks = state.withLock({ $0.keyboardCallbacks }), let event = CGEvent(source: nil) else { return nil }
         event.flags = flags
         event.setIntegerValueField(.keyboardEventKeycode, value: Int64(keyCode))
-        let result = unsafe callbacks.event(OpaquePointer(bitPattern: 1)!, type, event, callbacks.context)
+        guard let proxy = unsafe OpaquePointer(bitPattern: 1) else {
+            XCTFail("Could not create event tap proxy")
+            return nil
+        }
+        let result = unsafe callbacks.event(proxy, type, event, callbacks.context)
         return unsafe result?.takeUnretainedValue().flags
     }
 

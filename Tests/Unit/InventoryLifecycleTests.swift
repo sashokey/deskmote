@@ -794,13 +794,13 @@ final class InventoryLifecycleTests: XCTestCase {
             cgSnapshotProvider: { cg }, onScreenWindowIDsProvider: { [1001, 1002, 2001] },
             uptimeProvider: { uptime.withLock { $0 } }, displayTableProvider: { table })
         for pid: pid_t in [-41000, -42000] {
-            let records = desktop.state.withLock { $0.windows.values.filter { $0.pid == pid }.sorted { $0.cgWindowID! < $1.cgWindowID! } }
-            let entries = records.map { record in
-                WindowEntry(cgWindowID: record.cgWindowID!, token: record.groupID, title: record.title, bounds: record.bounds,
+            let records = desktop.state.withLock { $0.windows.filter { $0.value.pid == pid }.sorted { $0.key < $1.key } }
+            let entries = records.map { id, record in
+                WindowEntry(cgWindowID: id, token: record.groupID, title: record.title, bounds: record.bounds,
                             isMinimized: false, isFocused: record.cgWindowID == 1001 || record.cgWindowID == 2001,
                             everSeenVisible: true, displayUUID: record.cgWindowID == 1002 ? "right" : "left")
             }
-            tracker.installFixtureForTesting(AppEntry(pid: pid, bundleIdentifier: records[0].bundleIdentifier,
+            tracker.installFixtureForTesting(AppEntry(pid: pid, bundleIdentifier: try XCTUnwrap(records.first).value.bundleIdentifier,
                 appName: pid == -41000 ? "Chrome" : "Codex", activationPolicy: .regular, executablePath: nil,
                 windowsByID: Dictionary(uniqueKeysWithValues: entries.map { ($0.cgWindowID, $0) }),
                 windowOrder: entries.map(\.cgWindowID), isHidden: false, processGeneration: .init(timeval(tv_sec: 1, tv_usec: 0))))
@@ -3795,7 +3795,13 @@ private final class LaunchInventoryFixture {
     ], primaryUUID: "left")
     let tracker: AppTracker
     var element: AXElementKey { element(for: 1001) }
-    func element(for id: CGWindowID) -> AXElementKey { AXElementKey(e: desktop.elements[id]!) }
+    func element(for id: CGWindowID) -> AXElementKey {
+        guard let element = desktop.elements[id] else {
+            XCTFail("Missing accessibility fixture for window \(id)")
+            return AXElementKey(e: AXUIElementCreateApplication(-1))
+        }
+        return AXElementKey(e: element)
+    }
     var inventoryReads: Int { signals.inventoryReads.withLock { $0 } }
     var fullCaptures: Int { signals.fullCaptures.withLock { $0 } }
     var receive: (@Sendable (AXElementKey, String) -> Void)? { signals.callback.withLock { $0 } }
@@ -3961,7 +3967,7 @@ private struct FinderCreationAccessibility: AccessibilityOperations {
             let (status, value) = copy(element, name as CFString)
             if status == .success { return value ?? kCFNull }
             var error = status
-            return unsafe AXValueCreate(.axError, &error)!
+            return checkedAXValue(unsafe AXValueCreate(.axError, &error))
         })
     }
 
@@ -4393,25 +4399,25 @@ private final class FamilyFocusAccessibility: AccessibilityOperations {
             return (.noValue, nil)
         }
         if let pid = applications.id(for: element) {
-            let windows = desktop.state.withLock { $0.windows.values.filter { $0.pid == pid }.sorted { $0.cgWindowID! < $1.cgWindowID! } }
+            let windows = desktop.state.withLock { $0.windows.filter { $0.value.pid == pid }.keys.sorted() }
             if name == kAXWindowsAttribute as String {
                 let replaced = state.withLock { value in
                     value.inventoryReads[pid, default: 0] += 1
                     return value.replacedHelperWindow
                 }
-                return (.success, windows.compactMap { windowElement($0.cgWindowID!, replaced: replaced) } as CFArray)
+                return (.success, windows.compactMap { windowElement($0, replaced: replaced) } as CFArray)
             }
             if name == kAXFocusedWindowAttribute as String {
                 let (replaced, unread, focused) = state.withLock {
                     ($0.replacedHelperWindow, $0.localFocusUnavailable && pid == -44000, $0.localFocusedHelperWindow)
                 }
                 if unread { return (.cannotComplete, nil) }
-                let window = pid == -44000 ? windows.first { $0.cgWindowID == focused } : windows.first
-                return (.success, window.flatMap { windowElement($0.cgWindowID!, replaced: replaced) })
+                let window = pid == -44000 ? windows.first { $0 == focused } : windows.first
+                return (.success, window.flatMap { windowElement($0, replaced: replaced) })
             }
             if name == kAXMainWindowAttribute as String {
                 let replaced = state.withLock { $0.replacedHelperWindow }
-                return (.success, windows.first.flatMap { windowElement($0.cgWindowID!, replaced: replaced) })
+                return (.success, windows.first.flatMap { windowElement($0, replaced: replaced) })
             }
             if name == kAXRoleAttribute as String { return (.success, kAXApplicationRole as CFString) }
             return (.noValue, nil)

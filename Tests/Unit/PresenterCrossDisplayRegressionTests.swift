@@ -3,6 +3,14 @@ import Combine
 import Foundation
 import XCTest
 
+func makeFixtureDefaults(suiteName: String, file: StaticString = #filePath, line: UInt = #line) -> UserDefaults {
+    guard let defaults = UserDefaults(suiteName: suiteName) else {
+        XCTFail("Could not create isolated defaults", file: file, line: line)
+        return TaskbarMemoryDefaults()
+    }
+    return defaults
+}
+
 final class TaskbarMemoryDefaults: UserDefaults {
     private enum Value {
         case session(String)

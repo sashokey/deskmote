@@ -482,6 +482,14 @@ final class PublishedWindowInventoryTests: XCTestCase {
     }
 }
 
+func checkedAXValue(_ value: AXValue?, file: StaticString = #filePath, line: UInt = #line) -> CFTypeRef {
+    guard let value else {
+        XCTFail("Could not encode accessibility fixture", file: file, line: line)
+        return kCFNull
+    }
+    return value
+}
+
 private enum MalformedAXValue {
     case number, zero, point, text, null
 
@@ -491,7 +499,7 @@ private enum MalformedAXValue {
         case .zero: return NSNumber(value: 0)
         case .point:
             var point = CGPoint(x: 10, y: 20)
-            return unsafe AXValueCreate(.cgPoint, &point)!
+            return checkedAXValue(unsafe AXValueCreate(.cgPoint, &point))
         case .text: return "not an element" as CFString
         case .null: return kCFNull
         }
@@ -571,20 +579,20 @@ private final class BatchedInventoryFixture: AccessibilityOperations {
         XCTAssertEqual(Set(attributes), geometryRequested.withLock { $0 } ? Set(geometry) : windowAttributes)
         defer { afterBatchRead() }
         return (.success, attributes.map { attribute in
-            if var error = fieldErrors[attribute] { return unsafe AXValueCreate(.axError, &error)! }
+            if var error = fieldErrors[attribute] { return checkedAXValue(unsafe AXValueCreate(.axError, &error)) }
             if let value = fieldValues[attribute] { return value.rawValue }
             switch attribute {
             case kAXTitleAttribute:
                 if var titleError = failure.title {
-                    return unsafe AXValueCreate(.axError, &titleError)!
+                    return checkedAXValue(unsafe AXValueCreate(.axError, &titleError))
                 }
                 return "Batched title" as CFString
             case kAXPositionAttribute:
                 var point = CGPoint(x: 30, y: 70)
-                return unsafe AXValueCreate(.cgPoint, &point)!
+                return checkedAXValue(unsafe AXValueCreate(.cgPoint, &point))
             case kAXSizeAttribute:
                 var size = CGSize(width: 800, height: 600)
-                return unsafe AXValueCreate(.cgSize, &size)!
+                return checkedAXValue(unsafe AXValueCreate(.cgSize, &size))
             case kAXRoleAttribute where nullRole:
                 return kCFNull
             default:

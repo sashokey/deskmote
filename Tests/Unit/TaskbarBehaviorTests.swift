@@ -150,10 +150,12 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
                 applicationOrigin: ApplicationOrigin(bundleURL: URL(fileURLWithPath: "/Applications/Editor.app")),
                 processGeneration: ProcessGeneration(timeval(tv_sec: 10, tv_usec: 1))))
         }
-        state = Mutex(State(windows: Dictionary(uniqueKeysWithValues: windows.map { ($0.cgWindowID!, $0) })))
+        let indexed = windows.compactMap { window in window.cgWindowID.map { ($0, window) } }
+        XCTAssertEqual(indexed.count, windows.count)
+        state = Mutex(State(windows: Dictionary(uniqueKeysWithValues: indexed)))
         values = Snapshots(DockSnapshot(windows: Dictionary(uniqueKeysWithValues: windows.map { ($0.id, $0) }),
                                         orderedWindowIDs: windows.map(\.id)))
-        let ids = windows.compactMap(\.cgWindowID)
+        let ids = indexed.map { $0.0 }
         elements = FixtureElements(Dictionary(uniqueKeysWithValues: ids.map {
             ($0, AXUIElementCreateApplication(-50000 - Int32($0)))
         }))
@@ -260,8 +262,8 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
                     value.beforeInventoryRead?(app)
                     if value.unreadInventories.contains(app) { return (.cannotComplete, nil) }
                     if let ids = value.enumeratedWindows[app] { return (.success, ids.compactMap { self.element(for: $0) } as CFArray) }
-                    return (.success, value.windows.values.filter { $0.pid == app && !value.missingWindows.contains($0.cgWindowID!) }
-                        .sorted { $0.cgWindowID! < $1.cgWindowID! }.compactMap { self.element(for: $0.cgWindowID!) } as CFArray)
+                    let windows = value.windows.filter { $0.value.pid == app && !value.missingWindows.contains($0.key) }
+                    return (.success, windows.keys.sorted().compactMap { self.element(for: $0) } as CFArray)
                 }
                 if name == kAXFocusedWindowAttribute as String, let id = value.publishedFocusedWindows[app] {
                     return (.success, self.element(for: id))
@@ -310,10 +312,10 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
                 return (.success, value.fullscreenWindows.contains(id) ? kCFBooleanTrue : kCFBooleanFalse)
             case kAXPositionAttribute:
                 if value.unreadPositions.contains(id) { return (.cannotComplete, nil) }
-                var point = window.bounds!.origin
+                guard var point = window.bounds?.origin else { return (.noValue, nil) }
                 return unsafe (.success, AXValueCreate(.cgPoint, &point))
             case kAXSizeAttribute:
-                var size = window.bounds!.size
+                guard var size = window.bounds?.size else { return (.noValue, nil) }
                 return unsafe (.success, AXValueCreate(.cgSize, &size))
             case kAXCloseButtonAttribute: return (.success, closeButtons[id])
             case kAXMinimizeButtonAttribute:
@@ -462,10 +464,12 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
     }
     func windowInfo(_ options: CGWindowListOption, _ relative: CGWindowID) -> [WindowDescription]? {
         state.withLock { value in
-            value.windows.values.filter { (relative == 0 || $0.cgWindowID == relative) && !value.omittedCG.contains($0.cgWindowID!) }
-                .sorted { ($0.cgWindowID == value.focused ? 0 : 1, $0.cgWindowID!) < ($1.cgWindowID == value.focused ? 0 : 1, $1.cgWindowID!) }
-                .map { WindowDescription(id: $0.cgWindowID, ownerPID: value.cgOwnerOverride ?? $0.pid, layer: 0,
-                                         isOnScreen: $0.status != .minimized, alpha: nil, bounds: $0.bounds) }
+            value.windows.filter { (relative == 0 || $0.key == relative) && !value.omittedCG.contains($0.key) }
+                .sorted { ($0.key == value.focused ? 0 : 1, $0.key) < ($1.key == value.focused ? 0 : 1, $1.key) }
+                .map { id, window in
+                    WindowDescription(id: id, ownerPID: value.cgOwnerOverride ?? window.pid, layer: 0,
+                                      isOnScreen: window.status != .minimized, alpha: nil, bounds: window.bounds)
+                }
         }
     }
     func windowDescriptions(for ids: [CGWindowID]) -> [WindowDescription]? {
@@ -580,7 +584,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         )) {
             desktop = BehaviorDesktop(additionalWindows: additionalWindows)
             self.spaces = spaces
-            defaults = UserDefaults(suiteName: domain)!
+            defaults = makeFixtureDefaults(suiteName: domain)
             ordering = StripOrderStore(defaults: defaults, bootTimeProvider: { 123 })
             let reader = AXWindowReader(accessibility: desktop)
             inventory = BehaviorInventory(desktop)
@@ -668,9 +672,9 @@ final class TaskbarBehaviorTests: XCTestCase {
     private func press(_ id: String, _ fixture: Fixture) throws {
         try XCTUnwrap(fixture.view.taskbarContent.buttonViews["window:tabgrp-\(id)"]).clickForTesting()
     }
-    private func event(_ type: NSEvent.EventType, _ point: CGPoint) -> NSEvent {
-        NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: 0,
-                          context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!
+    private func event(_ type: NSEvent.EventType, _ point: CGPoint) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                          context: nil, eventNumber: 0, clickCount: 1, pressure: 0))
     }
 
     func testPrepareForHidingCancelsMousePressOnSurvivingButton() async throws {
@@ -683,14 +687,14 @@ final class TaskbarBehaviorTests: XCTestCase {
         var toggles: [String] = []
         content.actions.toggle = { toggles.append($0.windowID.rawValue) }
 
-        button.mouseDown(with: event(.leftMouseDown, point))
+        button.mouseDown(with: try event(.leftMouseDown, point))
         content.prepareForHiding()
         XCTAssertTrue(content.buttonViews["window:tabgrp-editor-a"] === button)
-        button.mouseUp(with: event(.leftMouseUp, point))
+        button.mouseUp(with: try event(.leftMouseUp, point))
         XCTAssertEqual(toggles, [])
 
-        button.mouseDown(with: event(.leftMouseDown, point))
-        button.mouseUp(with: event(.leftMouseUp, point))
+        button.mouseDown(with: try event(.leftMouseDown, point))
+        button.mouseUp(with: try event(.leftMouseUp, point))
         XCTAssertEqual(toggles, ["editor-a"])
     }
 
@@ -704,7 +708,7 @@ final class TaskbarBehaviorTests: XCTestCase {
             button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
         }
 
-        button.mouseDown(with: event(.leftMouseDown, center()))
+        button.mouseDown(with: try event(.leftMouseDown, center()))
         fixture.desktop.state.withLock {
             $0.windows[1001]?.groupID = "tabgrp-editor-b"
             $0.windows[1002]?.groupID = "tabgrp-editor-a"
@@ -714,16 +718,16 @@ final class TaskbarBehaviorTests: XCTestCase {
             content.groups.flatMap(\.windows).first { $0.id == "tabgrp-editor-a" }?.item.actionWindowID == "editor-b"
         }
         XCTAssertTrue(content.buttonViews["window:tabgrp-editor-a"] === button)
-        button.mouseUp(with: event(.leftMouseUp, center()))
+        button.mouseUp(with: try event(.leftMouseUp, center()))
         XCTAssertTrue(fixture.runtime.pendingActionsForTesting.isEmpty)
         for task in fixture.runtime.pendingActionsForTesting { await task.value }
         XCTAssertEqual(fixture.desktop.state.withLock { $0.focused }, 1001)
 
-        button.mouseDown(with: event(.leftMouseDown, center()))
+        button.mouseDown(with: try event(.leftMouseDown, center()))
         fixture.desktop.state.withLock { $0.windows[1002]?.title = "New editor title" }
         fixture.desktop.publish()
         await wait { button.titleLabel.stringValue == "New editor title" }
-        button.mouseUp(with: event(.leftMouseUp, center()))
+        button.mouseUp(with: try event(.leftMouseUp, center()))
         await wait { fixture.desktop.state.withLock { $0.focused == 1002 } }
     }
 
@@ -738,17 +742,17 @@ final class TaskbarBehaviorTests: XCTestCase {
             button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
         }
 
-        button.mouseDown(with: event(.leftMouseDown, center()))
+        button.mouseDown(with: try event(.leftMouseDown, center()))
         fixture.desktop.state.withLock { $0.windows[1002]?.groupID = "replacement-seat" }
         fixture.desktop.publish()
         await wait { content.groups.flatMap(\.windows).contains { $0.id == "replacement-seat" } }
         XCTAssertTrue(content.buttonViews[id] === button)
-        button.mouseUp(with: event(.leftMouseUp, center()))
+        button.mouseUp(with: try event(.leftMouseUp, center()))
         XCTAssertFalse(fixture.popup.isPresented)
         fixture.popup.dismiss()
 
-        button.mouseDown(with: event(.leftMouseDown, center()))
-        button.mouseUp(with: event(.leftMouseUp, center()))
+        button.mouseDown(with: try event(.leftMouseDown, center()))
+        button.mouseUp(with: try event(.leftMouseUp, center()))
         XCTAssertTrue(fixture.popup.isPresented)
     }
 
@@ -786,9 +790,9 @@ final class TaskbarBehaviorTests: XCTestCase {
         notifications.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         await wait { calls.withLock { $0 } == 2 }
         await wait { content.buttonViews["window:tabgrp-editor-a"] == nil }
-        old.mouseDown(with: event(.leftMouseDown, point))
-        old.mouseUp(with: event(.leftMouseUp, point))
-        old.rightMouseDown(with: event(.rightMouseDown, point))
+        old.mouseDown(with: try event(.leftMouseDown, point))
+        old.mouseUp(with: try event(.leftMouseUp, point))
+        old.rightMouseDown(with: try event(.rightMouseDown, point))
         XCTAssertNil(fixture.menu.menu)
         old.clickForTesting()
         XCTAssertEqual(toggles, [])
@@ -933,7 +937,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         let fixture = Fixture(); defer { fixture.stop() }
         await ready(fixture)
         let button = try XCTUnwrap(fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-b"])
-        button.onContextMenu?(event(.rightMouseDown, .zero))
+        button.onContextMenu?(try event(.rightMouseDown, .zero))
         fixture.menu.menu?.performActionForItem(at: 0)
         await wait { fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-b"] == nil }
         XCTAssertEqual(fixture.desktop.state.withLock { Set($0.windows.keys) }, [1001, 2001])
@@ -984,7 +988,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         await ready(fixture)
         let content = fixture.view.taskbarContent
         let previous = try XCTUnwrap(content.buttonViews["window:tabgrp-editor-b"])
-        previous.onContextMenu?(event(.rightMouseDown, .zero))
+        previous.onContextMenu?(try event(.rightMouseDown, .zero))
         let menu = try XCTUnwrap(fixture.menu.menu)
         await replaceEditorWindowBeforePresenterRefresh(fixture) {
             menu.performActionForItem(at: 0)
@@ -996,7 +1000,7 @@ final class TaskbarBehaviorTests: XCTestCase {
 
         await wait { content.buttonViews["window:replacement-seat"] != nil }
         let current = try XCTUnwrap(content.buttonViews["window:replacement-seat"])
-        current.onContextMenu?(event(.rightMouseDown, .zero))
+        current.onContextMenu?(try event(.rightMouseDown, .zero))
         try XCTUnwrap(fixture.menu.menu).performActionForItem(at: 0)
         await wait { fixture.desktop.state.withLock { $0.windows[1002] == nil } }
     }
@@ -1009,7 +1013,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         let content = fixture.view.taskbarContent
         let buttonID = "window:tabgrp-editor-b"
         let previous = try XCTUnwrap(content.buttonViews[buttonID])
-        previous.onContextMenu?(event(.rightMouseDown, .zero))
+        previous.onContextMenu?(try event(.rightMouseDown, .zero))
         let menu = try XCTUnwrap(fixture.menu.menu)
         fixture.desktop.state.withLock { $0.windows[1002]?.displayUUID = "right" }
         fixture.desktop.publish()
@@ -1043,7 +1047,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         await drainTaskbarUpdates()
         let buttonID = "window:tabgrp-editor-a"
         let button = try XCTUnwrap(content.buttonViews[buttonID])
-        button.onContextMenu?(event(.rightMouseDown, .zero))
+        button.onContextMenu?(try event(.rightMouseDown, .zero))
         let menu = try XCTUnwrap(fixture.menu.menu)
         fixture.desktop.state.withLock {
             $0.windows[1001]?.status = .inactive
@@ -1066,7 +1070,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         await wait {
             content.groups.flatMap(\.windows).first { $0.id == "tabgrp-editor-a" }?.item.actionWindowID == "editor-b"
         }
-        button.onContextMenu?(event(.rightMouseDown, .zero))
+        button.onContextMenu?(try event(.rightMouseDown, .zero))
         try XCTUnwrap(fixture.menu.menu).performActionForItem(at: 0)
         await wait { fixture.desktop.state.withLock { $0.windows[1002] == nil } }
     }
@@ -1103,7 +1107,7 @@ final class TaskbarBehaviorTests: XCTestCase {
 
         fixture.desktop.state.withLock { $0.beforeRead = { gate.read($0) } }
         let button = try XCTUnwrap(content.buttonViews["window:tabgrp-editor-a"])
-        button.onContextMenu?(event(.rightMouseDown, .zero))
+        button.onContextMenu?(try event(.rightMouseDown, .zero))
         try XCTUnwrap(fixture.menu.menu).performActionForItem(at: 0)
         await wait { gate.entered.withLock { $0 } }
         XCTAssertEqual(fixture.runtime.feedbackTestProbe.feedbackEntriesByWindowID["editor-a"]?.phase, .pending)
@@ -1142,7 +1146,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         fixture.runtime.close(windowID: "editor-a")
         await wait { gate.entered.withLock { $0 } }
         let second = try XCTUnwrap(content.buttonViews["window:tabgrp-editor-b"])
-        second.onContextMenu?(event(.rightMouseDown, .zero))
+        second.onContextMenu?(try event(.rightMouseDown, .zero))
         try XCTUnwrap(fixture.menu.menu).performActionForItem(at: 0)
         XCTAssertEqual(fixture.runtime.feedbackTestProbe.feedbackEntriesByWindowID["editor-b"]?.phase, .pending)
 
@@ -1167,7 +1171,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         fixture.runtime.close(windowID: "editor-a")
         await wait { gate.entered.withLock { $0 } }
         let button = try XCTUnwrap(fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-b"])
-        button.onContextMenu?(event(.rightMouseDown, .zero))
+        button.onContextMenu?(try event(.rightMouseDown, .zero))
         try XCTUnwrap(fixture.menu.menu).performActionForItem(at: 0)
         XCTAssertEqual(fixture.runtime.feedbackTestProbe.feedbackEntriesByWindowID["editor-b"]?.phase, .pending)
 
@@ -1193,7 +1197,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         coordinator.taskbarView = fixture.view
         fixture.desktop.state.withLock { $0.beforeRead = { gate.read($0) } }
         let button = try XCTUnwrap(fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-b"])
-        button.onContextMenu?(event(.rightMouseDown, .zero))
+        button.onContextMenu?(try event(.rightMouseDown, .zero))
         try XCTUnwrap(fixture.menu.menu).performActionForItem(at: 0)
         await wait { gate.entered.withLock { $0 } }
         coordinator.tearDown()
@@ -1225,7 +1229,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         let content = fixture.view.taskbarContent
         let buttonID = "window:tabgrp-editor-b"
         let button = try XCTUnwrap(content.buttonViews[buttonID])
-        button.onContextMenu?(event(.rightMouseDown, .zero))
+        button.onContextMenu?(try event(.rightMouseDown, .zero))
         let menu = try XCTUnwrap(fixture.menu.menu)
         windowSpace.withLock { $0 = 2 }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -1260,7 +1264,7 @@ final class TaskbarBehaviorTests: XCTestCase {
             WindowSpaceSnapshot(layouts: ["left": desktop, "right": desktop], memberships: [:])
         }, notifications: NotificationCenter())
         let runtime = AppRuntime(tracker: BehaviorInventory(BehaviorDesktop()))
-        let ordering = StripOrderStore(defaults: UserDefaults(suiteName: "DeskMote.Popup.\(UUID())")!,
+        let ordering = StripOrderStore(defaults: try XCTUnwrap(UserDefaults(suiteName: "DeskMote.Popup.\(UUID())")),
                                       bootTimeProvider: { 1 })
         var popups: [String: BehaviorPopup] = [:]
         var completedDelays = 0
@@ -1316,7 +1320,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         let fixture = Fixture(width: 150); defer { fixture.stop() }
         await ready(fixture)
         let button = try XCTUnwrap(fixture.view.taskbarContent.buttonViews.values.first { $0.isCombined })
-        button.onContextMenu?(event(.rightMouseDown, .zero))
+        button.onContextMenu?(try event(.rightMouseDown, .zero))
         fixture.menu.menu?.performActionForItem(at: 0)
         await wait { fixture.view.taskbarContent.groups.flatMap(\.windows).map(\.id) == ["tabgrp-browser-c"] }
         XCTAssertEqual(fixture.desktop.state.withLock { Array($0.windows.keys) }, [2001])
@@ -1331,7 +1335,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         let expected: [CGWindowID] = [1001, 1002] + Array(3000...3009)
         await wait { fixture.view.taskbarContent.groups.flatMap(\.windows).count == 13 }
         let button = try XCTUnwrap(fixture.view.taskbarContent.buttonViews.values.first { $0.isCombined })
-        button.rightMouseDown(with: event(.rightMouseDown, .zero))
+        button.rightMouseDown(with: try event(.rightMouseDown, .zero))
         let menu = try XCTUnwrap(fixture.menu.menu)
         XCTAssertEqual(menu.items.map(\.title), ["Close all windows", "Quit"])
         menu.performActionForItem(at: 0)
@@ -1353,7 +1357,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         defer { gate.release.signal(); fixture.stop() }
         await wait { fixture.view.taskbarContent.groups.flatMap(\.windows).count == 13 }
         let button = try XCTUnwrap(fixture.view.taskbarContent.buttonViews.values.first { $0.isCombined })
-        button.rightMouseDown(with: event(.rightMouseDown, .zero))
+        button.rightMouseDown(with: try event(.rightMouseDown, .zero))
         let menu = try XCTUnwrap(fixture.menu.menu)
         fixture.desktop.state.withLock {
             $0.beforeRead = { gate.read($0) }
@@ -1396,7 +1400,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         await wait { store.snapshot.memberships.count == 3 }
         await drainTaskbarUpdates()
         let button = try XCTUnwrap(fixture.view.taskbarContent.buttonViews.values.first { $0.isCombined })
-        button.onContextMenu?(event(.rightMouseDown, .zero))
+        button.onContextMenu?(try event(.rightMouseDown, .zero))
         let menu = try XCTUnwrap(fixture.menu.menu)
         XCTAssertEqual(menu.items.first?.title, "Close all windows")
 
@@ -1408,11 +1412,12 @@ final class TaskbarBehaviorTests: XCTestCase {
         XCTAssertEqual(fixture.desktop.state.withLock { $0.windows.keys.sorted() }, [1002, 2001])
     }
 
-    private func helperFixture(generation: Int64 = 10, origin: String = "/Applications/Browser.app") async -> Fixture {
+    private func helperFixture(generation: Int64 = 10, origin: String = "/Applications/Browser.app") async throws -> Fixture {
+        let appOrigin = try XCTUnwrap(ApplicationOrigin(bundleURL: URL(fileURLWithPath: origin)))
         let fixture = Fixture()
         await ready(fixture)
         let owner = ApplicationIdentity(pid: -42000, bundleIdentifier: "test.Browser",
-            origin: ApplicationOrigin(bundleURL: URL(fileURLWithPath: origin))!,
+            origin: appOrigin,
             generation: ProcessGeneration(timeval(tv_sec: Int(generation), tv_usec: 1)))
         fixture.desktop.state.withLock {
             $0.windows[1001]?.owningApplication = owner
@@ -1426,8 +1431,8 @@ final class TaskbarBehaviorTests: XCTestCase {
     }
 
     func testHelperGroupQuitTargetsOnlyTheVerifiedMainApplication() async throws {
-        let fixture = await helperFixture(); defer { fixture.stop() }
-        fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-a"]?.onContextMenu?(event(.rightMouseDown, .zero))
+        let fixture = try await helperFixture(); defer { fixture.stop() }
+        fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-a"]?.onContextMenu?(try event(.rightMouseDown, .zero))
         let menu = try XCTUnwrap(fixture.menu.menu)
         menu.performActionForItem(at: 1)
         XCTAssertEqual(fixture.desktop.state.withLock { $0.quitAttempts }, [-42000])
@@ -1436,21 +1441,21 @@ final class TaskbarBehaviorTests: XCTestCase {
     }
 
     func testHelperQuitRejectsAReplacedMainApplication() async throws {
-        let fixture = await helperFixture(generation: 9); defer { fixture.stop() }
-        fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-a"]?.onContextMenu?(event(.rightMouseDown, .zero))
+        let fixture = try await helperFixture(generation: 9); defer { fixture.stop() }
+        fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-a"]?.onContextMenu?(try event(.rightMouseDown, .zero))
         try XCTUnwrap(fixture.menu.menu).performActionForItem(at: 1)
         XCTAssertTrue(fixture.desktop.state.withLock { $0.quitAttempts.isEmpty })
     }
 
     func testHelperQuitRejectsADifferentMainApplicationOrigin() async throws {
-        let fixture = await helperFixture(origin: "/Applications/Other.app"); defer { fixture.stop() }
-        fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-a"]?.onContextMenu?(event(.rightMouseDown, .zero))
+        let fixture = try await helperFixture(origin: "/Applications/Other.app"); defer { fixture.stop() }
+        fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-a"]?.onContextMenu?(try event(.rightMouseDown, .zero))
         try XCTUnwrap(fixture.menu.menu).performActionForItem(at: 1)
         XCTAssertTrue(fixture.desktop.state.withLock { $0.quitAttempts.isEmpty })
     }
 
     func testActiveHelperWindowMinimizesWhenItsMainApplicationIsFrontmost() async throws {
-        let fixture = await helperFixture(); defer { fixture.stop() }
+        let fixture = try await helperFixture(); defer { fixture.stop() }
         fixture.desktop.state.withLock { $0.frontmostPIDOverride = -42000 }
         try press("editor-a", fixture)
         await wait { fixture.desktop.state.withLock { $0.windows[1001]?.status == .minimized } }
@@ -1459,7 +1464,7 @@ final class TaskbarBehaviorTests: XCTestCase {
     }
 
     func testHelperWindowRestoresAfterMinimizingWithTheMainApplicationFrontmost() async throws {
-        let fixture = await helperFixture(); defer { fixture.stop() }
+        let fixture = try await helperFixture(); defer { fixture.stop() }
         fixture.desktop.state.withLock { $0.frontmostPIDOverride = -42000 }
         try press("editor-a", fixture)
         await wait { fixture.desktop.state.withLock { $0.windows[1001]?.status == .minimized } }
@@ -1471,8 +1476,8 @@ final class TaskbarBehaviorTests: XCTestCase {
     }
 
     func testHelperWindowCloseKeepsItsSiblingAndMainApplicationRunning() async throws {
-        let fixture = await helperFixture(); defer { fixture.stop() }
-        fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-b"]?.onContextMenu?(event(.rightMouseDown, .zero))
+        let fixture = try await helperFixture(); defer { fixture.stop() }
+        fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-b"]?.onContextMenu?(try event(.rightMouseDown, .zero))
         try XCTUnwrap(fixture.menu.menu).performActionForItem(at: 0)
         await wait { fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-b"] == nil }
         XCTAssertEqual(fixture.desktop.state.withLock { Set($0.windows.keys) }, [1001])
@@ -1484,7 +1489,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         let fixture = Fixture(); defer { fixture.stop() }
         await ready(fixture)
         let button = try XCTUnwrap(fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-a"])
-        button.onContextMenu?(event(.rightMouseDown, .zero))
+        button.onContextMenu?(try event(.rightMouseDown, .zero))
         fixture.menu.menu?.performActionForItem(at: 1)
         XCTAssertEqual(fixture.desktop.state.withLock { $0.terminated }, [-41000])
         XCTAssertEqual(fixture.desktop.state.withLock { $0.windows.count }, 3)
@@ -1494,7 +1499,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         let fixture = Fixture(); defer { fixture.stop() }
         await ready(fixture)
         fixture.desktop.state.withLock { $0.generation = ProcessGeneration(timeval(tv_sec: 20, tv_usec: 1)) }
-        fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-a"]?.onContextMenu?(event(.rightMouseDown, .zero))
+        fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-a"]?.onContextMenu?(try event(.rightMouseDown, .zero))
         fixture.menu.menu?.performActionForItem(at: 1)
         try press("editor-a", fixture)
         for task in fixture.runtime.pendingActionsForTesting { await task.value }
@@ -2268,16 +2273,16 @@ final class TaskbarBehaviorTests: XCTestCase {
         let fixture = Fixture(); defer { fixture.stop() }
         await ready(fixture)
         fixture.desktop.state.withLock { $0.originOverride = ApplicationOrigin(bundleURL: URL(fileURLWithPath: "/Applications/Other.app")) }
-        fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-a"]?.onContextMenu?(event(.rightMouseDown, .zero))
+        fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-a"]?.onContextMenu?(try event(.rightMouseDown, .zero))
         fixture.menu.menu?.performActionForItem(at: 1)
         XCTAssertTrue(fixture.desktop.state.withLock { $0.quitAttempts.isEmpty })
     }
 
-    func testRefusedNormalQuitDoesNotCloseWindowsOrAttemptForcedTermination() async {
+    func testRefusedNormalQuitDoesNotCloseWindowsOrAttemptForcedTermination() async throws {
         let fixture = Fixture(); defer { fixture.stop() }
         await ready(fixture)
         fixture.desktop.state.withLock { $0.deniedQuit = true }
-        fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-a"]?.onContextMenu?(event(.rightMouseDown, .zero))
+        fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-a"]?.onContextMenu?(try event(.rightMouseDown, .zero))
         fixture.menu.menu?.performActionForItem(at: 1)
         XCTAssertEqual(fixture.desktop.state.withLock { $0.quitAttempts }, [-41000])
         XCTAssertTrue(fixture.desktop.state.withLock { $0.terminated.isEmpty && $0.writes.isEmpty })
@@ -2322,9 +2327,9 @@ final class TaskbarBehaviorTests: XCTestCase {
         let button = try XCTUnwrap(content.buttonViews["window:tabgrp-editor-a"])
         let start = CGPoint(x: button.frame.midX, y: 16)
         let end = CGPoint(x: try XCTUnwrap(content.buttonViews["window:tabgrp-browser-c"]).frame.maxX - 4, y: 16)
-        button.mouseDown(with: event(.leftMouseDown, start))
-        button.mouseDragged(with: event(.leftMouseDragged, end))
-        button.mouseUp(with: event(.leftMouseUp, CGPoint(x: end.x, y: -20)))
+        button.mouseDown(with: try event(.leftMouseDown, start))
+        button.mouseDragged(with: try event(.leftMouseDragged, end))
+        button.mouseUp(with: try event(.leftMouseUp, CGPoint(x: end.x, y: -20)))
         let restored = StripOrderStore(defaults: fixture.defaults, bootTimeProvider: { 123 })
         XCTAssertEqual(restored.liveOrder, ["tabgrp-editor-a", "tabgrp-editor-b", "tabgrp-browser-c"])
         XCTAssertTrue(fixture.desktop.state.withLock { $0.writes.isEmpty })
@@ -2467,9 +2472,9 @@ final class TaskbarBehaviorTests: XCTestCase {
         let button = try XCTUnwrap(content.buttonViews["window:tabgrp-editor-a"])
         let start = CGPoint(x: button.frame.midX, y: 16)
         let end = CGPoint(x: try XCTUnwrap(content.buttonViews["window:tabgrp-browser-c"]).frame.maxX - 4, y: 16)
-        button.mouseDown(with: event(.leftMouseDown, start))
-        button.mouseDragged(with: event(.leftMouseDragged, end))
-        button.mouseUp(with: event(.leftMouseUp, end))
+        button.mouseDown(with: try event(.leftMouseDown, start))
+        button.mouseDragged(with: try event(.leftMouseDragged, end))
+        button.mouseUp(with: try event(.leftMouseUp, end))
         await wait { fixture.ordering.liveOrder == ["tabgrp-browser-c", "tabgrp-editor-a", "tabgrp-editor-b"] }
         let restored = StripOrderStore(defaults: fixture.defaults, bootTimeProvider: { 123 })
         XCTAssertEqual(restored.liveOrder, ["tabgrp-browser-c", "tabgrp-editor-a", "tabgrp-editor-b"])
@@ -2531,7 +2536,7 @@ final class ApplicationBehaviorTests: XCTestCase {
              startInventory: @escaping @MainActor () -> Void = {},
              configureEnvironment: (inout ApplicationEnvironment, UserDefaults) -> Void = { _, _ in }) {
             permission.trusted.withLock { $0 = initial }
-            defaults = UserDefaults(suiteName: domain)!
+            defaults = makeFixtureDefaults(suiteName: domain)
             let topology = DisplayTopologyStore(initialSnapshot: .init(physicalDisplayCount: 0, identifiedDisplayUUIDs: [], attributionTable: .empty))
             var environment = ApplicationEnvironment()
             environment.bundleURL = URL(fileURLWithPath: "/Applications/DeskMote.app")
@@ -2795,7 +2800,7 @@ extension TaskbarBehaviorTests {
         for (generation, origin, frontmost) in [(Int64(9), "/Applications/Browser.app", pid_t(-42000)),
                                                  (Int64(10), "/Applications/Other.app", pid_t(-42000)),
                                                  (Int64(10), "/Applications/Browser.app", pid_t(-43000))] {
-            let fixture = await helperFixture(generation: generation, origin: origin)
+            let fixture = try await helperFixture(generation: generation, origin: origin)
             defer { fixture.stop() }
             fixture.desktop.state.withLock { $0.frontmostPIDOverride = frontmost }
             fixture.runtime.activate(windowID: "editor-b")
@@ -2805,7 +2810,7 @@ extension TaskbarBehaviorTests {
     }
 
     func testHelperRestorationConfirmsSuccessWithItsVerifiedHostFrontmost() async throws {
-        let fixture = await helperFixture()
+        let fixture = try await helperFixture()
         defer { fixture.stop() }
         fixture.desktop.state.withLock {
             $0.frontmostPIDOverride = -42000
@@ -2828,7 +2833,7 @@ extension TaskbarBehaviorTests {
     }
 
     func testHelperActivationConfirmsSuccessWhenVerifiedHostRemainsFrontmost() async throws {
-        let fixture = await helperFixture()
+        let fixture = try await helperFixture()
         defer { fixture.stop() }
         fixture.desktop.state.withLock { $0.frontmostPIDOverride = -42000 }
         fixture.runtime.activate(windowID: "editor-b")

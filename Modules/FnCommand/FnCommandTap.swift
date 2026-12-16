@@ -204,7 +204,10 @@ fileprivate final class Worker: Sendable {
     }
 
     private func run() {
-        let loop = CFRunLoopGetCurrent()!
+        guard let loop = CFRunLoopGetCurrent() else {
+            cancel()
+            return
+        }
         let mayStart = lifetime.withLock { state in
             guard !state.cancelled else { return false }
             state.loop = CFRunLoopGetCurrent()

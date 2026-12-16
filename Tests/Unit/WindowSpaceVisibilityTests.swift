@@ -1,14 +1,17 @@
 import XCTest
 import Synchronization
 
-private func identity(_ itemID: String, pid: Int32, windowID: UInt32, targetID: UUID? = nil) -> WindowSpaceIdentity {
-    WindowSpaceIdentity(.init(windowID: WindowID(rawValue: itemID), pid: pid, processGeneration: nil,
-        cgWindowID: windowID, groupID: itemID, targetID: targetID))!
+private extension WindowSpaceIdentity {
+    init(_ itemID: String, pid: Int32, windowID: UInt32, targetID: UUID? = nil) {
+        actionIdentity = .init(windowID: WindowID(rawValue: itemID), pid: pid, processGeneration: nil,
+                               cgWindowID: windowID, groupID: itemID, targetID: targetID)
+        self.windowID = windowID
+    }
 }
 
 final class WindowSpaceVisibilityTests: XCTestCase {
-    private let window = identity("browser", pid: 42, windowID: 100)
-    private let other = identity("editor", pid: 43, windowID: 101)
+    private let window = WindowSpaceIdentity("browser", pid: 42, windowID: 100)
+    private let other = WindowSpaceIdentity("editor", pid: 43, windowID: 101)
 
     private func layout(_ current: Int, spaces: [Int] = [1, 2, 3], fullscreen: Set<Int> = [3]) -> SpaceLayoutSnapshot {
         SpaceLayoutSnapshot(orderedSpaceIDs: spaces, fullscreenSpaceIDs: fullscreen, currentSpaceID: current)
@@ -111,7 +114,7 @@ final class WindowSpaceVisibilityTests: XCTestCase {
     }
 
     func testCaptureSharesMembershipForRequestsWithTheSameWindowNumber() {
-        let alternate = identity("alternate", pid: window.actionIdentity.pid, windowID: window.windowID)
+        let alternate = WindowSpaceIdentity("alternate", pid: window.actionIdentity.pid, windowID: window.windowID)
         let requests = [window, alternate].map {
             WindowSpaceRequest(identity: $0, isParked: false, isOnDesktop: true)
         }
@@ -129,8 +132,8 @@ final class WindowSpaceVisibilityTests: XCTestCase {
     func testBatchMapsStickyWindowsAndFallsBackForParkedAndMissingWindows() {
         let sticky = window
         let regular = other
-        let missing = identity("missing", pid: 43, windowID: 102)
-        let parked = identity("parked", pid: 43, windowID: 103)
+        let missing = WindowSpaceIdentity("missing", pid: 43, windowID: 102)
+        let parked = WindowSpaceIdentity("parked", pid: 43, windowID: 103)
         let requests = [sticky, regular, missing, parked].map {
             WindowSpaceRequest(identity: $0, isParked: $0 == parked, isOnDesktop: $0 != parked)
         }
@@ -154,7 +157,7 @@ final class WindowSpaceVisibilityTests: XCTestCase {
     }
 
     func testMissingBatchResultKeepsAuthoritativeScalarValues() {
-        let third = identity("third", pid: 43, windowID: 102)
+        let third = WindowSpaceIdentity("third", pid: 43, windowID: 102)
         let requests = [window, other, third].map {
             WindowSpaceRequest(identity: $0, isParked: false, isOnDesktop: true)
         }
@@ -176,7 +179,7 @@ final class WindowSpaceVisibilityTests: XCTestCase {
     }
 
     func testBatchReadsOnlyRequestedDisplayAndUsesScalarForNonDesktopWindows() {
-        let additional = identity("additional", pid: 43, windowID: 102)
+        let additional = WindowSpaceIdentity("additional", pid: 43, windowID: 102)
         let requests = [
             WindowSpaceRequest(identity: window, isParked: false, isOnDesktop: true, displayUUID: "left"),
             WindowSpaceRequest(identity: other, isParked: false, isOnDesktop: true, displayUUID: "left"),
@@ -221,7 +224,7 @@ final class WindowSpaceVisibilityTests: XCTestCase {
     }
 
     func testBatchDiscardsTheSnapshotIfSpacesChangeDuringRead() {
-        let third = identity("third", pid: 43, windowID: 102)
+        let third = WindowSpaceIdentity("third", pid: 43, windowID: 102)
         let requests = [window, other, third].map {
             WindowSpaceRequest(identity: $0, isParked: false, isOnDesktop: true)
         }
@@ -345,7 +348,7 @@ final class WindowSpaceVisibilityTests: XCTestCase {
     }
 
     func testChangedWindowIdentityDoesNotInheritRetiredMembership() {
-        let replacement = identity(window.itemID, pid: window.actionIdentity.pid, windowID: 200)
+        let replacement = WindowSpaceIdentity(window.itemID, pid: window.actionIdentity.pid, windowID: 200)
         let snapshot = WindowSpaceSnapshot(layouts: ["left": layout(1)], memberships: [window: [2]])
         let updated = snapshot.updating(with: nil, requests: [WindowSpaceRequest(identity: replacement, isParked: false, isOnDesktop: true)])
         XCTAssertNil(updated.memberships[window])
@@ -354,7 +357,7 @@ final class WindowSpaceVisibilityTests: XCTestCase {
 
     func testReplacementWithADifferentGroupCannotReuseAConfirmedWindowNumber() {
         let previous = WindowSpaceRequest(identity: window, isParked: false, isOnDesktop: true)
-        let replacement = identity("different-group", pid: window.actionIdentity.pid + 1, windowID: window.windowID)
+        let replacement = WindowSpaceIdentity("different-group", pid: window.actionIdentity.pid + 1, windowID: window.windowID)
         let next = WindowSpaceRequest(identity: replacement, isParked: true, isOnDesktop: false)
         let original = WindowSpaceSnapshot().updating(
             with: .init(layouts: ["left": layout(1)], memberships: [window: [2]]), requests: [previous])
@@ -370,7 +373,7 @@ final class WindowSpaceVisibilityTests: XCTestCase {
 
     func testReusedWindowNumberKeepsFallbackWhenThereWasNoSpaceEvidence() {
         let prior = WindowSpaceRequest(identity: window, isParked: false, isOnDesktop: true)
-        let replacement = identity(window.itemID, pid: window.actionIdentity.pid, windowID: window.windowID,
+        let replacement = WindowSpaceIdentity(window.itemID, pid: window.actionIdentity.pid, windowID: window.windowID,
                                    targetID: UUID())
         let next = WindowSpaceRequest(identity: replacement, isParked: false, isOnDesktop: true)
         let snapshot = WindowSpaceSnapshot().updating(with: nil, requests: [prior])

@@ -459,7 +459,7 @@ extension XCTestCase {
             fixtureDefaults = defaults
         } else {
             let suite = "DeskMote.Tests.Apps.\(UUID())"
-            fixtureDefaults = UserDefaults(suiteName: suite)!
+            fixtureDefaults = makeFixtureDefaults(suiteName: suite)
             addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         }
         return AppsMenuStore(isDeskMote: ApplicationIdentity.isDeskMote, defaults: fixtureDefaults, applicationDirectories: applicationDirectories,

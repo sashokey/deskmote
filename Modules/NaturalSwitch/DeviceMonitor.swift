@@ -74,6 +74,10 @@ private func naturalSwitchRegistryChanged(_ context: UnsafeMutableRawPointer?, _
         }
         Self.lastRegistration += 1
         let identifier = Self.lastRegistration
+        guard let context = unsafe UnsafeMutableRawPointer(bitPattern: identifier) else {
+            unsafe notifications.destroy(port)
+            throw NaturalSwitchError.registry(kIOReturnNoResources)
+        }
         registration = identifier
         Self.receivers[identifier] = { [weak self] iterator in
             guard let self, self.iterators.contains(iterator) else { return }
@@ -82,7 +86,6 @@ private func naturalSwitchRegistryChanged(_ context: UnsafeMutableRawPointer?, _
         unsafe self.port = port
         self.source = source
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        let context = unsafe UnsafeMutableRawPointer(bitPattern: identifier)!
         do {
             for kind in [kIOMatchedNotification, kIOTerminatedNotification] {
                 let iterator = unsafe try notifications.register(port, kind, naturalSwitchRegistryChanged, context)

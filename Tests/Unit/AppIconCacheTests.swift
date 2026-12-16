@@ -4,21 +4,18 @@ import Synchronization
 import XCTest
 
 final class AppIconStampTests: XCTestCase {
-    private var directory: URL!
-    private var app: URL!
-    private var infoPlist: URL!
+    private let directory = TestFileSystem.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    private var app: URL { directory.appendingPathComponent("X.app") }
+    private var infoPlist: URL { app.appendingPathComponent("Contents/Info.plist") }
 
     override func setUpWithError() throws {
-        directory = TestFileSystem.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        app = directory.appendingPathComponent("X.app")
         let contents = app.appendingPathComponent("Contents")
         try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
-        infoPlist = contents.appendingPathComponent("Info.plist")
         try writeInfoPlist(version: "1")
     }
 
     override func tearDownWithError() throws {
-        if let directory { try FileManager.default.removeItem(at: directory) }
+        try FileManager.default.removeItem(at: directory)
     }
 
     func testUnchangedDirectoryHasEqualStamps() throws {

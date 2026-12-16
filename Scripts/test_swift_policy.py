@@ -49,7 +49,8 @@ class SwiftPolicyTests(unittest.TestCase):
             @unsafe func hidden() {}
             @safe struct Storage { let pointer: UnsafeRawPointer }
         """)
-        self.write("Platform/CoreGraphics/WindowSpaceReaders.swift", """
+        path = "Platform/CoreGraphics/WindowSpaceReaders.swift"
+        self.write(path, (ROOT / path).read_text() + """
             enum SpaceNativeReader {
                 nonisolated(unsafe) private static let library = dlopen("x", 0)
             }
@@ -102,6 +103,46 @@ class SwiftPolicyTests(unittest.TestCase):
                    "class TaskbarButtonView { func defaultAnimation(_ argument: Any) {} }")
         self.assertIn("Any", str(policy.check_sources(self.root)))
 
+    def test_force_operations_are_checked_in_all_source_roles(self) -> None:
+        for directory in ("App", "Tests/Unit", "Scripts", "Tests/FinderFileCreator"):
+            self.write(f"{directory}/Probe.swift", """
+                let banner = "value! try! as!"
+                let enabled = !false && 1 != 2
+                let recovered = try? read() as? String
+                #if NEVER
+                let value = array.first!
+                var name: String!
+                let converted = object as! String
+                let result = try! read()
+                struct Item { init!() {} }
+                #endif
+            """)
+        errors = policy.check_sources(self.root)
+        for directory in ("App", "Tests/Unit", "Scripts", "Tests/FinderFileCreator"):
+            with self.subTest(directory=directory):
+                matches = [error for error in errors if error.startswith(directory + "/Probe.swift:")]
+                self.assertEqual(len(matches), 5, matches)
+
+    def test_unsafe_expressions_are_reviewed_by_scope_and_operation(self) -> None:
+        path = "Platform/CoreGraphics/ScreenIdentity.swift"
+        original = (ROOT / path).read_text()
+        self.write(path, original.replace("CGDisplayCreateUUIDFromDisplayID", "other", 1))
+        self.write("NewModule/Probe.swift", "func read() { _ = unsafe address.pointee }")
+        errors = policy.check_sources(self.root)
+        self.assertIn(path, str(errors))
+        self.assertIn("NewModule/Probe.swift", str(errors))
+
+    def test_reviewed_types_cannot_gain_unchecked_storage(self) -> None:
+        for path, anchor in (
+            ("Platform/Accessibility/AXWindowAccess.swift", "struct AXElementKey: Hashable, @unchecked Sendable {"),
+            ("Modules/NaturalSwitch/DeviceMonitor.swift", "@safe final class DeviceMonitor: DeviceMonitoring {"),
+            ("Tests/Unit/AppsMenuViewTests.swift", "class RunningFixture: NSRunningApplication, @unchecked Sendable {"),
+        ):
+            original = (ROOT / path).read_text()
+            self.write(path, original.replace(anchor, anchor + "\nvar extra: UnsafeRawPointer?", 1))
+        errors = policy.check_sources(self.root)
+        self.assertEqual(len(errors), 3, errors)
+
     def test_requires_memory_and_complete_concurrency(self) -> None:
         required = {"SWIFT_STRICT_MEMORY_SAFETY": "YES", "SWIFT_STRICT_CONCURRENCY": "complete"}
         settings = {"SWIFT_VERSION": "6.0", "SWIFT_TREAT_WARNINGS_AS_ERRORS": "YES", **required}
@@ -139,7 +180,7 @@ class SwiftPolicyTests(unittest.TestCase):
 
     def test_replacing_one_exception_with_another_in_the_same_file_fails(self) -> None:
         name = "Platform/Accessibility/AXWindowAccess.swift"
-        source = self.write(name, "struct AXElementKey: Hashable, @unchecked Sendable {}")
+        source = self.write(name, (ROOT / name).read_text())
         self.assertFalse(policy.check_sources(self.root))
         source.write_text("struct OtherKey: Hashable, @unchecked Sendable {}")
         errors = policy.check_sources(self.root)
@@ -148,9 +189,11 @@ class SwiftPolicyTests(unittest.TestCase):
 
     def test_qualified_declaration_location_and_multiplicity_matter(self) -> None:
         key = "struct AXElementKey: Hashable, @unchecked Sendable {}"
-        self.write("Platform/Accessibility/AXWindowAccess.swift", key + "\n" + key)
+        path = "Platform/Accessibility/AXWindowAccess.swift"
+        self.write(path, (ROOT / path).read_text() + "\n" + key)
         self.write("Tests/Unit/Other.swift", key)
-        self.write("Platform/CoreGraphics/WindowSpaceReaders.swift", """
+        reader = "Platform/CoreGraphics/WindowSpaceReaders.swift"
+        self.write(reader, (ROOT / reader).read_text() + """
             enum OtherReader {
                 nonisolated (unsafe) private static let library = dlopen("x", 0)
             }

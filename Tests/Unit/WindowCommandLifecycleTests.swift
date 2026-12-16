@@ -45,7 +45,11 @@ private final class ControlledWindowExecutor: WindowActionExecuting {
         }
         guard gates.indices.contains(index), gates[index].wait(timeout: .now() + gateTimeout) == .success,
               !cancellation.isCancelled else { return false }
-        effects.withLock { $0.append("\(request.windowID!.rawValue):\(request.kind.rawValue)") }
+        guard let id = request.windowID else {
+            XCTFail("Missing window ID for action")
+            return false
+        }
+        effects.withLock { $0.append("\(id.rawValue):\(request.kind.rawValue)") }
         return true
     }
 }

@@ -1170,10 +1170,31 @@ final class AppsMenuViewTests: XCTestCase {
         var running: [RunningFixture]
         var frontmost: RunningFixture?
         var popup: NSMenu?
-        var view: AppsMenuView!
-        var store: AppsMenuStore!
+        private let test: XCTestCase
+        lazy var store: AppsMenuStore = {
+            let finder = AppsMenuApplication(id: "test.quit.finder", name: "Finder Fixture",
+                url: URL(fileURLWithPath: "/fixture/Finder.app"), category: "utilities")
+            return test.makeAppsFixtureStore(applicationDirectories: [], runningApplicationSnapshot: { [weak self] in
+                self?.running ?? []
+            }, systemFileManager: finder)
+        }()
+        lazy var view = makeView()
 
-        init(apps: [RunningFixture]) {
+        private func makeView() -> AppsMenuView {
+            let environment = AppsQuitFocusEnvironment(workspaceNotifications: workspace, windowNotifications: windows,
+                frontmost: { [weak self] in self?.frontmost }, now: { [clock] in clock.now },
+                schedule: clock.schedule, presentMenu: { [weak self] menu, _, _ in
+                    self?.popup = menu
+                    menu.delegate?.menuWillOpen?(menu)
+                    return true
+                })
+            return AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
+                frame: CGRect(x: 0, y: 0, width: 642, height: 676), store: store, reduceMotion: { false },
+                runningFooterFrameSource: footerClock.start, quitFocusEnvironment: environment) {}
+        }
+
+        init(test: XCTestCase, apps: [RunningFixture]) {
+            self.test = test
             self.apps = apps
             running = apps
             frontmost = apps[1]
@@ -1205,24 +1226,8 @@ final class AppsMenuViewTests: XCTestCase {
     }
 
     private func quitFocusFixture() -> QuitFocusFixture {
-        let fixture = QuitFocusFixture(apps: makeRunningFixtures(count: 3))
-        let finder = AppsMenuApplication(id: "test.quit.finder", name: "Finder Fixture",
-            url: URL(fileURLWithPath: "/fixture/Finder.app"), category: "utilities")
-        let store = makeAppsFixtureStore(applicationDirectories: [], runningApplicationSnapshot: { [weak fixture] in
-            fixture?.running ?? []
-        }, systemFileManager: finder)
-        let environment = AppsQuitFocusEnvironment(workspaceNotifications: fixture.workspace, windowNotifications: fixture.windows,
-            frontmost: { [weak fixture] in fixture?.frontmost }, now: { [clock = fixture.clock] in clock.now },
-            schedule: fixture.clock.schedule, presentMenu: { [weak fixture] menu, _, _ in
-                fixture?.popup = menu
-                menu.delegate?.menuWillOpen?(menu)
-                return true
-            })
-        let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
-            frame: CGRect(x: 0, y: 0, width: 642, height: 676), store: store, reduceMotion: { false },
-            runningFooterFrameSource: fixture.footerClock.start, quitFocusEnvironment: environment) {}
-        fixture.store = store
-        fixture.view = view
+        let fixture = QuitFocusFixture(test: self, apps: makeRunningFixtures(count: 3))
+        let view = fixture.view
         view.prepareForPresentation(size: view.frame.size)
         fixture.panel.contentView = view
         view.presentedOpeningFinished()

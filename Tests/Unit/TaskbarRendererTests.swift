@@ -6,10 +6,13 @@ extension TaskbarButtonView {
     func clickForTesting() {
         let point = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: nil)
         let number = attachedWindow?.windowNumber ?? 0
-        let down = NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 1,
-                                     windowNumber: number, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
-        let up = NSEvent.mouseEvent(with: .leftMouseUp, location: point, modifierFlags: [], timestamp: 2,
-                                   windowNumber: number, context: nil, eventNumber: 2, clickCount: 1, pressure: 0)!
+        guard let down = NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 1,
+                                             windowNumber: number, context: nil, eventNumber: 1, clickCount: 1, pressure: 1),
+              let up = NSEvent.mouseEvent(with: .leftMouseUp, location: point, modifierFlags: [], timestamp: 2,
+                                          windowNumber: number, context: nil, eventNumber: 2, clickCount: 1, pressure: 0) else {
+            XCTFail("Could not create click events")
+            return
+        }
         mouseDown(with: down)
         mouseUp(with: up)
     }
@@ -333,10 +336,10 @@ final class TaskbarRendererTests: XCTestCase {
         let point = CGPoint(x: button.bounds.midX, y: button.bounds.midY)
         let frame = button.frame
         let title = button.title
-        button.mouseDown(with: mouseEvent(.leftMouseDown, point: point, in: button))
+        button.mouseDown(with: try mouseEvent(.leftMouseDown, point: point, in: button))
 
         content.update(groups: groups(focused: 1, replacement: true))
-        button.mouseUp(with: mouseEvent(.leftMouseUp, point: point, in: button))
+        button.mouseUp(with: try mouseEvent(.leftMouseUp, point: point, in: button))
 
         XCTAssertTrue(actions.isEmpty)
         XCTAssertTrue(content.buttonViews["window:window-0"] === button)
@@ -407,7 +410,7 @@ final class TaskbarRendererTests: XCTestCase {
             location: button.convert(point, to: nil), modifierFlags: .control, timestamp: 0,
             windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
         button.mouseDown(with: controlDown)
-        button.mouseUp(with: mouseEvent(.leftMouseUp, point: point, in: button))
+        button.mouseUp(with: try mouseEvent(.leftMouseUp, point: point, in: button))
         XCTAssertNil(context.menu)
         toggled.removeAll()
 
@@ -415,8 +418,8 @@ final class TaskbarRendererTests: XCTestCase {
         XCTAssertFalse(button.accessibilityPerformPress())
         XCTAssertFalse(button.accessibilityPerformShowMenu())
         XCTAssertTrue(toggled.isEmpty)
-        button.mouseDown(with: mouseEvent(.leftMouseDown, point: point, in: button))
-        button.mouseUp(with: mouseEvent(.leftMouseUp, point: point, in: button))
+        button.mouseDown(with: try mouseEvent(.leftMouseDown, point: point, in: button))
+        button.mouseUp(with: try mouseEvent(.leftMouseUp, point: point, in: button))
         XCTAssertEqual(toggled, ["window-1"])
     }
 
@@ -607,13 +610,13 @@ final class TaskbarRendererTests: XCTestCase {
         }
     }
 
-    func testClickPromotesAHoverListWithoutRecreatingIt() async {
+    func testClickPromotesAHoverListWithoutRecreatingIt() async throws {
         let popup = Popup()
         let clock = Clock()
         let content = TaskbarContentView(frame: CGRect(x: 0, y: 0, width: 200, height: 32), popup: popup,
                                          delay: { await clock.sleep($0) })
         content.update(groups: groups())
-        let button = content.buttonViews["group:test.editor"]!
+        let button = try XCTUnwrap(content.buttonViews["group:test.editor"])
         button.onHover?(true)
         await clock.advance()
         XCTAssertEqual(popup.presentations, 1)
@@ -894,14 +897,14 @@ final class TaskbarRendererTests: XCTestCase {
         content.update(groups: [group])
         let button = try XCTUnwrap(content.buttonViews["window:window-0"])
         let point = CGPoint(x: button.bounds.midX, y: button.bounds.midY)
-        button.rightMouseDown(with: mouseEvent(.rightMouseDown, point: point, in: button))
+        button.rightMouseDown(with: try mouseEvent(.rightMouseDown, point: point, in: button))
         let menu = try XCTUnwrap(context.menu)
         XCTAssertEqual(menu.items.map(\.title), ["Close window", "Quit"])
         menu.performActionForItem(at: 1)
         XCTAssertEqual(quitPIDs, [first.item.pid])
     }
 
-    func testSeparateContextMenuClosesOneWindowAndThenOffersNormalQuit() {
+    func testSeparateContextMenuClosesOneWindowAndThenOffersNormalQuit() throws {
         let popup = Popup()
         let context = ContextMenu()
         let content = TaskbarContentView(frame: CGRect(x: 0, y: 0, width: 800, height: 32), popup: popup, contextMenu: context)
@@ -910,8 +913,8 @@ final class TaskbarRendererTests: XCTestCase {
         content.actions.close = { closed.append($0.windowID.rawValue) }
         content.actions.quit = { _ in quit = true }
         content.update(groups: groups())
-        let event = NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
-                                       windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!
+        let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                       windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 0))
         content.buttonViews["window:window-1"]?.onContextMenu?(event)
         let menu = context.menu
         XCTAssertEqual(menu?.items.map(\.title), ["Close window", "Quit"])
@@ -920,15 +923,15 @@ final class TaskbarRendererTests: XCTestCase {
         XCTAssertFalse(quit)
     }
 
-    func testAStaleContextMenuCannotCloseAnAlreadyRemovedWindow() {
+    func testAStaleContextMenuCannotCloseAnAlreadyRemovedWindow() throws {
         let popup = Popup()
         let context = ContextMenu()
         let content = TaskbarContentView(frame: CGRect(x: 0, y: 0, width: 800, height: 32), popup: popup, contextMenu: context)
         var closed: [String] = []
         content.actions.close = { closed.append($0.windowID.rawValue) }
         content.update(groups: groups())
-        let event = NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
-                                      windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!
+        let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                      windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 0))
         content.buttonViews["window:window-1"]?.onContextMenu?(event)
         let menu = context.menu
         content.update(groups: groups(count: 1))
@@ -963,9 +966,9 @@ final class TaskbarRendererTests: XCTestCase {
         XCTAssertEqual(calls, ["quit"])
     }
 
-    private func mouseEvent(_ type: NSEvent.EventType, point: CGPoint, in view: NSView) -> NSEvent {
-        NSEvent.mouseEvent(with: type, location: view.convert(point, to: nil), modifierFlags: [], timestamp: 0,
-                           windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+    private func mouseEvent(_ type: NSEvent.EventType, point: CGPoint, in view: NSView) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.mouseEvent(with: type, location: view.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+                           windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
     }
 
     func testBottomScreenPixelRoutesHoverAndClickToTheExactWindowAtBothScales() throws {
@@ -1002,8 +1005,8 @@ final class TaskbarRendererTests: XCTestCase {
                 windowNumber: panel.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
             (area.owner as? NSResponder)?.mouseEntered(with: entered)
             XCTAssertGreaterThan(button.selectionView.alphaValue, 0)
-            hit.mouseDown(with: mouseEvent(.leftMouseDown, point: point, in: content))
-            hit.mouseUp(with: mouseEvent(.leftMouseUp, point: point, in: content))
+            hit.mouseDown(with: try mouseEvent(.leftMouseDown, point: point, in: content))
+            hit.mouseUp(with: try mouseEvent(.leftMouseUp, point: point, in: content))
             XCTAssertEqual(toggles.last, "window-1")
             XCTAssertEqual(button.selectionView.frame.height, 28)
             XCTAssertEqual(button.convert(button.selectionView.frame, to: content).minY, 2)
@@ -1024,8 +1027,8 @@ final class TaskbarRendererTests: XCTestCase {
             let point = CGPoint(x: button.frame.midX, y: 31.75)
             let hit = try XCTUnwrap(content.hitTest(content.convert(point, to: nil)))
             XCTAssertTrue(hit === button)
-            hit.mouseDown(with: mouseEvent(.leftMouseDown, point: point, in: content))
-            hit.mouseUp(with: mouseEvent(.leftMouseUp, point: point, in: content))
+            hit.mouseDown(with: try mouseEvent(.leftMouseDown, point: point, in: content))
+            hit.mouseUp(with: try mouseEvent(.leftMouseUp, point: point, in: content))
             XCTAssertEqual((popup.content as? TaskbarWindowListView)?.nativeRows.map(\.item.id), groups()[0].windows.map(\.id))
             XCTAssertEqual(popup.keyRequests, 1)
             XCTAssertEqual(toggles, 0)
@@ -1041,7 +1044,7 @@ final class TaskbarRendererTests: XCTestCase {
         let point = CGPoint(x: overflow.frame.midX, y: 31.75)
         let hit = try XCTUnwrap(content.hitTest(content.convert(point, to: nil)))
         XCTAssertTrue(hit === overflow)
-        hit.rightMouseDown(with: mouseEvent(.rightMouseDown, point: point, in: content))
+        hit.rightMouseDown(with: try mouseEvent(.rightMouseDown, point: point, in: content))
         XCTAssertEqual(menus, 1)
     }
 
@@ -1060,8 +1063,8 @@ final class TaskbarRendererTests: XCTestCase {
         let inside = CGPoint(x: first.frame.midX, y: 31.75)
         let outside = CGPoint(x: first.frame.midX, y: 32.25)
         XCTAssertNil(content.hitTest(content.convert(outside, to: nil)))
-        first.mouseDown(with: mouseEvent(.leftMouseDown, point: inside, in: content))
-        first.mouseUp(with: mouseEvent(.leftMouseUp, point: outside, in: content))
+        first.mouseDown(with: try mouseEvent(.leftMouseDown, point: inside, in: content))
+        first.mouseUp(with: try mouseEvent(.leftMouseUp, point: outside, in: content))
         XCTAssertEqual(toggles, 0)
         first.isHidden = true
         XCTAssertTrue(content.hitTest(content.convert(inside, to: nil)) === content)
@@ -1400,36 +1403,36 @@ final class TaskbarRendererTests: XCTestCase {
         await clock.advance(.milliseconds(250), allowIdle: true)
         XCTAssertTrue(popup.content === list)
 
-        func event(_ type: NSEvent.EventType) -> NSEvent {
-            unsafe NSEvent.enterExitEvent(with: type, location: .zero, modifierFlags: [],
+        func event(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(unsafe NSEvent.enterExitEvent(with: type, location: .zero, modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
-                eventNumber: 0, trackingNumber: 0, userData: nil)!
+                eventNumber: 0, trackingNumber: 0, userData: nil))
         }
-        list.mouseEntered(with: event(.mouseEntered))
-        list.mouseExited(with: event(.mouseExited))
+        list.mouseEntered(with: try event(.mouseEntered))
+        list.mouseExited(with: try event(.mouseExited))
         XCTAssertTrue(list.isPointerInside)
-        list.mouseEntered(with: event(.mouseEntered))
+        list.mouseEntered(with: try event(.mouseEntered))
         sendTerminalDrag(drag, to: second)
         XCTAssertTrue(list.isPointerInside)
         await clock.advance(allowIdle: true)
         XCTAssertTrue(popup.content === list)
-        list.mouseExited(with: event(.mouseExited))
+        list.mouseExited(with: try event(.mouseExited))
         await clock.advance()
         XCTAssertFalse(popup.isPresented)
     }
 
-    func testDraggingOutsideCannotLiftAnyGroupButtonOutOfTheBarOrActivateAWindow() {
+    func testDraggingOutsideCannotLiftAnyGroupButtonOutOfTheBarOrActivateAWindow() throws {
         let content = TaskbarContentView(frame: CGRect(x: 0, y: 0, width: 800, height: 32), popup: Popup())
         var toggles = 0
         var moves = 0
         content.actions.toggle = { _ in toggles += 1 }
         content.actions.reorder = { _, _, _ in moves += 1 }
         content.update(groups: groups())
-        let button = content.buttonViews["window:window-0"]!
+        let button = try XCTUnwrap(content.buttonViews["window:window-0"])
         let start = CGPoint(x: button.frame.midX, y: 16)
-        button.mouseDown(with: mouseEvent(.leftMouseDown, point: start, in: content))
+        button.mouseDown(with: try mouseEvent(.leftMouseDown, point: start, in: content))
         for point in [CGPoint(x: -500, y: -400), CGPoint(x: 3000, y: 700)] {
-            button.mouseDragged(with: mouseEvent(.leftMouseDragged, point: point, in: content))
+            button.mouseDragged(with: try mouseEvent(.leftMouseDragged, point: point, in: content))
             for view in content.buttonViews.values {
                 XCTAssertEqual(view.frame.minY, 2)
                 XCTAssertEqual(view.frame.maxY, content.bounds.maxY)
@@ -1439,7 +1442,7 @@ final class TaskbarRendererTests: XCTestCase {
                 XCTAssertLessThanOrEqual(view.frame.maxX, content.bounds.width)
             }
         }
-        button.mouseUp(with: mouseEvent(.leftMouseUp, point: CGPoint(x: 3000, y: -400), in: content))
+        button.mouseUp(with: try mouseEvent(.leftMouseUp, point: CGPoint(x: 3000, y: -400), in: content))
         content.layoutSubtreeIfNeeded()
         XCTAssertEqual(toggles, 0)
         XCTAssertEqual(moves, 0)
@@ -1454,14 +1457,14 @@ final class TaskbarRendererTests: XCTestCase {
         let button = try XCTUnwrap(content.buttonViews["window:window-0"])
         let neighbor = try XCTUnwrap(content.buttonViews["window:browser-window"])
         let start = CGPoint(x: button.frame.midX, y: 16)
-        button.mouseDown(with: mouseEvent(.leftMouseDown, point: start, in: content))
-        button.mouseDragged(with: mouseEvent(.leftMouseDragged, point: CGPoint(x: start.x + 10, y: 16), in: content))
+        button.mouseDown(with: try mouseEvent(.leftMouseDown, point: start, in: content))
+        button.mouseDragged(with: try mouseEvent(.leftMouseDragged, point: CGPoint(x: start.x + 10, y: 16), in: content))
         let layout = content.layoutResult
         let firstFrame = button.frame
         let neighborFrame = neighbor.frame
         iconRequests.removeAll()
         for offset in 11...30 {
-            button.mouseDragged(with: mouseEvent(.leftMouseDragged, point: CGPoint(x: start.x + CGFloat(offset), y: 16), in: content))
+            button.mouseDragged(with: try mouseEvent(.leftMouseDragged, point: CGPoint(x: start.x + CGFloat(offset), y: 16), in: content))
         }
         XCTAssertTrue(iconRequests.isEmpty, "Pointer-only movement must not reload button content")
         XCTAssertEqual(content.layoutResult, layout)
@@ -1518,14 +1521,14 @@ final class TaskbarRendererTests: XCTestCase {
                 let destinationX = shortFirst ? occupied.minX : occupied.maxX - wide.width
                 let destination = CGPoint(x: destinationX + offset, y: 16)
                 let button = try XCTUnwrap(content.buttonViews.values.first { $0.frame.contains(start) })
-                button.mouseDown(with: mouseEvent(.leftMouseDown, point: start, in: content))
+                button.mouseDown(with: try mouseEvent(.leftMouseDown, point: start, in: content))
                 let expected = shortFirst ? ["wide-0", "wide-1", "narrow-0"] : ["narrow-0", "wide-0", "wide-1"]
                 for _ in 0..<5 {
-                    button.mouseDragged(with: mouseEvent(.leftMouseDragged, point: destination, in: content))
+                    button.mouseDragged(with: try mouseEvent(.leftMouseDragged, point: destination, in: content))
                     XCTAssertEqual(content.layoutResult.buttons.flatMap(\.windowIDs), expected,
                                    "shortFirst=\(shortFirst), grabFraction=\(fraction)")
                 }
-                button.mouseUp(with: mouseEvent(.leftMouseUp, point: destination, in: content))
+                button.mouseUp(with: try mouseEvent(.leftMouseUp, point: destination, in: content))
                 content.layoutSubtreeIfNeeded()
                 XCTAssertEqual(moves, ["test.wide:test.narrow:\(!shortFirst)"])
                 XCTAssertEqual(toggles, 0)
@@ -1546,33 +1549,33 @@ final class TaskbarRendererTests: XCTestCase {
         let wide = original.buttons.filter { $0.groupID == "test.wide" }.map(\.frame).reduce(CGRect.null) { $0.union($1) }
         let start = CGPoint(x: button.frame.midX, y: 16)
         let moved = CGPoint(x: 10 + start.x - wide.minX, y: 16)
-        button.mouseDown(with: mouseEvent(.leftMouseDown, point: start, in: content))
-        button.mouseDragged(with: mouseEvent(.leftMouseDragged, point: moved, in: content))
+        button.mouseDown(with: try mouseEvent(.leftMouseDown, point: start, in: content))
+        button.mouseDragged(with: try mouseEvent(.leftMouseDragged, point: moved, in: content))
         XCTAssertEqual(content.layoutResult.buttons.flatMap(\.windowIDs), ["wide-0", "wide-1", "narrow-0"])
-        button.mouseDragged(with: mouseEvent(.leftMouseDragged, point: start, in: content))
+        button.mouseDragged(with: try mouseEvent(.leftMouseDragged, point: start, in: content))
         XCTAssertEqual(content.layoutResult, original)
-        button.mouseUp(with: mouseEvent(.leftMouseUp, point: start, in: content))
+        button.mouseUp(with: try mouseEvent(.leftMouseUp, point: start, in: content))
         content.layoutSubtreeIfNeeded()
         XCTAssertEqual(moves, 0)
         XCTAssertEqual(toggles, 0)
         XCTAssertEqual(content.layoutResult, original)
     }
 
-    func testDraggingAcrossAnotherApplicationCommitsTheWholeGroupInMemberOrder() {
+    func testDraggingAcrossAnotherApplicationCommitsTheWholeGroupInMemberOrder() throws {
         let content = TaskbarContentView(frame: CGRect(x: 0, y: 0, width: 800, height: 32), popup: Popup())
         var moves: [String] = []
         var toggles = 0
         content.actions.reorder = { source, target, after in moves.append("\(source):\(target):\(after)") }
         content.actions.toggle = { _ in toggles += 1 }
         content.update(groups: twoGroups())
-        let button = content.buttonViews["window:window-0"]!
+        let button = try XCTUnwrap(content.buttonViews["window:window-0"])
         let start = CGPoint(x: button.frame.midX, y: 16)
-        let destination = CGPoint(x: content.buttonViews["window:browser-window"]!.frame.maxX - 4, y: 16)
-        button.mouseDown(with: mouseEvent(.leftMouseDown, point: start, in: content))
-        button.mouseDragged(with: mouseEvent(.leftMouseDragged, point: destination, in: content))
+        let destination = CGPoint(x: try XCTUnwrap(content.buttonViews["window:browser-window"]).frame.maxX - 4, y: 16)
+        button.mouseDown(with: try mouseEvent(.leftMouseDown, point: start, in: content))
+        button.mouseDragged(with: try mouseEvent(.leftMouseDragged, point: destination, in: content))
         XCTAssertEqual(content.layoutResult.buttons.flatMap(\.windowIDs), ["browser-window", "window-0", "window-1"])
-        XCTAssertEqual(content.buttonViews["window:window-1"]!.frame.minX - button.frame.maxX, 2)
-        button.mouseUp(with: mouseEvent(.leftMouseUp, point: destination, in: content))
+        XCTAssertEqual(try XCTUnwrap(content.buttonViews["window:window-1"]).frame.minX - button.frame.maxX, 2)
+        button.mouseUp(with: try mouseEvent(.leftMouseUp, point: destination, in: content))
         content.layoutSubtreeIfNeeded()
         XCTAssertEqual(moves, ["test.editor:test.browser:true"])
         XCTAssertEqual(toggles, 0)
@@ -1590,17 +1593,17 @@ final class TaskbarRendererTests: XCTestCase {
         let lastButton = try XCTUnwrap(content.buttonViews["window:wide-1"])
         let start = CGPoint(x: button.frame.midX, y: 16)
         let destination = CGPoint(x: lastButton.frame.maxX - 4, y: 16)
-        button.mouseDown(with: mouseEvent(.leftMouseDown, point: start, in: content))
-        button.mouseDragged(with: mouseEvent(.leftMouseDragged, point: destination, in: content))
+        button.mouseDown(with: try mouseEvent(.leftMouseDown, point: start, in: content))
+        button.mouseDragged(with: try mouseEvent(.leftMouseDragged, point: destination, in: content))
         XCTAssertEqual(content.layoutResult.buttons.map(\.id), ["window:wide-0", "window:wide-1", "group:test.narrow"])
 
-        button.mouseUp(with: mouseEvent(.leftMouseUp, point: destination, in: content))
+        button.mouseUp(with: try mouseEvent(.leftMouseUp, point: destination, in: content))
         content.layoutSubtreeIfNeeded()
         XCTAssertEqual(moves, ["test.narrow:test.wide:true"])
         XCTAssertEqual(content.layoutResult.buttons.map(\.id), ["group:test.wide", "window:narrow-0", "window:narrow-1"])
     }
 
-    func testCancellingAReorderedGroupRestoresTheOriginalOrderWithoutPersisting() {
+    func testCancellingAReorderedGroupRestoresTheOriginalOrderWithoutPersisting() throws {
         for panelHides in [false, true] {
             let content = TaskbarContentView(frame: CGRect(x: 0, y: 0, width: 800, height: 32), popup: Popup())
             var moves = 0
@@ -1608,13 +1611,13 @@ final class TaskbarRendererTests: XCTestCase {
             content.actions.reorder = { _, _, _ in moves += 1 }
             content.actions.toggle = { _ in toggles += 1 }
             content.update(groups: twoGroups())
-            let button = content.buttonViews["window:window-0"]!
+            let button = try XCTUnwrap(content.buttonViews["window:window-0"])
             let start = CGPoint(x: button.frame.midX, y: 16)
-            let destination = CGPoint(x: content.buttonViews["window:browser-window"]!.frame.maxX - 4, y: 16)
-            button.mouseDown(with: mouseEvent(.leftMouseDown, point: start, in: content))
-            button.mouseDragged(with: mouseEvent(.leftMouseDragged, point: destination, in: content))
+            let destination = CGPoint(x: try XCTUnwrap(content.buttonViews["window:browser-window"]).frame.maxX - 4, y: 16)
+            button.mouseDown(with: try mouseEvent(.leftMouseDown, point: start, in: content))
+            button.mouseDragged(with: try mouseEvent(.leftMouseDragged, point: destination, in: content))
             if panelHides { content.prepareForHiding() }
-            button.mouseUp(with: mouseEvent(.leftMouseUp, point: CGPoint(x: destination.x, y: -400), in: content))
+            button.mouseUp(with: try mouseEvent(.leftMouseUp, point: CGPoint(x: destination.x, y: -400), in: content))
             content.layoutSubtreeIfNeeded()
             XCTAssertEqual(moves, 0)
             XCTAssertEqual(toggles, 0)
@@ -1622,19 +1625,19 @@ final class TaskbarRendererTests: XCTestCase {
         }
     }
 
-    func testShrinkingTheBarDuringADragCancelsAHiddenSourceSafely() {
+    func testShrinkingTheBarDuringADragCancelsAHiddenSourceSafely() throws {
         let content = TaskbarContentView(frame: CGRect(x: 0, y: 0, width: 800, height: 32), popup: Popup())
         var moves = 0
         content.actions.reorder = { _, _, _ in moves += 1 }
         content.update(groups: twoGroups())
-        let button = content.buttonViews["window:browser-window"]!
+        let button = try XCTUnwrap(content.buttonViews["window:browser-window"])
         let start = CGPoint(x: button.frame.midX, y: 16)
-        button.mouseDown(with: mouseEvent(.leftMouseDown, point: start, in: content))
-        button.mouseDragged(with: mouseEvent(.leftMouseDragged, point: CGPoint(x: start.x + 10, y: 16), in: content))
+        button.mouseDown(with: try mouseEvent(.leftMouseDown, point: start, in: content))
+        button.mouseDragged(with: try mouseEvent(.leftMouseDragged, point: CGPoint(x: start.x + 10, y: 16), in: content))
         content.frame.size.width = 100
         content.update(groups: twoGroups())
         XCTAssertNil(content.buttonViews["window:browser-window"])
-        button.mouseUp(with: mouseEvent(.leftMouseUp, point: CGPoint(x: 30, y: 16), in: content))
+        button.mouseUp(with: try mouseEvent(.leftMouseUp, point: CGPoint(x: 30, y: 16), in: content))
         content.frame.size.width = 800
         content.update(groups: twoGroups())
         XCTAssertEqual(moves, 0)
@@ -1685,15 +1688,15 @@ final class TaskbarRendererTests: XCTestCase {
         }
     }
 
-    func testPointerPressDoesNotInventAnActiveWindow() {
+    func testPointerPressDoesNotInventAnActiveWindow() throws {
         let button = TaskbarButtonView(frame: CGRect(x: 0, y: 0, width: 140, height: 28))
         var calls = 0
         button.onClick = { calls += 1 }
         let point = CGPoint(x: 50, y: 14)
-        button.mouseDown(with: mouseEvent(.leftMouseDown, point: point, in: button))
+        button.mouseDown(with: try mouseEvent(.leftMouseDown, point: point, in: button))
         XCTAssertTrue(button.isHighlighted)
         XCTAssertEqual(calls, 0)
-        button.mouseUp(with: mouseEvent(.leftMouseUp, point: point, in: button))
+        button.mouseUp(with: try mouseEvent(.leftMouseUp, point: point, in: button))
         XCTAssertFalse(button.isHighlighted)
         XCTAssertEqual(calls, 1)
         XCTAssertEqual(button.state, .off)
@@ -1709,13 +1712,13 @@ final class TaskbarRendererTests: XCTestCase {
         XCTAssertEqual(calls, 3)
     }
 
-    func testHoverKeepsNeutralFeedbackAndPopupNotifications() async {
+    func testHoverKeepsNeutralFeedbackAndPopupNotifications() async throws {
         let button = TaskbarButtonView(frame: CGRect(x: 0, y: 0, width: 140, height: 28))
         var hovering: [Bool] = []
         button.onHover = { hovering.append($0) }
         for type: NSEvent.EventType in [.mouseEntered, .mouseExited] {
-            let event = unsafe NSEvent.enterExitEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                              windowNumber: 0, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil)!
+            let event = try XCTUnwrap(unsafe NSEvent.enterExitEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                              windowNumber: 0, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
             if type == .mouseEntered { button.mouseEntered(with: event) }
             else { button.mouseExited(with: event) }
         }
@@ -1730,25 +1733,25 @@ final class TaskbarRendererTests: XCTestCase {
         XCTAssertEqual(button.selectionView.fillColor, .unemphasizedSelectedContentBackgroundColor)
     }
 
-    func testWindowsReferenceDistinguishesHoverActiveAndHeldPress() {
+    func testWindowsReferenceDistinguishesHoverActiveAndHeldPress() throws {
         for appearance: NSAppearance.Name in [.aqua, .darkAqua] {
             let button = TaskbarButtonView(frame: CGRect(x: 0, y: 0, width: 140, height: 28))
             button.appearance = NSAppearance(named: appearance)
             button.reduceMotion = { true }
             var clicks = 0
             button.onClick = { clicks += 1 }
-            func event(_ type: NSEvent.EventType) -> NSEvent {
-                unsafe NSEvent.enterExitEvent(with: type, location: .zero, modifierFlags: [],
+            func event(_ type: NSEvent.EventType) throws -> NSEvent {
+                try XCTUnwrap(unsafe NSEvent.enterExitEvent(with: type, location: .zero, modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
-                    eventNumber: 0, trackingNumber: 0, userData: nil)!
+                    eventNumber: 0, trackingNumber: 0, userData: nil))
             }
-            button.mouseEntered(with: event(.mouseEntered))
+            button.mouseEntered(with: try event(.mouseEntered))
             let hoverFill = button.selectionView.alphaValue
             let hoverBorder = button.selectionView.borderColor.alphaComponent
             XCTAssertGreaterThan(hoverFill, 0)
             XCTAssertEqual(button.selectionView.borderWidth, 1)
             XCTAssertEqual(button.indicator.frame.width, 4)
-            button.mouseExited(with: event(.mouseExited))
+            button.mouseExited(with: try event(.mouseExited))
             XCTAssertEqual(button.selectionView.alphaValue, 0)
             button.isActiveWindow = true
             let activeFill = button.selectionView.alphaValue
@@ -1756,11 +1759,11 @@ final class TaskbarRendererTests: XCTestCase {
             XCTAssertEqual(hoverFill, activeFill)
             XCTAssertGreaterThan(activeBorder, hoverBorder)
             XCTAssertEqual(button.indicator.frame.width, 11)
-            button.mouseEntered(with: event(.mouseEntered))
+            button.mouseEntered(with: try event(.mouseEntered))
             let activeHoverFill = button.selectionView.alphaValue
             XCTAssertGreaterThan(activeHoverFill, activeFill)
             XCTAssertLessThan(button.selectionView.borderColor.alphaComponent, activeBorder)
-            button.mouseDown(with: mouseEvent(.leftMouseDown, point: CGPoint(x: 50, y: 14), in: button))
+            button.mouseDown(with: try mouseEvent(.leftMouseDown, point: CGPoint(x: 50, y: 14), in: button))
             XCTAssertLessThan(button.selectionView.alphaValue, activeFill)
             XCTAssertEqual(button.selectionView.borderColor.alphaComponent, 0)
             XCTAssertEqual(clicks, 0)
@@ -1770,7 +1773,7 @@ final class TaskbarRendererTests: XCTestCase {
             button.isActiveWindow = false
             XCTAssertEqual(button.selectionView.alphaValue, hoverFill)
             XCTAssertEqual(button.selectionView.borderColor.alphaComponent, hoverBorder)
-            button.mouseExited(with: event(.mouseExited))
+            button.mouseExited(with: try event(.mouseExited))
             XCTAssertEqual(button.selectionView.alphaValue, 0)
         }
     }
@@ -2214,7 +2217,7 @@ final class TaskbarRendererTests: XCTestCase {
                 if let paths {
                     let directory = URL(fileURLWithPath: paths, isDirectory: true)
                     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                    try bitmap.representation(using: .png, properties: [:])!.write(to: directory.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png"))
+                    try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: directory.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png"))
                 }
                 if let paths {
                     let directory = URL(fileURLWithPath: paths, isDirectory: true)
@@ -2228,14 +2231,14 @@ final class TaskbarRendererTests: XCTestCase {
                             button.displayIfNeeded()
                         }
                     }
-                    let image = unsafe NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(width * 2), pixelsHigh: 64,
+                    let image = try XCTUnwrap(unsafe NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(width * 2), pixelsHigh: 64,
                                                  bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                                                 colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-                    let context = NSGraphicsContext(bitmapImageRep: image)!.cgContext
+                                                 colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+                    let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: image)).cgContext
                     context.translateBy(x: 0, y: 64)
                     context.scaleBy(x: 2, y: -2)
                     content.layer?.render(in: context)
-                    try image.representation(using: .png, properties: [:])!.write(to: directory.appendingPathComponent("buttons-\(name)-\(dark ? "dark" : "light").png"))
+                    try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: directory.appendingPathComponent("buttons-\(name)-\(dark ? "dark" : "light").png"))
                 }
                 view.taskbarContent.dismissPopups()
             }

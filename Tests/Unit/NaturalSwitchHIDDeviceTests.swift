@@ -144,7 +144,7 @@ final class NaturalSwitchDeviceMonitorTests: XCTestCase {
 
 @MainActor
 @safe private final class NotificationFixture {
-    let port = unsafe OpaquePointer(bitPattern: 1)!
+    let port: OpaquePointer
     let source: CFRunLoopSource
     var sourceReads = 0
     var sourceAvailable = true
@@ -157,6 +157,7 @@ final class NaturalSwitchDeviceMonitorTests: XCTestCase {
     private var context: UnsafeMutableRawPointer?
 
     init() throws {
+        unsafe port = try XCTUnwrap(OpaquePointer(bitPattern: 1))
         var sourceContext = unsafe CFRunLoopSourceContext()
         unsafe sourceContext.perform = { _ in }
         source = unsafe try XCTUnwrap(CFRunLoopSourceCreate(nil, 0, &sourceContext))

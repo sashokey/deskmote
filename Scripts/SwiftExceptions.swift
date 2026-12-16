@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SwiftParser
 import SwiftSyntax
@@ -52,6 +53,8 @@ private final class ExceptionVisitor: SyntaxVisitor {
     let path: String
     let locations: SourceLocationConverter
     var remaining: Set<String>
+    private var operations: [String] = []
+    private var lines: [Int] = []
 
     init(path: String, tree: SourceFileSyntax) {
         self.path = path
@@ -61,11 +64,30 @@ private final class ExceptionVisitor: SyntaxVisitor {
     }
 
     override func visit(_ token: TokenSyntax) -> SyntaxVisitorContinueKind {
+        if token.tokenKind == .exclamationMark, let operation = token.parent {
+            switch operation.kind {
+            case .forceUnwrapExpr, .implicitlyUnwrappedOptionalType:
+                check("forced optional", at: operation)
+            case .tryExpr, .asExpr, .unresolvedAsExpr, .initializerDecl:
+                check("forced conversion or initialization", at: operation)
+            default: break
+            }
+        }
         if token.text == "Any" {
             switch token.tokenKind {
             case .keyword, .identifier: check("Any", at: Syntax(token))
             default: break
             }
+        }
+        return .visitChildren
+    }
+
+    override func visit(_ node: UnsafeExprSyntax) -> SyntaxVisitorContinueKind {
+        let expression = Syntax(node)
+        if let parent = expression.parent?.parent, parent.is(SequenceExprSyntax.self) {
+            record(parent)
+        } else {
+            record(expression)
         }
         return .visitChildren
     }
@@ -93,7 +115,7 @@ private final class ExceptionVisitor: SyntaxVisitor {
         return .visitChildren
     }
 
-    private func check(_ exception: String, at node: Syntax) {
+    private func scope(of node: Syntax) -> String {
         var scope: [String] = []
         var parent = node.parent
         while let current = parent {
@@ -113,17 +135,48 @@ private final class ExceptionVisitor: SyntaxVisitor {
             }
             parent = current.parent
         }
-        let entry = exception + " " + scope.reversed().joined(separator: ".")
+        return scope.reversed().joined(separator: ".")
+    }
+
+    private func check(_ exception: String, at node: Syntax) {
+        let entry = exception + " " + scope(of: node)
         if remaining.remove(entry) == nil {
             let line = locations.location(for: node.positionAfterSkippingLeadingTrivia).line
             print("\(path):\(line): unreviewed \(entry)")
+        } else if exception == "@safe" || exception == "@unchecked Sendable" {
+            var declaration = node
+            while let parent = declaration.parent, !declaration.is(DeclSyntax.self) {
+                declaration = parent
+            }
+            record(declaration)
+        }
+    }
+
+    private func record(_ node: Syntax) {
+        let tokens = node.tokens(viewMode: .sourceAccurate).map { "\($0.text.utf8.count):\($0.text)" }
+        operations.append("\(node.kind) \(scope(of: node)) \(tokens.joined())")
+        lines.append(locations.location(for: node.positionAfterSkippingLeadingTrivia).line)
+    }
+
+    func verifyReview() throws {
+        guard !operations.isEmpty || reviewedOperations[path] != nil else { return }
+        let data = try JSONEncoder().encode(operations)
+        let digest = Data(SHA256.hash(data: data)).base64EncodedString()
+        if reviewedOperations[path] != digest {
+            print("\(path): unreviewed safety operations at lines \(lines), SHA256 \(digest)")
         }
     }
 }
 
+private let manifest = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("SwiftSafety.json")
+private let reviewedOperations = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: manifest))
+
 for path in CommandLine.arguments.dropFirst() {
     let source = try String(contentsOfFile: path, encoding: .utf8)
-    guard ["unchecked", "nonisolated", "preconcurrency", "diagnose", "Any", "safe"].contains(where: source.contains) else { continue }
+    guard reviewedOperations[path] != nil ||
+        ["!", "unchecked", "nonisolated", "preconcurrency", "diagnose", "Any", "safe"].contains(where: source.contains) else { continue }
     let tree = Parser.parse(source: source)
-    ExceptionVisitor(path: path, tree: tree).walk(tree)
+    let visitor = ExceptionVisitor(path: path, tree: tree)
+    visitor.walk(tree)
+    try visitor.verifyReview()
 }

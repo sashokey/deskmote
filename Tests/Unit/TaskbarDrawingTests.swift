@@ -31,30 +31,30 @@ final class TaskbarDrawingTests: XCTestCase {
         return image
     }
 
-    private func difference(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep, x: Int, y: Int) -> CGFloat {
-        let lhs = a.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
-        let rhs = b.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
+    private func difference(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep, x: Int, y: Int) throws -> CGFloat {
+        let lhs = try XCTUnwrap(a.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
+        let rhs = try XCTUnwrap(b.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
         return max(abs(lhs.redComponent - rhs.redComponent), abs(lhs.greenComponent - rhs.greenComponent),
                    abs(lhs.blueComponent - rhs.blueComponent))
     }
 
     private func changedPixels(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep,
-                               region: CGRect, scale: CGFloat) -> [CGPoint] {
+                               region: CGRect, scale: CGFloat) throws -> [CGPoint] {
         var points: [CGPoint] = []
         for y in Int(region.minY * scale)..<Int(region.maxY * scale) {
             for x in Int(region.minX * scale)..<Int(region.maxX * scale) {
-                if difference(a, b, x: x, y: y) > 0.03 { points.append(CGPoint(x: x, y: y)) }
+                if try difference(a, b, x: x, y: y) > 0.03 { points.append(CGPoint(x: x, y: y)) }
             }
         }
         return points
     }
 
-    private func borderContrast(_ image: NSBitmapImageRep) -> CGFloat {
+    private func borderContrast(_ image: NSBitmapImageRep) throws -> CGFloat {
         var contrast: CGFloat = 0
         for x in 40..<240 {
-            let interior = image.colorAt(x: x, y: 8)!.usingColorSpace(.deviceRGB)!
+            let interior = try XCTUnwrap(image.colorAt(x: x, y: 8)?.usingColorSpace(.deviceRGB))
             for y in 0..<4 {
-                let edge = image.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
+                let edge = try XCTUnwrap(image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
                 contrast += abs(edge.redComponent - interior.redComponent)
                     + abs(edge.greenComponent - interior.greenComponent)
                     + abs(edge.blueComponent - interior.blueComponent)
@@ -107,7 +107,7 @@ final class TaskbarDrawingTests: XCTestCase {
                     XCTAssertEqual(view.titleLabel.alignmentRect(forFrame: view.titleLabel.frame),
                                    reference.titleLabel.alignmentRect(forFrame: reference.titleLabel.frame),
                                    "Caption geometry changed for \(separator.debugDescription)")
-                    XCTAssertTrue(changedPixels(expected, actual, region: view.bounds, scale: scale).isEmpty,
+                    XCTAssertTrue(try changedPixels(expected, actual, region: view.bounds, scale: scale).isEmpty,
                                   "Caption must render on one baseline for \(separator.debugDescription), dark=\(dark), scale=\(scale)")
                     XCTAssertEqual(view.title, rawTitle)
                     XCTAssertEqual(view.accessibilityLabel(), rawTitle)
@@ -189,9 +189,9 @@ final class TaskbarDrawingTests: XCTestCase {
                     let expected = try render(reference, scale: scale)
                     let actual = try render(view, scale: scale)
                     XCTAssertEqual(view.convertToBacking(CGRect(x: 0, y: 0, width: 1, height: 1)).width, scale)
-                    XCTAssertFalse(changedPixels(try render(CaptionAlignmentReferenceView(frame: view.frame), scale: scale),
+                    XCTAssertFalse(try changedPixels(try render(CaptionAlignmentReferenceView(frame: view.frame), scale: scale),
                                                 expected, region: CGRect(x: 28, y: 0, width: 104, height: 28), scale: scale).isEmpty)
-                    XCTAssertTrue(changedPixels(expected, actual,
+                    XCTAssertTrue(try changedPixels(expected, actual,
                         region: CGRect(x: 28, y: 0, width: 104, height: 28), scale: scale).isEmpty,
                         "Native centered caption differs: title=\(title.debugDescription), dark=\(dark), scale=\(scale), expected=\(label.alignmentRect(forFrame: label.frame)), actual=\(view.titleLabel.alignmentRect(forFrame: view.titleLabel.frame))")
                 }
@@ -208,9 +208,9 @@ final class TaskbarDrawingTests: XCTestCase {
                 view.title = "DeskMote"
                 view.image = NSImage(systemSymbolName: "doc.text.fill", accessibilityDescription: nil)
                 let populated = try render(view, scale: scale)
-                XCTAssertGreaterThan(changedPixels(empty, populated, region: CGRect(x: 6, y: 6, width: 16, height: 16), scale: scale).count,
+                XCTAssertGreaterThan(try changedPixels(empty, populated, region: CGRect(x: 6, y: 6, width: 16, height: 16), scale: scale).count,
                                      Int(20 * scale * scale))
-                XCTAssertGreaterThan(changedPixels(empty, populated, region: CGRect(x: 28, y: 4, width: 104, height: 20), scale: scale).count,
+                XCTAssertGreaterThan(try changedPixels(empty, populated, region: CGRect(x: 28, y: 4, width: 104, height: 20), scale: scale).count,
                                      Int(30 * scale * scale))
             }
         }
@@ -237,12 +237,12 @@ final class TaskbarDrawingTests: XCTestCase {
                     }
                     let original = try render(reference, scale: scale)
                     let enlarged = try render(extended, scale: scale)
-                    XCTAssertTrue(changedPixels(original, enlarged, region: reference.bounds, scale: scale).isEmpty,
+                    XCTAssertTrue(try changedPixels(original, enlarged, region: reference.bounds, scale: scale).isEmpty,
                                   "Visible geometry changed for dark=\(dark), scale=\(scale), state=\(state)")
                     let empty = NSView(frame: extended.bounds)
                     empty.wantsLayer = true
                     let background = try render(empty, scale: scale)
-                    XCTAssertTrue(changedPixels(background, enlarged,
+                    XCTAssertTrue(try changedPixels(background, enlarged,
                         region: CGRect(x: 0, y: 28, width: 140, height: 2), scale: scale).isEmpty)
                 }
             }
@@ -274,7 +274,7 @@ final class TaskbarDrawingTests: XCTestCase {
                 for region in [CGRect(x: 8, y: 12, width: 16, height: 16),
                                CGRect(x: 32, y: 12, width: 148, height: 20),
                                CGRect(x: 180, y: 4, width: 32, height: 32)] {
-                    XCTAssertGreaterThan(changedPixels(empty, populated, region: region, scale: scale).count, Int(8 * scale * scale))
+                    XCTAssertGreaterThan(try changedPixels(empty, populated, region: region, scale: scale).count, Int(8 * scale * scale))
                 }
             }
         }
@@ -309,8 +309,8 @@ final class TaskbarDrawingTests: XCTestCase {
                     view.iconView.isHidden = true
                     view.indicator.isHidden = false
                     let indicator = try render(view, scale: scale)
-                    let iconPoints = changedPixels(empty, icon, region: view.bounds, scale: scale)
-                    let indicatorPoints = changedPixels(empty, indicator, region: view.bounds, scale: scale)
+                    let iconPoints = try changedPixels(empty, icon, region: view.bounds, scale: scale)
+                    let indicatorPoints = try changedPixels(empty, indicator, region: view.bounds, scale: scale)
                     let iconCenter = (try XCTUnwrap(iconPoints.map(\.x).min()) + XCTUnwrap(iconPoints.map(\.x).max()) + 1) / 2
                     let indicatorCenter = (try XCTUnwrap(indicatorPoints.map(\.x).min()) + XCTUnwrap(indicatorPoints.map(\.x).max()) + 1) / 2
                     XCTAssertEqual(indicatorCenter, iconCenter, accuracy: 0.000_001,
@@ -331,7 +331,7 @@ final class TaskbarDrawingTests: XCTestCase {
                     let without = try render(view, scale: scale)
                     view.indicator.isHidden = false
                     let with = try render(view, scale: scale)
-                    let points = changedPixels(without, with, region: view.bounds, scale: scale)
+                    let points = try changedPixels(without, with, region: view.bounds, scale: scale)
                     let minX = try XCTUnwrap(points.map(\.x).min())
                     let maxX = try XCTUnwrap(points.map(\.x).max())
                     let minY = try XCTUnwrap(points.map(\.y).min())
@@ -360,16 +360,16 @@ final class TaskbarDrawingTests: XCTestCase {
             view.isActiveWindow = true
             let active = try render(view, scale: 2)
             let border = CGRect(x: 20, y: 0, width: 100, height: 2)
-            let hoverContrast = changedPixels(normal, hover, region: border, scale: 2).count
-            let activeContrast = changedPixels(normal, active, region: border, scale: 2).count
+            let hoverContrast = try changedPixels(normal, hover, region: border, scale: 2).count
+            let activeContrast = try changedPixels(normal, active, region: border, scale: 2).count
             XCTAssertGreaterThan(hoverContrast, 0)
             XCTAssertGreaterThanOrEqual(activeContrast, hoverContrast)
-            XCTAssertGreaterThan(borderContrast(active), borderContrast(hover))
+            XCTAssertGreaterThan(try borderContrast(active), try borderContrast(hover))
             view.mouseDown(with: try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown,
                 location: CGPoint(x: 50, y: 14), modifierFlags: [], timestamp: 0, windowNumber: 0,
                 context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
             let pressed = try render(view, scale: 2)
-            XCTAssertGreaterThan(changedPixels(active, pressed, region: CGRect(x: 30, y: 4, width: 100, height: 18), scale: 2).count, 100)
+            XCTAssertGreaterThan(try changedPixels(active, pressed, region: CGRect(x: 30, y: 4, width: 100, height: 18), scale: 2).count, 100)
             view.cancelPendingPress()
         }
     }

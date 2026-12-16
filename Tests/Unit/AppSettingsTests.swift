@@ -326,7 +326,7 @@ final class StatusMenuControllerTests: XCTestCase {
     func testModuleMenuContainsOnlyThePopulatedInputSection() throws {
         let item = StatusItem()
         let suite = "DeskMote.ModuleMenuTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
         var starts = 0
         var stops = 0
@@ -355,9 +355,9 @@ final class StatusMenuControllerTests: XCTestCase {
         withExtendedLifetime(controller) {}
     }
 
-    func testDeniedPermissionDoesNotPersistAndSuccessfulActivationRestoresOnNextLaunch() {
+    func testDeniedPermissionDoesNotPersistAndSuccessfulActivationRestoresOnNextLaunch() throws {
         let suite = "DeskMote.ModuleToggleTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
         var access = false
         var attempts: [Bool] = []
@@ -457,9 +457,9 @@ final class StatusMenuControllerTests: XCTestCase {
         XCTAssertEqual(stops, 2)
     }
 
-    func testFnCommandRestoresSilentlyOnceTheAppIsReady() {
+    func testFnCommandRestoresSilentlyOnceTheAppIsReady() throws {
         let suite = "DeskMote.FnCommandRestoreTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
         defaults.set(true, forKey: "deskmote.module.fn-command")
         var appReady = false
@@ -485,9 +485,9 @@ final class StatusMenuControllerTests: XCTestCase {
         XCTAssertEqual(starts, [false])
     }
 
-    func testUnavailableRestoredModuleStartsOnTheNextSelection() {
+    func testUnavailableRestoredModuleStartsOnTheNextSelection() throws {
         let suite = "DeskMote.ModuleRestoreTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
         defaults.set(true, forKey: "deskmote.module.test-restore")
         var starts: [Bool] = []
@@ -505,7 +505,7 @@ final class StatusMenuControllerTests: XCTestCase {
     func testReportedModuleFailureClearsTheMenuAndTheNextSelectionStartsIt() throws {
         let item = StatusItem()
         let suite = "DeskMote.ModuleFailureTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
         var starts = 0
         let input = DeskMoteModuleToggle(id: "test-failure", title: "Input", defaults: defaults, start: { _ in

@@ -134,10 +134,10 @@ final class TaskbarPresentationTests: XCTestCase {
         XCTAssertEqual(TaskbarContextMenuModel.actions(button: layout, group: group), [.closeWindows(["a", "b"]), .quitApplication])
     }
 
-    func testWindowsOnOtherSpacesAreExcludedFromCombinedGroupsAndCloseActions() {
+    func testWindowsOnOtherSpacesAreExcludedFromCombinedGroupsAndCloseActions() throws {
         let items = [item("a"), item("b", status: .minimized), item("fullscreen")]
         let spaces = WindowSpaceSnapshot(layouts: ["left": SpaceLayoutSnapshot(orderedSpaceIDs: [1, 2], fullscreenSpaceIDs: [2], currentSpaceID: 1)],
-            memberships: Dictionary(uniqueKeysWithValues: items.map { ($0.spaceIdentity!, Set([$0.id == "fullscreen" ? 2 : 1])) }))
+            memberships: Dictionary(uniqueKeysWithValues: try items.map { (try XCTUnwrap($0.spaceIdentity), Set([$0.id == "fullscreen" ? 2 : 1])) }))
         let result = TaskbarPresentation.groups(items: items, order: items.map(\.id),
             filter: StripDisplayFilter(scope: "left", connectedUUIDs: ["left"], primaryUUID: "left"),
             activeItemID: nil, spaces: spaces, appName: { $0.appID })

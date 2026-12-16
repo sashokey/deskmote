@@ -101,22 +101,22 @@ final class CGWindowSnapshotTests: XCTestCase {
         return row
     }
 
-    func testSignedWindowNumberPreservesTheNativeBitPattern() {
-        let normal = windowInfo(id: Int(Int32.min), layer: 0, isOnScreen: true, pid: 100)
-        let lower = windowInfo(id: Int(Int32.min) + 1, layer: -1, isOnScreen: true, pid: 200)
-        let invalid = windowInfo(id: Int(UInt32.max) + 1, layer: 0, isOnScreen: true, pid: 100)
+    func testSignedWindowNumberPreservesTheNativeBitPattern() throws {
+        let normal = try windowInfo(id: Int(Int32.min), layer: 0, isOnScreen: true, pid: 100)
+        let lower = try windowInfo(id: Int(Int32.min) + 1, layer: -1, isOnScreen: true, pid: 200)
+        let invalid = try windowInfo(id: Int(UInt32.max) + 1, layer: 0, isOnScreen: true, pid: 100)
         let snapshot = AppTrackerCGWindowSnapshot.parse([normal, lower, invalid])
         XCTAssertEqual(snapshot.allWindowIDs, [0x80000000])
         XCTAssertEqual(snapshot.windowIDsByPID[100], [0x80000000])
         XCTAssertEqual(snapshot.belowNormalLayerWindowIDs, [0x80000001])
     }
 
-    func testNativeRootEvidenceRequiresSameOwnerNormalLayerAndKnownParent() {
+    func testNativeRootEvidenceRequiresSameOwnerNormalLayerAndKnownParent() throws {
         let snapshot = AppTrackerCGWindowSnapshot.parse([
-            windowInfo(id: 11, layer: 0, isOnScreen: true, pid: 100),
-            windowInfo(id: 12, layer: 0, isOnScreen: true, pid: 100),
-            windowInfo(id: 13, layer: 0, isOnScreen: true, pid: 100),
-            windowInfo(id: 14, layer: 3, isOnScreen: true, pid: 100)
+            try windowInfo(id: 11, layer: 0, isOnScreen: true, pid: 100),
+            try windowInfo(id: 12, layer: 0, isOnScreen: true, pid: 100),
+            try windowInfo(id: 13, layer: 0, isOnScreen: true, pid: 100),
+            try windowInfo(id: 14, layer: 3, isOnScreen: true, pid: 100)
         ], parentWindowIDs: [11: 0, 12: 11, 14: 0, 99: 0])
         XCTAssertTrue(snapshot.isNormalRoot(windowID: 11, pid: 100))
         XCTAssertFalse(snapshot.isNormalRoot(windowID: 11, pid: 200))
@@ -127,24 +127,24 @@ final class CGWindowSnapshotTests: XCTestCase {
         XCTAssertFalse(AppTrackerCGWindowSnapshot.failed.isNormalRoot(windowID: 11, pid: 100))
     }
 
-    func testParseSeparatesAllAndOnScreenLayerZeroWindows() {
+    func testParseSeparatesAllAndOnScreenLayerZeroWindows() throws {
         let snapshot = AppTrackerCGWindowSnapshot.parse([
-            windowInfo(id: 11, layer: 0, isOnScreen: true, pid: 100),
-            windowInfo(id: 12, layer: 0, isOnScreen: false, pid: 100),
-            windowInfo(id: 13, layer: 1, isOnScreen: true, pid: 100),
+            try windowInfo(id: 11, layer: 0, isOnScreen: true, pid: 100),
+            try windowInfo(id: 12, layer: 0, isOnScreen: false, pid: 100),
+            try windowInfo(id: 13, layer: 1, isOnScreen: true, pid: 100),
         ])
 
         XCTAssertEqual(snapshot.allWindowIDs, [11, 12])
         XCTAssertEqual(snapshot.onScreenWindowIDs, [11])
     }
 
-    func testParseGroupsLayerZeroWindowsByOwnerPID() {
+    func testParseGroupsLayerZeroWindowsByOwnerPID() throws {
         let snapshot = AppTrackerCGWindowSnapshot.parse([
-            windowInfo(id: 11, layer: 0, isOnScreen: true, pid: 100),
-            windowInfo(id: 12, layer: 0, isOnScreen: false, pid: 100),
-            windowInfo(id: 21, layer: 0, isOnScreen: false, pid: 200),
-            windowInfo(id: 22, layer: 1, isOnScreen: true, pid: 200),
-            windowInfo(id: 31, layer: 0, isOnScreen: false, pid: nil),
+            try windowInfo(id: 11, layer: 0, isOnScreen: true, pid: 100),
+            try windowInfo(id: 12, layer: 0, isOnScreen: false, pid: 100),
+            try windowInfo(id: 21, layer: 0, isOnScreen: false, pid: 200),
+            try windowInfo(id: 22, layer: 1, isOnScreen: true, pid: 200),
+            try windowInfo(id: 31, layer: 0, isOnScreen: false, pid: nil),
         ])
 
         XCTAssertEqual(snapshot.windowIDsByPID[100], [11, 12])
@@ -152,43 +152,43 @@ final class CGWindowSnapshotTests: XCTestCase {
         XCTAssertEqual(snapshot.allWindowIDs, [11, 12, 21, 31])
     }
 
-    func testParseCapturesAlphaByLayerZeroWindowID() {
+    func testParseCapturesAlphaByLayerZeroWindowID() throws {
         let snapshot = AppTrackerCGWindowSnapshot.parse([
-            windowInfo(id: 11, layer: 0, isOnScreen: true, pid: 100, alpha: 1),
-            windowInfo(id: 12, layer: 0, isOnScreen: false, pid: 100, alpha: 0),
-            windowInfo(id: 13, layer: 0, isOnScreen: false, pid: 100, alpha: nil),
-            windowInfo(id: 14, layer: 1, isOnScreen: true, pid: 100, alpha: 0.5),
+            try windowInfo(id: 11, layer: 0, isOnScreen: true, pid: 100, alpha: 1),
+            try windowInfo(id: 12, layer: 0, isOnScreen: false, pid: 100, alpha: 0),
+            try windowInfo(id: 13, layer: 0, isOnScreen: false, pid: 100, alpha: nil),
+            try windowInfo(id: 14, layer: 1, isOnScreen: true, pid: 100, alpha: 0.5),
         ])
 
         XCTAssertEqual(snapshot.alphaByWindowID, [11: 1, 12: 0])
     }
 
-    func testParseCapturesBoundsByLayerZeroWindowID() {
+    func testParseCapturesBoundsByLayerZeroWindowID() throws {
         let rect = CGRect(x: 1200, y: 40, width: 800, height: 600)
         let snapshot = AppTrackerCGWindowSnapshot.parse([
-            windowInfo(id: 11, layer: 0, isOnScreen: true, pid: 100, bounds: rect),
-            windowInfo(id: 12, layer: 0, isOnScreen: false, pid: 100, bounds: nil),
-            windowInfo(id: 13, layer: 1, isOnScreen: true, pid: 100, bounds: rect),
+            try windowInfo(id: 11, layer: 0, isOnScreen: true, pid: 100, bounds: rect),
+            try windowInfo(id: 12, layer: 0, isOnScreen: false, pid: 100, bounds: nil),
+            try windowInfo(id: 13, layer: 1, isOnScreen: true, pid: 100, bounds: rect),
         ])
 
         XCTAssertEqual(snapshot.boundsByWindowID, [11: rect])
         XCTAssertTrue(AppTrackerCGWindowSnapshot.failed.boundsByWindowID.isEmpty)
     }
 
-    func testParseTreatsMissingOnScreenFlagAsNotOnScreen() {
+    func testParseTreatsMissingOnScreenFlagAsNotOnScreen() throws {
         let snapshot = AppTrackerCGWindowSnapshot.parse([
-            windowInfo(id: 21, layer: 0, isOnScreen: nil, pid: 100),
+            try windowInfo(id: 21, layer: 0, isOnScreen: nil, pid: 100),
         ])
 
         XCTAssertEqual(snapshot.allWindowIDs, [21])
         XCTAssertTrue(snapshot.onScreenWindowIDs.isEmpty)
     }
 
-    func testExactCaptureUsesExplicitVisibilityWithoutAnOnScreenList() {
+    func testExactCaptureUsesExplicitVisibilityWithoutAnOnScreenList() throws {
         let rect = CGRect(x: 1200, y: 40, width: 800, height: 600)
-        let current = windowInfo(id: 11, layer: 0, isOnScreen: true, pid: 100, bounds: rect)
+        let current = try windowInfo(id: 11, layer: 0, isOnScreen: true, pid: 100, bounds: rect)
         for flag in [false, true] {
-            let exact = windowInfo(id: 11, layer: 0, isOnScreen: flag, pid: 100, bounds: rect)
+            let exact = try windowInfo(id: 11, layer: 0, isOnScreen: flag, pid: 100, bounds: rect)
             let system = ExactSnapshotSystem(descriptions: [exact], onScreenDescriptions: [current])
             let snapshot = AppTrackerCGWindowSnapshot.capture(windowID: 11, system: system)
             XCTAssertEqual(snapshot.onScreenWindowIDs, flag ? [11] : [])
@@ -198,12 +198,12 @@ final class CGWindowSnapshotTests: XCTestCase {
         }
     }
 
-    func testExactCaptureUsesTheMatchingOnScreenRecordWhenVisibilityIsOmitted() {
+    func testExactCaptureUsesTheMatchingOnScreenRecordWhenVisibilityIsOmitted() throws {
         let oldBounds = CGRect(x: 120, y: 40, width: 800, height: 600)
         let newBounds = CGRect(x: 1200, y: 40, width: 800, height: 600)
-        let old = windowInfo(id: 11, layer: 0, isOnScreen: nil, pid: 100, alpha: 0.5, bounds: oldBounds)
-        let unrelated = windowInfo(id: 22, layer: 0, isOnScreen: nil, pid: 100, bounds: oldBounds)
-        let current = windowInfo(id: 11, layer: 0, isOnScreen: nil, pid: 100, alpha: 1, bounds: newBounds)
+        let old = try windowInfo(id: 11, layer: 0, isOnScreen: nil, pid: 100, alpha: 0.5, bounds: oldBounds)
+        let unrelated = try windowInfo(id: 22, layer: 0, isOnScreen: nil, pid: 100, bounds: oldBounds)
+        let current = try windowInfo(id: 11, layer: 0, isOnScreen: nil, pid: 100, alpha: 1, bounds: newBounds)
         let system = ExactSnapshotSystem(descriptions: [old], onScreenDescriptions: [unrelated, current])
 
         let snapshot = AppTrackerCGWindowSnapshot.capture(windowID: 11, system: system)
@@ -216,19 +216,19 @@ final class CGWindowSnapshotTests: XCTestCase {
         XCTAssertEqual(snapshot.alphaByWindowID, [11: 1])
     }
 
-    func testExactCaptureDoesNotConfirmAbsentReusedOrIneligibleOnScreenRecords() {
+    func testExactCaptureDoesNotConfirmAbsentReusedOrIneligibleOnScreenRecords() throws {
         let bounds = CGRect(x: 1200, y: 40, width: 800, height: 600)
-        let old = windowInfo(id: 11, layer: 0, isOnScreen: nil, pid: 100, bounds: bounds)
-        let current = windowInfo(id: 11, layer: 0, isOnScreen: nil, pid: 100, bounds: bounds)
-        let reused = windowInfo(id: 11, layer: 0, isOnScreen: nil, pid: 200, bounds: bounds)
+        let old = try windowInfo(id: 11, layer: 0, isOnScreen: nil, pid: 100, bounds: bounds)
+        let current = try windowInfo(id: 11, layer: 0, isOnScreen: nil, pid: 100, bounds: bounds)
+        let reused = try windowInfo(id: 11, layer: 0, isOnScreen: nil, pid: 200, bounds: bounds)
         let candidates: [[WindowDescription]?] = [
             nil,
             [],
-            [windowInfo(id: 22, layer: 0, isOnScreen: nil, pid: 100, bounds: bounds)],
+            [try windowInfo(id: 22, layer: 0, isOnScreen: nil, pid: 100, bounds: bounds)],
             [reused],
             [current, reused],
-            [windowInfo(id: 11, layer: 1, isOnScreen: nil, pid: 100, bounds: bounds)],
-            [windowInfo(id: 11, layer: 0, isOnScreen: false, pid: 100, bounds: bounds)],
+            [try windowInfo(id: 11, layer: 1, isOnScreen: nil, pid: 100, bounds: bounds)],
+            [try windowInfo(id: 11, layer: 0, isOnScreen: false, pid: 100, bounds: bounds)],
         ]
         for records in candidates {
             let system = ExactSnapshotSystem(descriptions: [old], onScreenDescriptions: records)
@@ -257,10 +257,10 @@ final class CGWindowSnapshotTests: XCTestCase {
         XCTAssertEqual(AppTrackerCGWindowSnapshot.parse([]), empty)
     }
 
-    func testParseNeverMarksCaptureFailed() {
+    func testParseNeverMarksCaptureFailed() throws {
         XCTAssertFalse(AppTrackerCGWindowSnapshot.parse([]).captureFailed)
         XCTAssertFalse(AppTrackerCGWindowSnapshot.parse([
-            windowInfo(id: 11, layer: 0, isOnScreen: true, pid: 100),
+            try windowInfo(id: 11, layer: 0, isOnScreen: true, pid: 100),
         ]).captureFailed)
     }
 
@@ -273,12 +273,12 @@ final class CGWindowSnapshotTests: XCTestCase {
         XCTAssertTrue(failed.alphaByWindowID.isEmpty)
     }
 
-    func testParseCollectsBelowNormalLayerWindowIDsSeparately() {
+    func testParseCollectsBelowNormalLayerWindowIDsSeparately() throws {
         let rect = CGRect(x: 16, y: 30, width: 344, height: 359)
         let snapshot = AppTrackerCGWindowSnapshot.parse([
-            windowInfo(id: 11, layer: 0, isOnScreen: true, pid: 100, alpha: 1, bounds: rect),
-            windowInfo(id: 12, layer: -20, isOnScreen: true, pid: 100, alpha: 1, bounds: rect),
-            windowInfo(id: 13, layer: 3, isOnScreen: true, pid: 100, alpha: 1, bounds: rect),
+            try windowInfo(id: 11, layer: 0, isOnScreen: true, pid: 100, alpha: 1, bounds: rect),
+            try windowInfo(id: 12, layer: -20, isOnScreen: true, pid: 100, alpha: 1, bounds: rect),
+            try windowInfo(id: 13, layer: 3, isOnScreen: true, pid: 100, alpha: 1, bounds: rect),
         ])
 
         XCTAssertEqual(snapshot.belowNormalLayerWindowIDs, [12])
@@ -301,7 +301,7 @@ final class CGWindowSnapshotTests: XCTestCase {
         pid: Int?,
         alpha: Double? = nil,
         bounds: CGRect? = nil
-    ) -> WindowDescription {
+    ) throws -> WindowDescription {
         let row = NSMutableDictionary()
         row[kCGWindowNumber] = id
         row[kCGWindowLayer] = layer
@@ -309,7 +309,7 @@ final class CGWindowSnapshotTests: XCTestCase {
         row[kCGWindowOwnerPID] = pid
         row[kCGWindowAlpha] = alpha
         row[kCGWindowBounds] = bounds?.dictionaryRepresentation
-        return WindowDescription.decode([row] as CFArray)![0]
+        return try XCTUnwrap(WindowDescription.decode([row] as CFArray)?.first)
     }
 }
 

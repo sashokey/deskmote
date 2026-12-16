@@ -693,7 +693,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
         return DockSnapshot(windows: Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) }), orderedWindowIDs: records.map(\.id))
     }
 
-    func testSpaceNotificationsRefreshPresentationWithoutLosingInventoryOrManualOrder() async {
+    func testSpaceNotificationsRefreshPresentationWithoutLosingInventoryOrManualOrder() async throws {
         let fixture = SpaceInventory(inventory())
         let runtime = AppRuntime(tracker: fixture)
         let center = NotificationCenter()
@@ -703,7 +703,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
                 memberships: Dictionary(uniqueKeysWithValues: requests.map { ($0.identity, Set([Int($0.identity.windowID)])) }))
         }, notifications: center)
         let domain = "DeskMote.SpaceTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: domain)!
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
         let ordering = StripOrderStore(defaults: defaults)
         let orderObservation = ordering.trackInventory(snapshots: runtime.$snapshot.eraseToAnyPublisher(),
@@ -1132,7 +1132,7 @@ final class TaskbarSpaceStoreTests: XCTestCase {
                 requests.map { ($0.identity, $0.identity.windowID == 1 ? space : Set([1])) }))
         }, notifications: NotificationCenter())
         let domain = "DeskMote.DisplayTransferTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: domain)!
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
         let ordering = StripOrderStore(defaults: defaults)
         let orderObservation = ordering.trackInventory(snapshots: runtime.$snapshot.eraseToAnyPublisher(),
