@@ -794,13 +794,13 @@ final class InventoryLifecycleTests: XCTestCase {
             cgSnapshotProvider: { cg }, onScreenWindowIDsProvider: { [1001, 1002, 2001] },
             uptimeProvider: { uptime.withLock { $0 } }, displayTableProvider: { table })
         for pid: pid_t in [-41000, -42000] {
-            let records = desktop.state.withLock { $0.windows.filter { $0.value.pid == pid }.sorted { $0.key < $1.key } }
+            let records = desktop.state.withLock { $0.windows(for: pid) }
             let entries = records.map { id, record in
                 WindowEntry(cgWindowID: id, token: record.groupID, title: record.title, bounds: record.bounds,
                             isMinimized: false, isFocused: record.cgWindowID == 1001 || record.cgWindowID == 2001,
                             everSeenVisible: true, displayUUID: record.cgWindowID == 1002 ? "right" : "left")
             }
-            tracker.installFixtureForTesting(AppEntry(pid: pid, bundleIdentifier: try XCTUnwrap(records.first).value.bundleIdentifier,
+            tracker.installFixtureForTesting(AppEntry(pid: pid, bundleIdentifier: try XCTUnwrap(records.first).record.bundleIdentifier,
                 appName: pid == -41000 ? "Chrome" : "Codex", activationPolicy: .regular, executablePath: nil,
                 windowsByID: Dictionary(uniqueKeysWithValues: entries.map { ($0.cgWindowID, $0) }),
                 windowOrder: entries.map(\.cgWindowID), isHidden: false, processGeneration: .init(timeval(tv_sec: 1, tv_usec: 0))))
@@ -4399,7 +4399,7 @@ private final class FamilyFocusAccessibility: AccessibilityOperations {
             return (.noValue, nil)
         }
         if let pid = applications.id(for: element) {
-            let windows = desktop.state.withLock { $0.windows.filter { $0.value.pid == pid }.keys.sorted() }
+            let windows = desktop.state.withLock { $0.windows(for: pid).map(\.number) }
             if name == kAXWindowsAttribute as String {
                 let replaced = state.withLock { value in
                     value.inventoryReads[pid, default: 0] += 1

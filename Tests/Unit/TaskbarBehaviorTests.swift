@@ -101,6 +101,16 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
         var unreadOwners = Set<CGWindowID>()
         var unreadPositions = Set<CGWindowID>()
         var transientFrameReadFailures: [CGWindowID: [String: Int]] = [:]
+
+        var numberedWindows: [(number: CGWindowID, record: WindowRecord)] {
+            windows.values.compactMap { record in
+                record.cgWindowID.map { ($0, record) }
+            }
+        }
+
+        func windows(for pid: pid_t) -> [(number: CGWindowID, record: WindowRecord)] {
+            numberedWindows.filter { $0.record.pid == pid }.sorted { $0.number < $1.number }
+        }
     }
 
     let state: Mutex<State>
@@ -262,8 +272,8 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
                     value.beforeInventoryRead?(app)
                     if value.unreadInventories.contains(app) { return (.cannotComplete, nil) }
                     if let ids = value.enumeratedWindows[app] { return (.success, ids.compactMap { self.element(for: $0) } as CFArray) }
-                    let windows = value.windows.filter { $0.value.pid == app && !value.missingWindows.contains($0.key) }
-                    return (.success, windows.keys.sorted().compactMap { self.element(for: $0) } as CFArray)
+                    let windows = value.windows(for: app).filter { !value.missingWindows.contains($0.number) }
+                    return (.success, windows.compactMap { self.element(for: $0.number) } as CFArray)
                 }
                 if name == kAXFocusedWindowAttribute as String, let id = value.publishedFocusedWindows[app] {
                     return (.success, self.element(for: id))
@@ -464,8 +474,8 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
     }
     func windowInfo(_ options: CGWindowListOption, _ relative: CGWindowID) -> [WindowDescription]? {
         state.withLock { value in
-            value.windows.filter { (relative == 0 || $0.key == relative) && !value.omittedCG.contains($0.key) }
-                .sorted { ($0.key == value.focused ? 0 : 1, $0.key) < ($1.key == value.focused ? 0 : 1, $1.key) }
+            value.numberedWindows.filter { (relative == 0 || $0.number == relative) && !value.omittedCG.contains($0.number) }
+                .sorted { ($0.number == value.focused ? 0 : 1, $0.number) < ($1.number == value.focused ? 0 : 1, $1.number) }
                 .map { id, window in
                     WindowDescription(id: id, ownerPID: value.cgOwnerOverride ?? window.pid, layer: 0,
                                       isOnScreen: window.status != .minimized, alpha: nil, bounds: window.bounds)
@@ -1550,6 +1560,15 @@ final class TaskbarBehaviorTests: XCTestCase {
         XCTAssertGreaterThan(failures.withLock { $0 }, 2)
         XCTAssertEqual(desktop.state.withLock { $0.focused }, 1001)
         XCTAssertFalse(desktop.state.withLock { $0.writes.contains("1001:minimized") })
+    }
+
+    func testNativeWindowDescriptionsFollowTheCurrentNumberAfterRebinding() throws {
+        let desktop = BehaviorDesktop()
+        desktop.state.withLock { $0.windows[1001]?.cgWindowID = 1009 }
+        let descriptions = try XCTUnwrap(desktop.windowDescriptions(for: [1001, 1009]))
+        XCTAssertEqual(descriptions.compactMap(\.id), [1009])
+        let current = try XCTUnwrap(desktop.windowInfo(.optionIncludingWindow, 1009))
+        XCTAssertEqual(current.compactMap(\.id), [1009])
     }
 
     func testRestoreCanFocusTheSameAXElementWhenItsNativeNumberChanges() throws {
