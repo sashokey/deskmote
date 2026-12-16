@@ -10,8 +10,8 @@ enum TestFailure: Error {
 final class MonitorFixture: DeviceMonitoring {
     var onChange: (() -> Void)?
     var devices: [HIDDevice] = []
-    var startError: Error?
-    var snapshotError: Error?
+    var startError: (any Error)?
+    var snapshotError: (any Error)?
     var starts = 0
     var stops = 0
     var snapshots = 0
@@ -40,8 +40,8 @@ final class MonitorFixture: DeviceMonitoring {
 final class ScrollingFixture: ScrollControlling {
     var natural: Bool
     var writes: [Bool] = []
-    var readError: Error?
-    var writeError: Error?
+    var readError: (any Error)?
+    var writeError: (any Error)?
 
     init(_ natural: Bool) { self.natural = natural }
 

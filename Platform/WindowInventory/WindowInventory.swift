@@ -165,7 +165,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         var retries: [UUID: Task<Void, Never>] = [:]
     }
     private var launchObservations: [pid_t: LaunchObservation] = [:]
-    private var workspaceObservers: [NSObjectProtocol] = []
+    private var workspaceObservers: [any NSObjectProtocol] = []
     private var isScanningCandidates = false
     private let work = AsyncWorkScope()
     private let elementCache = AXElementCache.shared
@@ -270,7 +270,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     private var displayTable: WindowDisplayAttribution.Table
     private var screenTopology: ScreenTopologySnapshot?
     private var displayTopologyRevision: UInt64 = 0
-    private var screenParametersObserver: NSObjectProtocol?
+    private var screenParametersObserver: (any NSObjectProtocol)?
 
     private struct ReconcileGateState {
         var lastCGIDs: Set<CGWindowID>

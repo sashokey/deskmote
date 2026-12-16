@@ -115,6 +115,37 @@ private final class ExceptionVisitor: SyntaxVisitor {
         return .visitChildren
     }
 
+    override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
+        checkIsolation(node, node.inheritanceClause)
+    }
+
+    override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind {
+        checkIsolation(node, node.inheritanceClause)
+    }
+
+    override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind {
+        checkIsolation(node, node.inheritanceClause)
+    }
+
+    private func checkIsolation(
+        _ type: some NamedDeclSyntax & WithModifiersSyntax & WithAttributesSyntax,
+        _ inheritance: InheritanceClauseSyntax?
+    ) -> SyntaxVisitorContinueKind {
+        let exported = type.modifiers.contains { ["public", "open"].contains($0.name.text) }
+        guard exported else { return .visitChildren }
+        let isolated = type.attributes.contains {
+            $0.as(AttributeSyntax.self)?.attributeName.trimmedDescription == "MainActor"
+        }
+        let sendable = inheritance?.inheritedTypes.contains {
+            ["Sendable", "Swift.Sendable"].contains($0.type.trimmedDescription)
+        } == true
+        if !isolated && !sendable {
+            let line = locations.location(for: type.name.positionAfterSkippingLeadingTrivia).line
+            print("\(path):\(line): \(type.name.text) requires explicit Sendable or @MainActor")
+        }
+        return .visitChildren
+    }
+
     private func scope(of node: Syntax) -> String {
         var scope: [String] = []
         var parent = node.parent
@@ -171,12 +202,22 @@ private final class ExceptionVisitor: SyntaxVisitor {
 private let manifest = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("SwiftSafety.json")
 private let reviewedOperations = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: manifest))
 
-for path in CommandLine.arguments.dropFirst() {
+private let complete = CommandLine.arguments.dropFirst().first == "--complete"
+private let paths = CommandLine.arguments.dropFirst(complete ? 2 : 1)
+if complete {
+    for path in Set(reviewed.keys).union(reviewedOperations.keys).subtracting(paths).sorted() {
+        print("\(path): missing reviewed source")
+    }
+}
+for path in paths {
     let source = try String(contentsOfFile: path, encoding: .utf8)
-    guard reviewedOperations[path] != nil ||
-        ["!", "unchecked", "nonisolated", "preconcurrency", "diagnose", "Any", "safe"].contains(where: source.contains) else { continue }
     let tree = Parser.parse(source: source)
     let visitor = ExceptionVisitor(path: path, tree: tree)
     visitor.walk(tree)
     try visitor.verifyReview()
+    if complete {
+        for entry in visitor.remaining.sorted() {
+            print("\(path): unused review \(entry)")
+        }
+    }
 }

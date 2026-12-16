@@ -45,7 +45,7 @@ final class FinderFileCreationListener: NSObject, NSXPCListenerDelegate {
 
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
         connection.setCodeSigningRequirement(peerRequirement)
-        connection.exportedInterface = NSXPCInterface(with: FinderFileCreationProtocol.self)
+        connection.exportedInterface = NSXPCInterface(with: (any FinderFileCreationProtocol).self)
         connection.exportedObject = FinderFileCreationHandler()
         connection.activate()
         return true

@@ -38,12 +38,12 @@ python3 -Werror -B Scripts/check_swift_policy.py --build-log "${test_dir}/xcodeb
 python3 -Werror -B Scripts/check_availability_warnings.py "${test_dir}/xcodebuild.log"
 
 if [[ "${variant}" == full ]]; then
-  swift=(xcrun swiftc -swift-version 6 -strict-concurrency=complete -strict-memory-safety -warnings-as-errors -target arm64-apple-macos27.0 -module-cache-path "${test_dir}/module-cache" -parse-as-library)
+  swift=(xcrun swiftc -swift-version 6 -strict-concurrency=complete -require-explicit-sendable -enforce-exclusivity=checked -enable-upcoming-feature ExistentialAny -strict-memory-safety -warnings-as-errors -target arm64-apple-macos27.0 -module-cache-path "${test_dir}/module-cache" -parse-as-library)
   if [[ "${build_mode}" == Release ]]; then swift+=(-O); fi
   run_finder_test() {
     local name="${1}"
     shift
-    python3 -Werror -B Scripts/check_swift_policy.py --direct "$@"
+    python3 -Werror -B Scripts/check_swift_policy.py --direct "${name}" "${swift[@]:2}" "$@"
     "${swift[@]}" "$@" -o "${test_dir}/${name}"
     "${test_dir}/${name}"
   }

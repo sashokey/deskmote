@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 import unittest.mock
@@ -15,6 +16,8 @@ import check_swift_policy as policy
 
 
 ROOT = Path(__file__).resolve().parents[1]
+ADDITIONAL_FLAGS = ("-strict-concurrency=complete -require-explicit-sendable "
+                    "-enforce-exclusivity=checked -enable-upcoming-feature ExistentialAny")
 
 
 class SwiftPolicyTests(unittest.TestCase):
@@ -68,13 +71,82 @@ class SwiftPolicyTests(unittest.TestCase):
         source = self.write("NewModule/Check.swift", "let value = 42")
         files = self.write("Inputs.SwiftFileList", str(source) + "\n")
         invocation = f"builtin-SwiftDriver -- /usr/bin/swiftc -module-name Check @{files} -swift-version 6"
-        good = invocation + " -strict-memory-safety -warnings-as-errors"
+        good = invocation + " -strict-memory-safety -warnings-as-errors " + ADDITIONAL_FLAGS
         for command in ("", invocation, good + " -strict-concurrency=targeted", good + " -suppress-warnings"):
             with self.subTest(command=command):
                 log = self.write("build.log", command)
                 self.assertTrue(policy.check_build_log(log, {"Check"}))
         self.assertFalse(policy.check_build_log(self.write("build.log", good), {"Check"}))
         self.assertTrue(policy.check_build_log(self.write("build.log", good), {"Check", "Other"}))
+
+    def test_driver_and_auxiliary_commands_must_use_checked_mode(self) -> None:
+        source = self.write("NewModule/Check.swift", "let value = 42")
+        flags = "-swift-version 6 -strict-memory-safety -warnings-as-errors " + ADDITIONAL_FLAGS
+        weakened = [flags.replace(option, "") for option in (
+            "-strict-concurrency=complete", "-require-explicit-sendable", "-enforce-exclusivity=checked",
+            "-enable-upcoming-feature ExistentialAny",
+        )]
+        weakened.extend(flags + " " + option for option in (
+            "-Ounchecked", "-remove-runtime-asserts", "-assert-config Unchecked",
+            "-enforce-exclusivity=unchecked", "-disable-actor-data-race-checks",
+            "-enable-upcoming-feature ExistentialAny:migrate", "-Xfrontend -disable-dynamic-actor-isolation",
+        ))
+        for options in weakened:
+            with self.subTest(options=options):
+                command = f"swiftc -module-name Check {options} {source}"
+                self.write("other.sh", command)
+                self.assertTrue(policy.check_scripts(self.root))
+                log = self.write("build.log", "builtin-SwiftDriver -- " + command)
+                self.assertTrue(policy.check_build_log(log, {"Check"}))
+
+    def test_compiler_rejects_implicit_existentials_and_invalid_sendability(self) -> None:
+        for code, reason in (
+            ("protocol Value {}\nfunc use(_ value: Value) {}", "any Value"),
+            ("class Ref {}\npublic struct Box: Sendable { let ref: Ref }", "Sendable"),
+        ):
+            with self.subTest(reason=reason):
+                source = self.write("Probe.swift", code)
+                errors = policy.check_inferred_types(["-module-name", "Probe", str(source)])
+                self.assertIn(reason, str(errors))
+
+    def test_public_types_need_explicit_isolation_or_sendability(self) -> None:
+        self.write("Module.swift", """
+            public struct Box { public let id: Int }
+            public enum Result { case ready }
+            public final class Service {}
+            @MainActor public final class View {}
+            public struct Key: Hashable, Sendable {}
+            public actor Store {}
+        """)
+        errors = policy.check_sources(self.root)
+        self.assertEqual(len(errors), 3, errors)
+        for name in ("Box", "Result", "Service"):
+            self.assertIn(name, str(errors))
+
+    def test_each_target_requires_effective_driver_flags(self) -> None:
+        targets = {"DeskMote", "DeskMoteTests", "DeskMoteApps", "CommandShift", "NaturalSwitch", "FnCommand",
+                   "DeskMoteFinder", "DeskMoteFinderService"}
+        for variant in ("full", "base", "no_finder"):
+            for mode in ("Debug", "Release"):
+                rows = [{"TARGET_NAME": target, "CONFIGURATION": mode, "DESKMOTE_VARIANT": variant,
+                         "SWIFT_VERSION": "6.0", "SWIFT_TREAT_WARNINGS_AS_ERRORS": "YES",
+                         "SWIFT_STRICT_MEMORY_SAFETY": "YES", "SWIFT_STRICT_CONCURRENCY": "complete",
+                         "OTHER_SWIFT_FLAGS": ADDITIONAL_FLAGS} for target in sorted(targets)]
+                self.assertFalse(policy.check_effective_settings(rows, targets, mode, variant))
+                for row in rows:
+                    with self.subTest(target=row["TARGET_NAME"], variant=variant, mode=mode):
+                        row["OTHER_SWIFT_FLAGS"] = "-strict-concurrency=complete"
+                        errors = policy.check_effective_settings(rows, targets, mode, variant)
+                        self.assertIn(row["TARGET_NAME"], str(errors))
+                        row["OTHER_SWIFT_FLAGS"] = ADDITIONAL_FLAGS
+
+    def test_project_must_keep_all_eight_targets_and_both_configurations(self) -> None:
+        project = "DeskMote.xcodeproj/project.pbxproj"
+        original = (ROOT / project).read_text()
+        for name in ("DeskMoteFinderService", "Release", "Debug"):
+            with self.subTest(name=name):
+                self.write(project, original.replace(f"name = {name};", "name = Other;"))
+                self.assertIn(name, str(policy.check_project(self.root)))
 
     def test_missing_apps_suite_blocks_a_full_or_no_finder_build(self) -> None:
         files = [str(path) for path in (ROOT / "Tests").rglob("*.swift") if path.name != "AppsMenuViewTests.swift"]
@@ -87,6 +159,38 @@ class SwiftPolicyTests(unittest.TestCase):
             self.write(name, "#!/bin/bash\nswift Helper.swift\n")
         errors = policy.check_scripts(self.root)
         self.assertEqual(len(errors), 3, errors)
+
+    def test_direct_inspection_rejects_missing_finder_files_and_safety_downgrades(self) -> None:
+        for arguments, reason in (
+            (["Tests/FinderFileCreator/FileCreatorTests.swift"], "FileCreator.swift"),
+            (["-Ounchecked", "Extensions/FinderFileCreator/FileCreator.swift"], "-Ounchecked"),
+        ):
+            with self.subTest(reason=reason):
+                command = ["check_swift_policy.py", "--direct", "FinderFileCreatorTests",
+                           "-swift-version", "6", "-strict-memory-safety", "-warnings-as-errors",
+                           *ADDITIONAL_FLAGS.split(), "-parse-as-library", *arguments]
+                with unittest.mock.patch.object(sys, "argv", command):
+                    self.assertIn(reason, str(policy.inspect_sources()))
+
+    def test_settings_cannot_disable_runtime_checks(self) -> None:
+        for key, value in (("SWIFT_OPTIMIZATION_LEVEL", "-Ounchecked"),
+                           ("SWIFT_ENFORCE_EXCLUSIVE_ACCESS", "off"),
+                           ("OTHER_SWIFT_FLAGS", "-Xfrontend -remove-runtime-asserts")):
+            with self.subTest(key=key):
+                self.assertTrue(policy.check_settings({key: value}, "Tool", False))
+
+    def test_driver_log_rejects_non_swift_warnings(self) -> None:
+        for warning in ("ld: warning: duplicate library", "warning: skipped input", "file.m:1:3: warning: invalid"):
+            with self.subTest(warning=warning):
+                log = self.write("build.log", warning)
+                self.assertIn(warning, str(policy.check_build_log(log, set())))
+
+    def test_missing_reviewed_files_fail_a_repository_scan(self) -> None:
+        self.write("Scripts/SwiftExceptions.swift", (ROOT / "Scripts/SwiftExceptions.swift").read_text())
+        self.write("Scripts/SwiftSafety.json", (ROOT / "Scripts/SwiftSafety.json").read_text())
+        with unittest.mock.patch.object(policy, "ROOT", self.root):
+            errors = policy.check_sources(self.root)
+        self.assertIn("AXWindowAccess.swift", str(errors))
 
     def test_inferred_closure_parameters(self) -> None:
         source = self.write("Helper.swift", "import Foundation\nlet value = UserDefaults.standard.object(forKey: \"x\").map { item in String(describing: item) }")
@@ -145,7 +249,8 @@ class SwiftPolicyTests(unittest.TestCase):
 
     def test_requires_memory_and_complete_concurrency(self) -> None:
         required = {"SWIFT_STRICT_MEMORY_SAFETY": "YES", "SWIFT_STRICT_CONCURRENCY": "complete"}
-        settings = {"SWIFT_VERSION": "6.0", "SWIFT_TREAT_WARNINGS_AS_ERRORS": "YES", **required}
+        settings = {"SWIFT_VERSION": "6.0", "SWIFT_TREAT_WARNINGS_AS_ERRORS": "YES",
+                    "OTHER_SWIFT_FLAGS": ADDITIONAL_FLAGS, **required}
         for key in required:
             missing = dict(settings)
             del missing[key]
@@ -158,7 +263,8 @@ class SwiftPolicyTests(unittest.TestCase):
             for name in ("Debug", "Release"):
                 row = {"SWIFT_VERSION": "6.0", "SWIFT_TREAT_WARNINGS_AS_ERRORS": "YES",
                        "SWIFT_STRICT_MEMORY_SAFETY": "YES", "SWIFT_STRICT_CONCURRENCY": "complete",
-                       "TARGET_NAME": "Tool", "CONFIGURATION": name, "DESKMOTE_VARIANT": variant}
+                       "TARGET_NAME": "Tool", "CONFIGURATION": name, "DESKMOTE_VARIANT": variant,
+                       "OTHER_SWIFT_FLAGS": ADDITIONAL_FLAGS}
                 self.assertFalse(policy.check_effective_settings([row], {"Tool"}, name, variant))
                 wrong = {**row, "DESKMOTE_VARIANT": "unknown"}
                 self.assertIn("DESKMOTE_VARIANT", str(policy.check_effective_settings([row, wrong], {"Tool"}, name, variant)))
@@ -305,13 +411,15 @@ class SwiftPolicyTests(unittest.TestCase):
             with self.subTest(empty=empty):
                 settings = {"TARGET_NAME": "Tool", "CONFIGURATION": "Debug", "SWIFT_VERSION": "6.0",
                             "SWIFT_TREAT_WARNINGS_AS_ERRORS": "YES", "SWIFT_STRICT_MEMORY_SAFETY": "YES",
-                            "SWIFT_STRICT_CONCURRENCY": "complete", "DESKMOTE_VARIANT": "full", key: empty}
+                            "SWIFT_STRICT_CONCURRENCY": "complete", "DESKMOTE_VARIANT": "full", key: empty,
+                            "OTHER_SWIFT_FLAGS": ADDITIONAL_FLAGS}
                 self.assertFalse(policy.check_effective_settings([settings], {"Tool"}, "Debug", "full"))
 
     def test_resolved_settings_reject_overrides_and_missing_targets(self) -> None:
         valid = {"TARGET_NAME": "Tool", "CONFIGURATION": "Release", "SWIFT_VERSION": "6.0",
                  "SWIFT_TREAT_WARNINGS_AS_ERRORS": "YES", "SWIFT_STRICT_CONCURRENCY": "complete",
-                 "SWIFT_STRICT_MEMORY_SAFETY": "YES", "DESKMOTE_VARIANT": "full"}
+                 "SWIFT_STRICT_MEMORY_SAFETY": "YES", "DESKMOTE_VARIANT": "full",
+                 "OTHER_SWIFT_FLAGS": ADDITIONAL_FLAGS}
         check = policy.check_effective_settings
         self.assertFalse(check([valid], {"Tool"}, "Release", "full"))
         self.assertIn("Other", str(check([valid], {"Tool", "Other"}, "Release", "full")))
@@ -337,7 +445,8 @@ class SwiftPolicyTests(unittest.TestCase):
                 self.assertEqual(phase["isa"], "PBXShellScriptBuildPhase")
                 env = {"PATH": os.environ["PATH"], "SRCROOT": str(ROOT), "TARGET_NAME": text(target["name"]),
                        "CONFIGURATION": "Debug", "SWIFT_VERSION": "6.0", "SWIFT_TREAT_WARNINGS_AS_ERRORS": "YES", "SWIFT_STRICT_CONCURRENCY": "complete",
-                 "SWIFT_STRICT_MEMORY_SAFETY": "YES", "DESKMOTE_VARIANT": "full"}
+                 "SWIFT_STRICT_MEMORY_SAFETY": "YES", "DESKMOTE_VARIANT": "full",
+                 "OTHER_SWIFT_FLAGS": ADDITIONAL_FLAGS}
                 for key, value in (("SWIFT_VERSION", "5.0"), ("SWIFT_STRICT_MEMORY_SAFETY", "NO"),
                                    ("SWIFT_STRICT_CONCURRENCY", "minimal"),
                                    ("SWIFT_WARNINGS_AS_WARNINGS_GROUPS", "DeprecatedDeclaration")):
@@ -353,7 +462,7 @@ class SwiftPolicyTests(unittest.TestCase):
         self.assertIn("Version.xcconfig", str(policy.check_project(self.root)))
 
     def test_checks_every_compiler_command_including_array_and_continuations(self) -> None:
-        good = "xcrun swiftc -swift-version 6 -warnings-as-errors -strict-concurrency=complete -strict-memory-safety"
+        good = "xcrun swiftc -swift-version 6 -warnings-as-errors -strict-memory-safety " + ADDITIONAL_FLAGS
         for bad in (
             "swiftc -swift-version 6", "swiftc -warnings-as-errors",
             "swiftc -swift-version 5 -warnings-as-errors",

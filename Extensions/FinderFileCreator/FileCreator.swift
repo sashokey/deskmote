@@ -5,7 +5,7 @@ enum FileCreator {
     enum TextDocumentOutcome {
         case created(URL)
         case createdWithCleanupError(URL)
-        case failed(Error)
+        case failed(any Error)
     }
 
     static func createTextDocument(in directory: URL, expectedDirectory: FinderDirectoryIdentity? = nil,

@@ -96,7 +96,7 @@ enum FinderFileCreationClient {
 
         let connection = makeConnection(FinderFileCreationIPC.serviceName)
         connection.setCodeSigningRequirement(requirement)
-        connection.remoteObjectInterface = NSXPCInterface(with: FinderFileCreationProtocol.self)
+        connection.remoteObjectInterface = NSXPCInterface(with: (any FinderFileCreationProtocol).self)
         connection.activate()
         defer { connection.invalidate() }
 
@@ -127,12 +127,12 @@ enum FinderFileCreationClient {
         on connection: NSXPCConnection,
         deadline: DispatchTime,
         decode: @escaping @Sendable (Reply) -> Outcome,
-        _ invoke: (FinderFileCreationProtocol, @escaping @Sendable (Reply) -> Void) -> Void
+        _ invoke: (any FinderFileCreationProtocol, @escaping @Sendable (Reply) -> Void) -> Void
     ) -> Outcome {
         awaitReply(deadline: deadline) { complete in
             guard let service = connection.remoteObjectProxyWithErrorHandler({ _ in
                 complete(.unconfirmed)
-            }) as? FinderFileCreationProtocol else {
+            }) as? any FinderFileCreationProtocol else {
                 complete(.failed)
                 return
             }

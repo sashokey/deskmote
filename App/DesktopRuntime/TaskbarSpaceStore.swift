@@ -91,7 +91,7 @@ final class TaskbarSpaceStore: ObservableObject {
     private let membershipQueue = DispatchQueue(label: "io.github.sashokey.deskmote.window-spaces", qos: .utility)
     private let work = AsyncWorkScope()
     private var subscriptions = Set<AnyCancellable>()
-    private var spaceObserver: NSObjectProtocol?
+    private var spaceObserver: (any NSObjectProtocol)?
     private var requests: [WindowSpaceRequest] = []
     private var spaceRevision: UInt64 = 0
     private var minimumProjectionRevision: UInt64 = 0

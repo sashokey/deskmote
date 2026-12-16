@@ -125,7 +125,7 @@ final class TaskbarContentView: NSView {
     private var leadingSlot: TaskbarLeadingSlot?
     private var pointerAnchor: PointerAnchor?
     private var latestPointerEntry: TimeInterval = -.infinity
-    private var pointerGeometryObservers: [NSObjectProtocol] = []
+    private var pointerGeometryObservers: [any NSObjectProtocol] = []
     private var replacingBackgroundSurface = false
     private var hoverTask: Task<Void, Never>?
     private var dismissTask: Task<Void, Never>?

@@ -147,7 +147,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         }
     }
 
-    private func reportLaunchAtLoginFailure(_ error: Error) {
+    private func reportLaunchAtLoginFailure(_ error: any Error) {
         let alert = NSAlert()
         alert.messageText = String(localized: "Couldn’t Change Open at Login")
         alert.informativeText = error.localizedDescription

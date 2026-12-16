@@ -27,7 +27,7 @@ final class AppIconResolver {
     private let imageForFile: (String) -> NSImage
     private let fallbackImage: () -> NSImage
     private let stampAtPath: @Sendable (String) -> AppIconStamp?
-    private var observers: [NSObjectProtocol] = []
+    private var observers: [any NSObjectProtocol] = []
     private lazy var freshnessChecker = AppIconFreshnessChecker(
         snapshot: { [weak self] onlyUninitialized in
             self?.cache.compactMap { key, entry in

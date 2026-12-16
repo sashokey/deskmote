@@ -68,7 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         return result
     }()
-    private var moduleSessionObserver: NSObjectProtocol?
+    private var moduleSessionObserver: (any NSObjectProtocol)?
     private var needsModuleRestore = false
     private lazy var statusMenuController = StatusMenuController(
         settingsCoordinator: settingsCoordinator,

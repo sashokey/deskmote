@@ -1552,7 +1552,7 @@
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
 				SDKROOT = macosx;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
-				OTHER_SWIFT_FLAGS = "$(inherited) -continue-building-after-errors";
+				OTHER_SWIFT_FLAGS = "$(inherited) -continue-building-after-errors -strict-concurrency=complete -require-explicit-sendable -enforce-exclusivity=checked -enable-upcoming-feature ExistentialAny";
 				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_STRICT_MEMORY_SAFETY = YES;
 				SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
@@ -1590,7 +1590,7 @@
 				SDKROOT = macosx;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
-				OTHER_SWIFT_FLAGS = "$(inherited) -continue-building-after-errors";
+				OTHER_SWIFT_FLAGS = "$(inherited) -continue-building-after-errors -strict-concurrency=complete -require-explicit-sendable -enforce-exclusivity=checked -enable-upcoming-feature ExistentialAny";
 				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_STRICT_MEMORY_SAFETY = YES;
 				SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;

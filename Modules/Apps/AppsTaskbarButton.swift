@@ -31,7 +31,7 @@ final class AppsTaskbarButton: NSButton {
     private let selection = NSBox()
     private let icon = AppsTaskbarIconView(frame: .zero)
     private var hoverTracking: NSTrackingArea?
-    private var geometryObservers: [NSObjectProtocol] = []
+    private var geometryObservers: [any NSObjectProtocol] = []
     private var pointer = AppsPointerPosition()
     private var pressed = false
 

@@ -38,7 +38,7 @@ extension TaskbarPopupPresenting {
 final class TaskbarPopupController: TaskbarPopupPresenting {
     private(set) var panel: NSPanel?
     var isPresented: Bool { panel != nil }
-    private var resignKeyObserver: NSObjectProtocol?
+    private var resignKeyObserver: (any NSObjectProtocol)?
     private let makePanel: (CGRect) -> NSPanel
     var onDismiss: (() -> Void)?
 

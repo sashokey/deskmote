@@ -22,12 +22,22 @@ REQUIRED = {
     "SWIFT_STRICT_MEMORY_SAFETY": {"YES"},
     "SWIFT_STRICT_CONCURRENCY": {"complete"},
 }
-VARIANTS = ("full", "base", "no_finder")
-DRIVER_FLAGS = ("-swift-version", "6", "-strict-concurrency=complete", "-strict-memory-safety", "-warnings-as-errors")
+VARIANTS = tuple(name.replace("-", "_") for name in VARIANT_TARGETS)
+CONFIGURATIONS = {"Debug", "Release"}
+TARGETS = VARIANT_TARGETS["full"] | {"DeskMoteTests"}
+EXPLICIT_FLAGS = ("-strict-concurrency=complete", "-require-explicit-sendable", "-enforce-exclusivity=checked",
+                  "-enable-upcoming-feature", "ExistentialAny")
+DRIVER_FLAGS = ("-swift-version", "6", "-strict-memory-safety", "-warnings-as-errors", *EXPLICIT_FLAGS)
+FINDER_TESTS = {
+    "FinderFileCreatorTests": ("FinderSync", "FileCreatorTests"),
+    "FinderFileCreationIPCTests": ("FinderFileCreationServer", "FinderFileCreationIPCTests"),
+}
 SETTINGS = {
     **REQUIRED,
     "SWIFT_SUPPRESS_WARNINGS": {"NO"},
     "SWIFT_WARNINGS_AS_WARNINGS_GROUPS": {""},
+    "SWIFT_ENFORCE_EXCLUSIVE_ACCESS": {"on"},
+    "SWIFT_OPTIMIZATION_LEVEL": {"-Onone", "-O", "-Osize"},
 }
 ASSIGNMENT = re.compile(
     r"\b(" + "|".join(SETTINGS) + r")(?:\[[^\]\n]+\])*[ \t]*[+?]?=[ \t]*"
@@ -37,6 +47,9 @@ FORBIDDEN = re.compile(
     r"-(?:suppress-warnings|no-warnings-as-errors|Wwarning|Wignore|disable-availability-checking|disable-strict-memory-safety)\b"
     r"|-strict-concurrency\b(?![=]complete(?:\s|$|\)))|-strict-memory-safety[:=]\S+"
     r"|-swift-version(?:\s+|=)(?!6\b)\S+"
+    r"|-(?:Ounchecked|remove-runtime-asserts|disable-actor-data-race-checks|disable-dynamic-actor-isolation)\b"
+    r"|-assert-config(?:=|\s+)(?:-Xfrontend\s+)?Unchecked\b|-enforce-exclusivity\b(?![=]checked\b)"
+    r"|-enable-upcoming-feature\s+ExistentialAny:\S+"
 )
 
 
@@ -59,6 +72,16 @@ def check_flags(text: str, location: str | Path) -> list[str]:
     return errors
 
 
+def missing_flags(flags: Sequence[str], required: tuple[str, ...], location: str | Path) -> list[str]:
+    if set(required) <= set(flags):
+        pairs = set(zip(flags, flags[1:]))
+        if ("-enable-upcoming-feature", "ExistentialAny") in pairs and (
+            "-swift-version" not in required or ("-swift-version", "6") in pairs
+        ):
+            return []
+    return [f"{location}: Swift requires {' '.join(required)}"]
+
+
 def project_objects(root: Path) -> dict[str, dict[str, object]]:
     path = root / "DeskMote.xcodeproj/project.pbxproj"
     graph = mapping(json_value(subprocess.check_output(["/usr/bin/plutil", "-convert", "json", "-o", "-", path])))
@@ -70,6 +93,8 @@ def check_settings(settings: Mapping[str, object], location: str, require_defaul
     if require_defaults:
         for key in REQUIRED.keys() - settings.keys():
             errors.append(f"{location}: missing {key}")
+        if "OTHER_SWIFT_FLAGS" not in settings:
+            errors.append(f"{location}: missing OTHER_SWIFT_FLAGS")
     for key, value in settings.items():
         name = key.split("[")[0]
         if name not in SETTINGS and name != "OTHER_SWIFT_FLAGS":
@@ -79,6 +104,8 @@ def check_settings(settings: Mapping[str, object], location: str, require_defaul
             errors.append(f"{location}: forbidden {key}={option}")
         if name == "OTHER_SWIFT_FLAGS":
             errors.extend(check_flags(option, location))
+            if require_defaults and key == name:
+                errors.extend(missing_flags(shlex.split(option), EXPLICIT_FLAGS, location))
     return errors
 
 
@@ -93,9 +120,19 @@ def configurations(objects: dict[str, dict[str, object]]) -> Iterator[tuple[dict
 def check_project(root: Path) -> list[str]:
     objects = project_objects(root)
     errors = []
+    targets = {string_value(obj["name"]) for obj in objects.values() if obj["isa"] == "PBXNativeTarget"}
+    if targets != TARGETS:
+        errors.append(f"Unexpected project targets: {sorted(targets ^ TARGETS)}")
+    expected = {(target, mode) for target in TARGETS | {"Project"} for mode in CONFIGURATIONS}
     for owner, config in configurations(objects):
+        pair = string_value(owner.get("name", "Project")), string_value(config["name"])
+        if pair not in expected:
+            errors.append(f"Unexpected configuration: {pair}")
+        expected.discard(pair)
         location = f"{owner.get('name', 'Project')} {config['name']}"
         errors.extend(check_settings(mapping(config["buildSettings"]), location, owner["isa"] == "PBXProject"))
+    for pair in sorted(expected):
+        errors.append(f"Missing configuration: {pair}")
     for obj in objects.values():
         if obj["isa"] == "PBXBuildFile":
             errors.extend(check_flags(str(obj.get("settings", {})), "per-file flags"))
@@ -123,17 +160,14 @@ def check_effective_settings(records: Sequence[Mapping[str, object]], targets: s
 
 
 def check_xcode(root: Path) -> list[str]:
-    objects = project_objects(root)
-    targets = {string_value(obj["name"]) for obj in objects.values() if obj["isa"] == "PBXNativeTarget"}
-    names = {string_value(config["name"]) for owner, config in configurations(objects)}
     errors = []
-    for name in sorted(names):
+    for name in sorted(CONFIGURATIONS):
         command = ["xcodebuild", "-project", "DeskMote.xcodeproj", "-alltargets", "-configuration", name,
                    "-disableAutomaticPackageResolution", "-skipPackageUpdates", "-showBuildSettings", "-json"]
         for variant in VARIANTS:
             output = subprocess.check_output([*command, f"DESKMOTE_VARIANT={variant}"], cwd=root)
             records = [mapping(mapping(row)["buildSettings"]) for row in sequence(json_value(output))]
-            errors.extend(check_effective_settings(records, targets, name, variant))
+            errors.extend(check_effective_settings(records, TARGETS, name, variant))
     return errors
 
 
@@ -151,10 +185,8 @@ def check_scripts(root: Path) -> list[str]:
             arguments = "\n".join(shlex.split(line, comments=True)) if "SWIFT_" in line else command
             errors.extend(check_flags(arguments, location))
             for call in re.finditer(r"(?:\bswiftc\b|(?:^|[;(&|]\s*|/|\bxcrun\s+|\bexec\s+)swift(?=\s))([^;|&)]*)", command):
-                command_flags = string_value(call.group(1))
-                flags = command_flags.split()
-                if not re.search(r"-swift-version\s+6(?:\s|$)", command_flags) or not set(DRIVER_FLAGS) <= set(flags):
-                    errors.append(f"{location}: Swift requires {' '.join(DRIVER_FLAGS)}")
+                flags = string_value(call.group(1)).split()
+                errors.extend(missing_flags(flags, DRIVER_FLAGS, location))
     return errors
 
 
@@ -276,17 +308,16 @@ def check_build_log(log: Path, expected: set[str], variant: str = "full") -> lis
     errors: list[str] = []
     seen: set[str] = set()
     for line in log.read_text().splitlines():
+        if re.search(r"(?:^|: )warning: ", line.lstrip()):
+            errors.append(line.strip())
         if not line.lstrip().startswith("builtin-SwiftDriver -- "):
             continue
         flags = shlex.split(line)[3:]
         name = flags[flags.index("-module-name") + 1]
         seen.add(name)
         errors.extend(check_flags(" ".join(flags), name))
-        if not {"-strict-memory-safety", "-warnings-as-errors"} <= set(flags) or "-swift-version" not in flags:
-            errors.append(f"{name}: missing Swift safety flags")
-        elif flags[flags.index("-swift-version") + 1] != "6":
-            errors.append(f"{name}: Swift 6 required")
-        elif not errors:
+        errors.extend(missing_flags(flags, DRIVER_FLAGS, name))
+        if not errors:
             arguments = inspection_arguments(flags)
             errors.extend(check_membership(name, arguments, variant))
             if not errors:
@@ -308,9 +339,25 @@ def check_sources(root: Path) -> list[str]:
     compiler = Path(subprocess.check_output(["xcrun", "--find", "swift"], text=True).strip())
     host = compiler.parents[1] / "lib/swift/host"
     files = [path.relative_to(root) for path in project_files(root, ".swift")]
-    command = [str(compiler), *DRIVER_FLAGS, "-I", str(host), "-L", str(host),
-               str(ROOT / "Scripts/SwiftExceptions.swift"), *map(str, files)]
+    options = ["--complete"] if root == ROOT else []
+    flags = list(DRIVER_FLAGS)
+    flags.insert(flags.index("-require-explicit-sendable"), "-Xfrontend")
+    command = [str(compiler), *flags, "-I", str(host), "-L", str(host),
+               str(ROOT / "Scripts/SwiftExceptions.swift"), *options, *map(str, files)]
     return subprocess.check_output(command, cwd=root, text=True).splitlines()
+
+
+def check_direct(name: str, flags: list[str]) -> list[str]:
+    errors = check_flags(" ".join(flags), name) + missing_flags(flags, DRIVER_FLAGS, name)
+    extra, suite = FINDER_TESTS[name]
+    sources = {ROOT / "Extensions/FinderFileCreator" / f"{file}.swift"
+               for file in ("FileCreator", "FinderFileCreationIPC", extra)}
+    sources.add(ROOT / "Tests/FinderFileCreator" / f"{suite}.swift")
+    arguments = inspection_arguments(flags)
+    actual = {Path(arg).resolve() for arg in arguments if arg.endswith(".swift")}
+    if actual != sources:
+        errors.append(f"{name}: unexpected Finder test inputs: {sorted(actual ^ sources)}")
+    return errors or check_inferred_types(arguments)
 
 
 def inspect_sources() -> list[str]:
@@ -318,7 +365,7 @@ def inspect_sources() -> list[str]:
         if sys.argv[1:2] == ["--build-log"]:
             return check_build(sys.argv[2:])
         if sys.argv[1:2] == ["--direct"]:
-            return check_inferred_types(["-parse-as-library", *sys.argv[2:]])
+            return check_direct(sys.argv[2], sys.argv[3:])
         if sys.argv[1:] in (["--xcode-phase"], ["--target-settings"]):
             location = f"{os.environ['TARGET_NAME']} {os.environ['CONFIGURATION']}"
             errors = check_settings(os.environ, location, True)

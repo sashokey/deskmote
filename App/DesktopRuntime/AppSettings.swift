@@ -8,11 +8,11 @@ final class SettingsCoordinator: ObservableObject {
 
     private static let taskbarTransparencyKey = "deskmote.taskbar.transparent"
     private let defaults: UserDefaults
-    private let launchAtLoginService: LaunchAtLoginServicing
+    private let launchAtLoginService: any LaunchAtLoginServicing
     private var launchRefreshGeneration: UInt64 = 0
 
 
-    init(launchAtLoginService: LaunchAtLoginServicing, defaults: UserDefaults = .standard) {
+    init(launchAtLoginService: any LaunchAtLoginServicing, defaults: UserDefaults = .standard) {
         self.launchAtLoginService = launchAtLoginService
         self.defaults = defaults
         isTaskbarTransparent = defaults.object(forKey: Self.taskbarTransparencyKey) as? Bool ?? true
@@ -34,7 +34,7 @@ final class SettingsCoordinator: ObservableObject {
         return true
     }
 
-    func setLaunchAtLogin(_ enabled: Bool) -> Result<Void, Error> {
+    func setLaunchAtLogin(_ enabled: Bool) -> Result<Void, any Error> {
         launchRefreshGeneration &+= 1
         do {
             try launchAtLoginService.setEnabled(enabled)
@@ -51,7 +51,7 @@ final class SettingsCoordinator: ObservableObject {
         launchAtLoginService.openSystemSettings()
     }
 
-    func selectLaunchAtLogin() async -> Result<Void, Error> {
+    func selectLaunchAtLogin() async -> Result<Void, any Error> {
         let current = await launchAtLoginService.currentState()
         guard !Task.isCancelled else { return .success(()) }
         if current == .requiresApproval {

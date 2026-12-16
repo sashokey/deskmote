@@ -5,16 +5,16 @@ public final class NaturalSwitchModule {
     public var onInterruption: (() -> Void)?
     private let notifications = NSWorkspace.shared.notificationCenter
     private let makeScrolling: () throws -> any ScrollControlling
-    private let presentFailure: (Error) -> Void
+    private let presentFailure: (any Error) -> Void
     private var coordinator: ScrollCoordinator?
-    private var observers: [NSObjectProtocol] = []
+    private var observers: [any NSObjectProtocol] = []
 
     public convenience init() {
         self.init(makeScrolling: { try ScrollController() }, presentFailure: Self.present)
     }
 
     init(makeScrolling: @escaping () throws -> any ScrollControlling,
-         presentFailure: @escaping (Error) -> Void) {
+         presentFailure: @escaping (any Error) -> Void) {
         self.makeScrolling = makeScrolling
         self.presentFailure = presentFailure
     }
@@ -71,7 +71,7 @@ public final class NaturalSwitchModule {
         }
     }
 
-    private static func present(_ error: Error) {
+    private static func present(_ error: any Error) {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Couldn’t Run Natural Switch"

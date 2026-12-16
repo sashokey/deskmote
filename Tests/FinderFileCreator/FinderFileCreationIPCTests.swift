@@ -105,12 +105,12 @@ enum FinderFileCreationIPCTests {
         defer { listener.invalidate() }
         try withExtendedLifetime(delegate) {
             let connection = NSXPCConnection(listenerEndpoint: listener.endpoint)
-            connection.remoteObjectInterface = NSXPCInterface(with: LegacyFinderFileCreationProtocol.self)
+            connection.remoteObjectInterface = NSXPCInterface(with: (any LegacyFinderFileCreationProtocol).self)
             connection.activate()
             defer { connection.invalidate() }
 
             let readiness = FinderFileCreationClient.awaitReply(deadline: .now() + .seconds(4)) { complete in
-                guard let peer = connection.remoteObjectProxyWithErrorHandler({ _ in complete(.unconfirmed) }) as? LegacyFinderFileCreationProtocol else {
+                guard let peer = connection.remoteObjectProxyWithErrorHandler({ _ in complete(.unconfirmed) }) as? any LegacyFinderFileCreationProtocol else {
                     complete(.failed)
                     return
                 }
@@ -124,7 +124,7 @@ enum FinderFileCreationIPCTests {
                 response.withLock { $0 = result }
                 signal.signal()
             }
-            guard let peer = connection.remoteObjectProxyWithErrorHandler({ complete(.failure($0 as NSError)) }) as? LegacyFinderFileCreationProtocol else {
+            guard let peer = connection.remoteObjectProxyWithErrorHandler({ complete(.failure($0 as NSError)) }) as? any LegacyFinderFileCreationProtocol else {
                 throw Failure(description: "The old client must be able to issue the legacy request")
             }
             peer.createFile(1, in: directory.path, identity: identity) { complete(.success($0)) }
@@ -249,7 +249,7 @@ enum FinderFileCreationIPCTests {
         }
 
         func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
-            connection.exportedInterface = NSXPCInterface(with: FinderFileCreationProtocol.self)
+            connection.exportedInterface = NSXPCInterface(with: (any FinderFileCreationProtocol).self)
             connection.exportedObject = makePeer(connection)
             connection.activate()
             return true

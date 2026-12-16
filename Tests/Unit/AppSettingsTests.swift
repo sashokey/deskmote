@@ -130,7 +130,7 @@ final class SettingsCoordinatorTests: XCTestCase {
 final class LaunchServiceStub: LaunchAtLoginServicing {
     var state: LaunchAtLoginState
     var stateAfterSet: LaunchAtLoginState?
-    var setError: Error?
+    var setError: (any Error)?
     private(set) var settingsOpenCount = 0
     private(set) var requests: [Bool] = []
 

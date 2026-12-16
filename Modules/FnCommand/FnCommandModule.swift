@@ -10,7 +10,7 @@ public final class FnCommandModule {
     private let hasPermission: () -> Bool
     private let requestPermission: () -> Bool
     private let makeTap: () -> any FnCommandTapSession
-    private var observers: [NSObjectProtocol] = []
+    private var observers: [any NSObjectProtocol] = []
     private var active: (id: UUID, tap: any FnCommandTapSession)?
     private var startupID: UUID?
     private var resumption: Task<Void, Never>?

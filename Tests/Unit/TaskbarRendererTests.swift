@@ -114,7 +114,7 @@ final class TaskbarRendererTests: XCTestCase {
     }
 
     private func sendTerminalDrag(_ drag: FileDrag, to destination: NSView) {
-        let callback = #selector(NSDraggingDestination.draggingEnded(_:))
+        let callback = #selector((any NSDraggingDestination).draggingEnded(_:))
         guard let method = unsafe class_getInstanceMethod(type(of: destination), callback),
               unsafe method != class_getInstanceMethod(NSView.self, callback) else { return }
         (destination as any NSDraggingDestination).draggingEnded?(drag)

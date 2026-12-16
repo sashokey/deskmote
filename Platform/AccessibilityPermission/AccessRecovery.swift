@@ -11,7 +11,7 @@ protocol PermissionEffectHandler: AnyObject {
 
 @MainActor
 final class PermissionRecoveryCoordinator {
-    private weak var handler: PermissionEffectHandler?
+    private weak var handler: (any PermissionEffectHandler)?
     private let installLocation: AppInstallLocation
     private let makeModel: () -> AccessibilityPermissionModel
 
@@ -24,7 +24,7 @@ final class PermissionRecoveryCoordinator {
     var phase: PermissionPhase { machine.phase }
 
     init(
-        handler: PermissionEffectHandler?,
+        handler: (any PermissionEffectHandler)?,
         permissionService: PermissionService,
         installLocation: AppInstallLocation,
         makeModel: (() -> AccessibilityPermissionModel)? = nil

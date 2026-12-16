@@ -3,7 +3,7 @@ import ApplicationServices
 
 @MainActor
 public final class CommandShiftModule {
-    public enum StartResult {
+    public enum StartResult: Sendable {
         case running
         case permissionRequired
         case unavailable
@@ -12,7 +12,7 @@ public final class CommandShiftModule {
     public var onInterruption: ((Bool) -> Void)?
     private let notifications = NSWorkspace.shared.notificationCenter
     private let monitor: KeyboardMonitor
-    private var observers: [NSObjectProtocol] = []
+    private var observers: [any NSObjectProtocol] = []
     private var sleeping = false
     private var sessionInactive = false
 

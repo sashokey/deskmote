@@ -18,7 +18,7 @@ protocol ScrollControlling {
 final class ScrollCoordinator {
     private let monitor: any DeviceMonitoring
     private let scrolling: any ScrollControlling
-    private let onFailure: (Error) -> Void
+    private let onFailure: (any Error) -> Void
     private var enabled = false
     private var running = false
     private var sleeping = false
@@ -26,7 +26,7 @@ final class ScrollCoordinator {
     private var failed = false
     var isRunning: Bool { running }
 
-    init(monitor: any DeviceMonitoring, scrolling: any ScrollControlling, onFailure: @escaping (Error) -> Void) {
+    init(monitor: any DeviceMonitoring, scrolling: any ScrollControlling, onFailure: @escaping (any Error) -> Void) {
         self.monitor = monitor
         self.scrolling = scrolling
         self.onFailure = onFailure
@@ -80,7 +80,7 @@ final class ScrollCoordinator {
         monitor.stop()
     }
 
-    private func fail(_ error: Error) {
+    private func fail(_ error: any Error) {
         guard !failed else { return }
         failed = true
         pause()
