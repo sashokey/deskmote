@@ -10,6 +10,7 @@ struct ApplicationEnvironment {
     var bundleURL = Bundle.main.bundleURL
     var permissionService = PermissionService()
     var makeModules: (@MainActor () -> [DeskMoteModuleToggle])?
+    var verifyInstallation: (@MainActor ([DeskMoteModuleToggle]) -> Void)?
     var moduleSessionIsActive: @MainActor () -> Bool = {
         let session = CGSessionCopyCurrentDictionary() as NSDictionary?
         return session?["kCGSSessionOnConsoleKey"] as? Bool ?? true
@@ -78,7 +79,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     )
 
     override convenience init() {
-        self.init(environment: ApplicationEnvironment())
+        var environment = ApplicationEnvironment()
+        if CommandLine.arguments.dropFirst().contains("--verify-installation") {
+            environment.verifyInstallation = Self.reportInstallation
+        }
+        self.init(environment: environment)
     }
 
     init(environment: ApplicationEnvironment, runtime: AppRuntime? = nil,
@@ -91,9 +96,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let stripOrderStore { self.stripOrderStore = stripOrderStore }
     }
 
+    private static func reportInstallation(_ modules: [DeskMoteModuleToggle]) {
+        let bundle = Bundle.main
+        guard let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+              let build = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+              let revision = bundle.object(forInfoDictionaryKey: "DeskMoteSourceRevision") as? String,
+              bundle.url(forResource: "AppIcon", withExtension: "icns") != nil,
+              !NSApp.windows.contains(where: \.isVisible),
+              modules.allSatisfy({ !$0.isRunning && !$0.title.isEmpty }) else { exit(EXIT_FAILURE) }
+        print(version, build, revision, modules.count)
+        exit(EXIT_SUCCESS)
+    }
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        if environment.verifyInstallation != nil { environment.setActivationPolicy(.prohibited) }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
-
-
+        if let verifyInstallation = environment.verifyInstallation {
+            verifyInstallation(modules)
+            return
+        }
         environment.resetAppearance()
 
         let location = AppInstallLocation(

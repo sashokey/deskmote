@@ -2605,6 +2605,30 @@ final class ApplicationBehaviorTests: XCTestCase {
         XCTAssertTrue(predicate(), file: file, line: line)
     }
 
+    func testInstallationCheckLoadsModulesWithoutStartingTheDesktop() {
+        for trusted in [true, false] {
+            var titles: [String] = []
+            let fixture = Fixture(trusted: trusted, configureEnvironment: { environment, defaults in
+                defaults.set(true, forKey: "deskmote.module.saved-input")
+                let module = DeskMoteModuleToggle(id: "saved-input", title: "Input", defaults: defaults, start: { _ in
+                    XCTFail("Installation check started an input module")
+                    return .unavailable
+                }, stop: {})
+                environment.makeModules = { [module] }
+                environment.verifyInstallation = { titles = $0.map(\.title) }
+            })
+            defer { fixture.stop() }
+            fixture.launch()
+            XCTAssertEqual(titles, ["Input"])
+            XCTAssertEqual(fixture.effects.instanceCleanupRequests, 0)
+            XCTAssertEqual(fixture.effects.statusCreations, 0)
+            XCTAssertEqual(fixture.effects.panelCreations, 0)
+            XCTAssertEqual(fixture.effects.prompts, 0)
+            XCTAssertTrue(fixture.effects.settingsURLs.isEmpty)
+            XCTAssertTrue(fixture.effects.windows.isEmpty)
+        }
+    }
+
     func testSavedModulesWaitForAnActiveSessionAtStartupWithoutBlockingTheCore() async {
         let notifications = NotificationCenter()
         var starts: [Bool] = []

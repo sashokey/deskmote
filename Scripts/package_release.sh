@@ -19,5 +19,6 @@ ditto -x -k "${pending}" "${extracted}"
 revision="$(set -e; git rev-parse --verify HEAD)"
 python3 -Werror -B Scripts/check_bundle.py "${extracted}/DeskMote.app" full "${version}" "${revision}"
 checksum="$(shasum -a 256 "${pending}" | awk '{ print $1 }')"
-python3 -Werror -B Scripts/publish_archive.py "${pending}" "${archive}"
+python3 -Werror -B Scripts/publish_archive.py "${pending}" "${archive}" \
+  "${extracted}/DeskMote.app" "${version}" "${revision}"
 printf '%s  %s\n' "${checksum}" "${archive}"

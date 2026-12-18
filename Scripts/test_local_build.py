@@ -183,6 +183,19 @@ class LocalBuildTests(unittest.TestCase):
             self.assertIn("DeprecationWarning: archive warning probe", warned.stderr)
             self.assertFalse(archive.exists())
             (scripts / "check_bundle.py").write_text("")
+            executable = root / "DeskMote.app/Contents/MacOS/DeskMote"
+            executable.parent.mkdir(parents=True)
+            shutil.copyfile(FIXTURES / "installation.sh", executable)
+            executable.chmod(0o755)
+            for option, value in (("FIXTURE_MODULES", "0"), ("FIXTURE_COMMIT", "2"), ("FIXTURE_EXIT", "1"),
+                                  ("FIXTURE_WARNING", "1")):
+                with self.subTest(option=option):
+                    environment[option] = value
+                    failed_startup = package()
+                    del environment[option]
+                    self.assertNotEqual(failed_startup.returncode, 0)
+                    self.assertIn("installation", failed_startup.stderr)
+                    self.assertFalse(archive.exists())
             retried = package()
             self.assertEqual(retried.returncode, 0, retried.stderr)
             self.assertTrue(archive.is_file())
