@@ -1,0 +1,20 @@
+{
+  "mypy": {
+    "repository": "https://github.com/python/mypy",
+    "version": "2.5.0",
+    "commit": "f3fedbcd65d9552b0027ef959ee1633d8b5624c7",
+    "source": {
+      "url": "https://files.pythonhosted.org/packages/ff/85/13e41bf81822685e87e4093e08a810504e22e15c6f9a4c3fe24cd95b264b/mypy-2.5.0.tar.gz",
+      "sha256": "98b7f06ae06aa27862e051eb6ac72292f23f6dc2db0a38086febec62d4256ad6"
+    },
+    "wheel": {
+      "url": "https://files.pythonhosted.org/packages/83/60/c2ec8028d27321b89284168c661c51a1cc53da1c1d2fbeeaa44daa9b23e3/mypy-2.5.0-cp315-cp315-macosx_11_0_arm64.whl",
+      "sha256": "71b74bd52dd8c603eb768afec3594ba847440deca8a96e4e35e94eb5aa3ecded"
+    }
+  },
+  "lockfiles": {
+    "Scripts/checks.lock": "fd56f9d8be0399742d4918d1c88f8a27588a808fb28422e2ab2c69138276133c",
+    "Scripts/installer.lock": "954be98193e1759c8f63bfc30394bbbefec94c8cc96b2671023f8074a512df52"
+  },
+  "installed_packages_sha256": "6d4ee3ed237291c2d78af997942b8080889325a454aecac14656443c44599ee2"
+}

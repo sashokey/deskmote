@@ -16,8 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 TOOLS = Path(os.environ.get("DESKMOTE_TOOLS", ROOT / ".build/checks")).resolve()
 PYTHON = TOOLS / "venv/bin/python"
 SHELLCHECK = TOOLS / "shellcheck"
-LOCK_HASH = "92ca4e6bb4a4c6a21ac2b51960c287c64e2f0cbca3ae1a8e9bbdcca276b8f7a6"
-PACKAGE_HASH = "1cd8f8ddc39b91dbb0d70c029378b29ce5961ba62102fc2e4bfc408029cd1b0a"
+LOCK_HASH = "fd56f9d8be0399742d4918d1c88f8a27588a808fb28422e2ab2c69138276133c"
+PACKAGE_HASH = "6d4ee3ed237291c2d78af997942b8080889325a454aecac14656443c44599ee2"
 SHELLCHECK_HASH = "ef0bab89fa35e41211ebbca73777ccfec91031cd117dab0b3749d0bef922d034"
 MYPY = (
     "--strict", "--disallow-any-expr", "--disallow-any-explicit", "--disallow-any-unimported",
@@ -53,7 +53,7 @@ def verify_tools() -> None:
         raise ValueError("Static analysis tool checksum mismatch")
     version = subprocess.check_output([PYTHON, "-I", "-B", "-Werror", "-m", "mypy", "--version"], text=True)
     shell = subprocess.check_output([SHELLCHECK, "--version"], text=True)
-    if version.strip() != "mypy 2.4.1 (compiled: yes)" or "version: 0.12.0" not in shell.splitlines():
+    if version.strip() != "mypy 2.5.0 (compiled: yes)" or "version: 0.12.0" not in shell.splitlines():
         raise ValueError("Unexpected static analysis tool version")
 
 

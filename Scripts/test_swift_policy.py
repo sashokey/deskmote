@@ -499,6 +499,7 @@ class SwiftPolicyIntegrationTests(unittest.TestCase):
             (scripts / "lib").mkdir(parents=True)
             shutil.copyfile(ROOT / "Scripts/test.sh", scripts / "test.sh")
             shutil.copyfile(ROOT / "Scripts/fixtures/xcode.sh", scripts / "lib/xcode.sh")
+            shutil.copyfile(ROOT / "Scripts/fixtures/discovery.py", scripts / "test_discovery.py")
             for name in ("check_localization.py", "check_static.py", "check_swift_policy.py"):
                 (scripts / name).touch()
             for configuration in ("Debug", "Release"):

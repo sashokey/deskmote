@@ -5,7 +5,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "${root}"
 tools="${DESKMOTE_TOOLS:-${root}/.build/checks}"
 python=/opt/homebrew/bin/python3.15
-lock=92ca4e6bb4a4c6a21ac2b51960c287c64e2f0cbca3ae1a8e9bbdcca276b8f7a6
+lock=fd56f9d8be0399742d4918d1c88f8a27588a808fb28422e2ab2c69138276133c
 installer=954be98193e1759c8f63bfc30394bbbefec94c8cc96b2671023f8074a512df52
 printf '%s  Scripts/checks.lock\n' "${lock}" | shasum -a 256 -c - >&2
 printf '%s  Scripts/installer.lock\n' "${installer}" | shasum -a 256 -c - >&2

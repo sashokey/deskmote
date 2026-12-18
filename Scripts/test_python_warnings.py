@@ -32,6 +32,7 @@ class PythonWarningTests(unittest.TestCase):
         (root / "Version.xcconfig").write_text("APP_VERSION = 1.1.1\n")
         shutil.copyfile(SCRIPTS / "fixtures/xcode.sh", scripts / "lib/xcode.sh")
         shutil.copyfile(SCRIPTS / "fixtures/binary.sh", scripts / "lib/release_binary.sh")
+        shutil.copyfile(SCRIPTS / "fixtures/discovery.py", scripts / "test_discovery.py")
         for name in ("check_static", "check_swift_policy", "check_release_inputs", "check_bundle",
                      "check_availability_warnings", "check_localization"):
             (scripts / (name + ".py")).touch()

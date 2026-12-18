@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from functools import cached_property
+import hashlib
 from pathlib import Path
 import shutil
 import subprocess
@@ -13,6 +14,25 @@ SCRIPTS = Path(__file__).resolve().parent
 
 
 class StaticCheckTests(unittest.TestCase):
+    def test_analysis_installation_matches_the_recorded_release(self) -> None:
+        from check_static import PYTHON, package_hash
+        from validated_data import json_value, mapping, text
+
+        manifest = SCRIPTS.parent / "dependencies.lock"
+        self.assertTrue(manifest.is_file())
+        pins = mapping(json_value(manifest.read_bytes()))
+        locks = mapping(pins["lockfiles"])
+        for filename in ("Scripts/checks.lock", "Scripts/installer.lock"):
+            self.assertEqual(hashlib.sha256((SCRIPTS.parent / filename).read_bytes()).hexdigest(), locks[filename])
+        analyzer = mapping(pins["mypy"])
+        version = text(analyzer["version"])
+        wheel = mapping(analyzer["wheel"])
+        packages = (SCRIPTS / "checks.lock").read_text().splitlines()
+        self.assertIn(f"mypy=={version} --hash=sha256:{text(wheel['sha256'])}", packages)
+        self.assertEqual(package_hash(), pins["installed_packages_sha256"])
+        actual = subprocess.check_output([PYTHON, "-I", "-B", "-Werror", "-m", "mypy", "--version"], text=True)
+        self.assertEqual(actual.strip(), f"mypy {version} (compiled: yes)")
+
     @cached_property
     def root(self) -> Path:
         directory = tempfile.TemporaryDirectory()
