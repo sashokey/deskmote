@@ -91,14 +91,26 @@ final class FnCommandTapPair: Sendable {
         } while installed.withLock({ $0?.shouldPollPointerAgain == true })
     }
 
+    private func disabledResource(_ kind: Kind) -> Resource? {
+        guard let resource = installed.withLock({ kind == .keyboard ? $0?.keyboard : $0?.pointer }) else { return nil }
+        if !resource.isEnabled() { return resource }
+        if kind == .pointer { installed.withLock { $0?.shouldPollPointerAgain = true } }
+        return nil
+    }
+
     func retireIfDisabled(_ kind: Kind) -> Bool {
-        guard let resource = installed.withLock({ kind == .keyboard ? $0?.keyboard : $0?.pointer }) else { return false }
-        if resource.isEnabled() {
-            if kind == .pointer { installed.withLock { $0?.shouldPollPointerAgain = true } }
-            return false
-        }
+        guard disabledResource(kind) != nil else { return false }
         stop()
         return true
+    }
+
+    func timeoutRecovery(_ kind: Kind) -> Activation? {
+        guard let disabled = disabledResource(kind), let pair = installed.withLock({ $0 }) else { return nil }
+        return Activation(enable: { mayEnable in
+            mayEnable() && disabled.enable()
+        }, verify: {
+            pair.pointer.isEnabled() && pair.keyboard.isEnabled()
+        })
     }
 
     func stop() {
@@ -156,7 +168,10 @@ final class FnCommandTap: FnCommandTapSession {
 }
 
 fileprivate final class Worker: Sendable {
-    private enum Phase { case preparing, activating, running }
+    private enum Phase {
+        case preparing, activating, running, recovering
+        var activationPending: Bool { self == .activating || self == .recovering }
+    }
 
     private struct Lifetime {
         var policy: FnCommandPolicy
@@ -246,7 +261,12 @@ fileprivate final class Worker: Sendable {
     private func beginActivation(_ activation: FnCommandTapPair.Activation) {
         let canActivate = lifetime.withLock { state in
             guard !state.cancelled else { return false }
-            state.phase = .activating
+            if state.phase == .running {
+                state.policy.reset()
+                state.phase = .recovering
+            } else {
+                state.phase = .activating
+            }
             return true
         }
         guard canActivate else { return }
@@ -276,14 +296,16 @@ fileprivate final class Worker: Sendable {
             performActivation(verify, verify: verify)
             return
         }
-        let (ready, pending) = lifetime.withLock { state in
+        let (ready, pending, failedRecovery) = lifetime.withLock { state in
             let ready = succeeded && !state.cancelled
+            let failedRecovery = !succeeded && !state.cancelled && state.phase == .recovering
             state.phase = ready ? .running : .preparing
             defer { state.startup = nil }
-            return (ready, state.startup)
+            return (ready, state.startup, failedRecovery)
         }
         if !ready { retireAndStopRunLoop() }
         pending?.resume(returning: ready)
+        if failedRecovery { Task { @MainActor in onFailure() } }
     }
 
     func cancel() {
@@ -301,13 +323,13 @@ fileprivate final class Worker: Sendable {
             state.cancelled = true
             pending = state.startup
             state.startup = nil
-            if state.phase != .activating, let loop = state.loop {
+            if !state.phase.activationPending, let loop = state.loop {
                 CFRunLoopPerformBlock(loop, CFRunLoopMode.defaultMode.rawValue) { [weak self] in
                     self?.retireAndStopRunLoop()
                 }
                 CFRunLoopWakeUp(loop)
             }
-            return state.phase == .running
+            return state.phase == .running || state.phase == .recovering
         }
         pending?.resume(returning: false)
         return interrupted
@@ -359,13 +381,22 @@ fileprivate final class Worker: Sendable {
 
     private func shouldProcess(_ type: CGEventType, from kind: FnCommandTapPair.Kind) -> Bool {
         let disabled = type == .tapDisabledByTimeout || type == .tapDisabledByUserInput
-        let running = lifetime.withLock { state in
-            guard !state.cancelled else { return false }
-            if disabled && state.phase == .activating { state.disableObservedDuringActivation = true }
-            return state.phase == .running
+        let phase: Phase? = lifetime.withLock { state in
+            guard !state.cancelled else { return nil }
+            if disabled && state.phase.activationPending { state.disableObservedDuringActivation = true }
+            return state.phase
         }
-        guard disabled else { return running }
-        if running, pair.retireIfDisabled(kind) { interrupt() }
+        guard disabled else { return phase == .running }
+        if phase == .recovering && type == .tapDisabledByUserInput {
+            interrupt()
+            return false
+        }
+        guard phase == .running else { return false }
+        if type == .tapDisabledByTimeout {
+            if let recovery = pair.timeoutRecovery(kind) { beginActivation(recovery) }
+        } else if pair.retireIfDisabled(kind) {
+            interrupt()
+        }
         return false
     }
 

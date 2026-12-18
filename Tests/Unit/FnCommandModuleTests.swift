@@ -6,6 +6,124 @@ import XCTest
 @testable import FnCommand
 
 final class FnCommandModuleTests: XCTestCase {
+    func testTimeoutOnlyReactivatesTheDisabledHandlerAndVerifiesBoth() throws {
+        let system = TapResources()
+        let pair = FnCommandTapPair()
+        XCTAssertTrue(pair.start(create: system.create))
+        defer { pair.stop() }
+        let pointer = try XCTUnwrap(system.resources.first)
+        let keyboard = try XCTUnwrap(system.resources.last)
+        XCTAssertNil(pair.timeoutRecovery(.keyboard))
+        pointer.enabled = false
+        let recovery = try XCTUnwrap(pair.timeoutRecovery(.pointer))
+        XCTAssertFalse(recovery.enable { false })
+        XCTAssertFalse(pointer.enabled)
+        XCTAssertTrue(recovery.enable { true })
+        XCTAssertTrue(recovery.verify())
+        keyboard.enabled = false
+        XCTAssertFalse(recovery.verify())
+    }
+
+    @MainActor
+    func testTimeoutRecoveryHonorsUserDisablementWhileReactivating() async {
+        let system = BlockingTapActivation()
+        system.allowKeyboardActivationToFinish.signal()
+        let tap = FnCommandTap(makeResource: system.makeResource)
+        defer { tap.stop() }
+        var failures = 0
+        let started = await tap.start(onFailure: { failures += 1 })
+        XCTAssertTrue(started)
+        system.performOnWorker { system.disableKeyboard(.tapDisabledByTimeout) }
+        XCTAssertEqual(system.recoveryStarted.wait(timeout: .now() + .seconds(2)), .success)
+        system.performOnWorker {
+            system.disableKeyboard(.tapDisabledByUserInput)
+            system.allowKeyboardActivationToFinish.signal()
+        }
+        let deadline = ContinuousClock.now + .seconds(1)
+        while (failures == 0 || system.retiredCount != 2) && .now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(failures, 1)
+        XCTAssertEqual(system.retiredCount, 2)
+        XCTAssertFalse(system.keyboardEnabled)
+    }
+
+    @MainActor
+    func testUserDisablementAndFailedReactivationStopOnce() async {
+        for reason in [CGEventType.tapDisabledByUserInput, .tapDisabledByTimeout] {
+            let system = BlockingTapActivation()
+            system.allowKeyboardActivationToFinish.signal()
+            let tap = FnCommandTap(makeResource: system.makeResource)
+            var failures = 0
+            let started = await tap.start(onFailure: { failures += 1 })
+            XCTAssertTrue(started)
+            system.rejectRecovery()
+            system.performOnWorker { system.disableKeyboard(reason) }
+            XCTAssertEqual(system.allRetired.wait(timeout: .now() + .seconds(2)), .success)
+            let deadline = ContinuousClock.now + .seconds(1)
+            while failures == 0 && .now < deadline { await Task.yield() }
+            XCTAssertEqual(failures, 1)
+            XCTAssertEqual(system.attempts, reason == .tapDisabledByTimeout ? 2 : 1)
+            XCTAssertEqual(system.retiredCount, 2)
+            tap.stop()
+        }
+    }
+
+    @MainActor
+    func testStopDuringRecoveryRetiresBothTapsWithoutReportingFailure() async {
+        let system = BlockingTapActivation()
+        system.allowKeyboardActivationToFinish.signal()
+        let tap = FnCommandTap(makeResource: system.makeResource)
+        let started = await tap.start(onFailure: { XCTFail("Stop produced an interruption") })
+        XCTAssertTrue(started)
+        system.performOnWorker { system.disableKeyboard(.tapDisabledByTimeout) }
+        XCTAssertEqual(system.recoveryStarted.wait(timeout: .now() + .seconds(2)), .success)
+        tap.stop()
+        system.allowKeyboardActivationToFinish.signal()
+        XCTAssertEqual(system.allRetired.wait(timeout: .now() + .seconds(2)), .success)
+        XCTAssertEqual(system.retiredCount, 2)
+        XCTAssertFalse(system.keyboardEnabled)
+    }
+
+    @MainActor
+    func testTimeoutRestoresSelectAllAndClearsInterruptedGesture() async {
+        let system = BlockingTapActivation()
+        system.allowKeyboardActivationToFinish.signal()
+        let tap = FnCommandTap(makeResource: system.makeResource)
+        defer { tap.stop() }
+        let started = await tap.start(onFailure: { XCTFail("Recoverable timeout stopped the module") })
+        XCTAssertTrue(started)
+        system.allowKeyboardActivationToFinish.signal()
+        let timeout = DispatchSemaphore(value: 0)
+        system.performOnWorker {
+            _ = system.deliverKeyboard(.flagsChanged, keyCode: kVK_Function, flags: .maskSecondaryFn)
+            _ = system.deliverKeyboard(.flagsChanged, keyCode: kVK_Shift, flags: [.maskSecondaryFn, .maskShift])
+            system.disableKeyboard(.tapDisabledByTimeout)
+            timeout.signal()
+        }
+        XCTAssertEqual(timeout.wait(timeout: .now() + .seconds(2)), .success)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !system.keyboardEnabled && system.retiredCount == 0 && .now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        guard system.keyboardEnabled else {
+            XCTFail("Fn+A no longer has a keyboard handler after a timeout")
+            return
+        }
+        let delivered = DispatchSemaphore(value: 0)
+        system.performOnWorker {
+            let fn = system.deliverKeyboard(.flagsChanged, keyCode: kVK_Function, flags: .maskSecondaryFn)
+            XCTAssertEqual(fn, .maskSecondaryFn)
+            for _ in 0..<2 {
+                XCTAssertEqual(system.deliverKeyboard(.keyDown, keyCode: kVK_ANSI_A, flags: .maskSecondaryFn), .maskCommand)
+                XCTAssertEqual(system.deliverKeyboard(.keyUp, keyCode: kVK_ANSI_A, flags: .maskSecondaryFn), .maskCommand)
+            }
+            delivered.signal()
+        }
+        XCTAssertEqual(delivered.wait(timeout: .now() + .seconds(2)), .success)
+        XCTAssertEqual(system.retiredCount, 0)
+    }
+
     @MainActor
     func testPermissionDenialAndExplicitRetry() async {
         let system = TapSystem(authorized: false)
@@ -492,14 +610,24 @@ private final class BlockingTapActivation: Sendable {
         var loop: CFRunLoop?
         var keyboardCallbacks: FnCommandTapPair.Callbacks?
         var keyboardVerificationCount = 0
-        var activationStarted = false
+        var attempts = 0
+        var rejectRecovery = false
         var keyboardEnabled = false
         var pointerEnabled = false
         var retiredCount = 0
         var retiredWhileRunLoopWasActive = true
     }
 
-    var activationStarted: Bool { state.withLock { $0.activationStarted } }
+    var activationStarted: Bool { attempts > 0 }
+    var attempts: Int { state.withLock { $0.attempts } }
+    let recoveryStarted = DispatchSemaphore(value: 0)
+    func rejectRecovery() { state.withLock { $0.rejectRecovery = true } }
+    var keyboardEnabled: Bool { state.withLock { $0.keyboardEnabled } }
+
+    func disableKeyboard(_ reason: CGEventType) {
+        state.withLock { $0.keyboardEnabled = false }
+        _ = deliverKeyboard(reason)
+    }
     let allowKeyboardActivationToFinish = DispatchSemaphore(value: 0)
     let allRetired = DispatchSemaphore(value: 0)
     private let state = Mutex(State())
@@ -522,7 +650,11 @@ private final class BlockingTapActivation: Sendable {
         }
         return .init(installedMask: registration.mask, enable: {
             if keyboard {
-                self.state.withLock { $0.activationStarted = true }
+                self.state.withLock { $0.attempts += 1 }
+                if self.attempts > 1 {
+                    self.recoveryStarted.signal()
+                    if self.state.withLock({ $0.rejectRecovery }) { return false }
+                }
                 guard self.allowKeyboardActivationToFinish.wait(timeout: .now() + .seconds(5)) == .success else {
                     return false
                 }
