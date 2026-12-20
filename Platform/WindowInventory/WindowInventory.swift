@@ -219,16 +219,47 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     private struct QueuedFinderCreationRetry {
         let identity: ScanAdmissionDecision.ProcessIdentity
         let mutationGeneration: UInt64
-        var batches: [[AXFinderCreationHint]] = []
+        private(set) var batches: [[AXFinderCreationHint]] = []
 
         func contains(_ element: AXElementKey) -> Bool {
             batches.joined().contains { $0.element == element }
+        }
+
+        mutating func enqueue(_ hints: [AXFinderCreationHint], admitting accepts: (AXFinderCreationHint) -> Bool) -> Bool {
+            var known = Set(batches.joined().map(\.element))
+            let batch = hints.filter { accepts($0) && known.insert($0.element).inserted }
+            guard !batch.isEmpty else { return false }
+            batches.append(batch)
+            return true
+        }
+
+        mutating func takeNext(admitting accepts: (AXFinderCreationHint) -> Bool) -> [AXFinderCreationHint]? {
+            var knownIDs = Set<CGWindowID>()
+            batches = batches.compactMap { batch in
+                let eligible = batch.filter { hint in
+                    accepts(hint) && (hint.windowID.map { knownIDs.insert($0).inserted } ?? true)
+                }
+                return eligible.isEmpty ? nil : eligible
+            }
+            return batches.isEmpty ? nil : batches.removeFirst()
         }
     }
 
     private struct FinderCreationRetryResult {
         let windows: [AXWindowSnapshot]
         let cgSnapshot: AppTrackerCGWindowSnapshot
+
+        func survivingWindows(in current: AppTrackerCGWindowSnapshot) -> [AXWindowSnapshot] {
+            guard !cgSnapshot.captureFailed, !current.captureFailed,
+                  let previousTime = cgSnapshot.capturedAt, let currentTime = current.capturedAt,
+                  previousTime < currentTime else { return windows }
+            var surviving = windows
+            surviving.removeAll { window in
+                guard let id = window.cgWindowID else { return false }
+                return cgSnapshot.allWindowIDs.contains(id) && !current.allWindowIDs.contains(id)
+            }
+            return surviving
+        }
     }
 
     private struct ActiveFinderCreationRetry {
@@ -2215,14 +2246,10 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
            previous.mutationGeneration == queued.mutationGeneration {
             queued = previous
         }
-        var knownElements = Set(queued.batches.joined().map(\.element))
-        let batch = hints.filter { hint in
+        let added = queued.enqueue(hints) { hint in
             canAdmitCreatedWindow(hint.element, id: hint.windowID, in: app, cgSnapshot: cgSnapshot)
-                && knownElements.insert(hint.element).inserted
         }
-        guard !batch.isEmpty else { return }
-        queued.batches.append(batch)
-        queuedFinderCreationRetries[pid] = queued
+        if added { queuedFinderCreationRetries[pid] = queued }
     }
 
     private func consumeFinderCreationRetry(pid: pid_t, cgSnapshot: AppTrackerCGWindowSnapshot) {
@@ -2232,16 +2259,9 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         guard ScanAdmissionDecision.ProcessIdentity.matches(probed: queued.identity, current: identity),
               canReadTrackedProcess(pid: pid, identity: identity) else { return }
 
-        var knownIDs = Set<CGWindowID>()
-        queued.batches = queued.batches.compactMap { batch in
-            let eligible = batch.filter { hint in
-                canAdmitCreatedWindow(hint.element, id: hint.windowID, in: app, cgSnapshot: cgSnapshot)
-                    && (hint.windowID.map { knownIDs.insert($0).inserted } ?? true)
-            }
-            return eligible.isEmpty ? nil : eligible
-        }
-        guard !queued.batches.isEmpty else { return }
-        let candidates = queued.batches.removeFirst()
+        guard let candidates = queued.takeNext(admitting: { hint in
+            canAdmitCreatedWindow(hint.element, id: hint.windowID, in: app, cgSnapshot: cgSnapshot)
+        }) else { return }
         if !queued.batches.isEmpty { queuedFinderCreationRetries[pid] = queued }
 
         let token = readScheduler.nextToken()
@@ -2280,17 +2300,8 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         activeFinderCreationRetries.removeValue(forKey: pid)
         guard mutationGenerations[pid, default: 0] == active.mutationGeneration,
               let app = trackedApp(matching: active.identity) else { return nil }
-        let recoverySnapshot = result.cgSnapshot
-        let cgSnapshot = currentCGSnapshot(recoverySnapshot)
-        var windows = result.windows
-        if !recoverySnapshot.captureFailed, !cgSnapshot.captureFailed,
-           let recoveryCapturedAt = recoverySnapshot.capturedAt, let capturedAt = cgSnapshot.capturedAt,
-           recoveryCapturedAt < capturedAt {
-            windows.removeAll { window in
-                guard let id = window.cgWindowID else { return false }
-                return recoverySnapshot.allWindowIDs.contains(id) && !cgSnapshot.allWindowIDs.contains(id)
-            }
-        }
+        let cgSnapshot = currentCGSnapshot(result.cgSnapshot)
+        let windows = result.survivingWindows(in: cgSnapshot)
         if admitCreatedWindows(windows, for: app, cgSnapshot: cgSnapshot) {
             recordLaunchWindowAdmission(pid: pid)
             finishExhaustedLaunchFocus(pid: pid)
