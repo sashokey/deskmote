@@ -2,6 +2,31 @@ import XCTest
 
 @MainActor
 final class TaskbarInteractionTests: XCTestCase {
+    func testDragBoundsUseOnlyMatchingButtonsForTheSlotAndAllButtonsForTheClamp() throws {
+        func button(_ group: String, _ id: String, _ x: CGFloat) -> TaskbarButtonLayout {
+            TaskbarButtonLayout(id: id, groupID: group, windowIDs: [id], isCombined: false,
+                                frame: CGRect(x: x, y: 2, width: 40, height: 28))
+        }
+        let layout = TaskbarLayoutResult(buttons: [button("left", "a", 10), button("editor", "b", 52),
+                                                   button("editor", "c", 94), button("right", "d", 136)],
+                                         overflowGroups: [], overflowFrame: nil, combinedGroups: [])
+        let bounds = try XCTUnwrap(layout.dragBounds(for: "editor"))
+        XCTAssertEqual(bounds.slot, CGRect(x: 52, y: 2, width: 82, height: 28))
+        XCTAssertEqual(bounds.occupied, CGRect(x: 10, y: 2, width: 166, height: 28))
+        XCTAssertNil(layout.dragBounds(for: "absent"))
+    }
+
+    func testFrameValidationPreservesRoundingAndRejectsUnrepresentableEdges() {
+        let frame = CGRect(x: -1.5, y: 1.5, width: 0.3, height: 10.1)
+        XCTAssertTrue(WindowFrameMatchPolicy.isValid(frame))
+        XCTAssertEqual(WindowFrameMatchPolicy.signature(for: frame), "-2:2:0:10")
+        let large = CGFloat(Int.max) / 2
+        let invalid = CGRect(x: large, y: 0, width: large, height: 1)
+        XCTAssertFalse(WindowFrameMatchPolicy.isValid(invalid))
+        XCTAssertNil(WindowFrameMatchPolicy.integralComponents(for: invalid))
+        XCTAssertEqual(WindowFrameMatchPolicy.signature(for: invalid), "no-frame")
+    }
+
     @MainActor
     private final class Clock {
         var waiters: [CheckedContinuation<Void, Never>] = []

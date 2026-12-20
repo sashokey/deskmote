@@ -75,9 +75,18 @@ enum TaskbarPresentation {
         }
     }
 
+    static func overflowWindows(in groups: [TaskbarGroupPresentation], groupIDs: [String]) -> [TaskbarWindowPresentation] {
+        guard !groupIDs.isEmpty else { return [] }
+        let included = Set(groupIDs)
+        return groups.lazy.filter { included.contains($0.id) }.flatMap(\.windows)
+    }
+
     static func actionWindowIDs(_ windows: [TaskbarWindowPresentation]) -> [String] {
         var seen = Set<String>()
-        return windows.map(\.item.actionWindowID).filter { seen.insert($0).inserted }
+        return windows.compactMap { window in
+            let id = window.item.actionWindowID
+            return seen.insert(id).inserted ? id : nil
+        }
     }
 }
 
@@ -87,12 +96,22 @@ enum TaskbarContextAction: Equatable {
     case quitApplication
 }
 
-enum TaskbarContextMenuModel {
-    static func actions(button: TaskbarButtonLayout, group: TaskbarGroupPresentation) -> [TaskbarContextAction] {
-        let windows = group.windows.filter { button.windowIDs.contains($0.id) }
-        let ids = TaskbarPresentation.actionWindowIDs(windows)
+struct TaskbarContextMenuModel {
+    let representedWindows: [TaskbarWindowPresentation]
+    let actions: [TaskbarContextAction]
+
+    init(button: TaskbarButtonLayout, group: TaskbarGroupPresentation) {
+        if button.isCombined && group.windows.elementsEqual(button.windowIDs, by: { $0.id == $1 }) {
+            representedWindows = group.windows
+        } else {
+            representedWindows = group.windows.filter { button.windowIDs.contains($0.id) }
+        }
+        let ids = TaskbarPresentation.actionWindowIDs(representedWindows)
         let quit: [TaskbarContextAction] = group.windows.isEmpty ? [] : [.quitApplication]
-        guard let first = ids.first else { return quit }
-        return [button.isCombined ? .closeWindows(ids) : .closeWindow(first)] + quit
+        if let first = ids.first {
+            actions = [button.isCombined ? .closeWindows(ids) : .closeWindow(first)] + quit
+        } else {
+            actions = quit
+        }
     }
 }

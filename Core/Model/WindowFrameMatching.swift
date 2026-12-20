@@ -4,19 +4,35 @@ import Foundation
 struct WindowFrameMatchPolicy {
     static let tolerance: CGFloat = 24
 
+    private struct IntegralFrame {
+        let x: Int
+        let y: Int
+        let width: Int
+        let height: Int
+
+        init?(_ bounds: CGRect) {
+            func rounded(_ value: CGFloat) -> Int? {
+                value.isFinite ? Int(exactly: value.rounded()) : nil
+            }
+
+            guard bounds.size.width > 0, bounds.size.height > 0,
+                  let x = rounded(bounds.origin.x), let y = rounded(bounds.origin.y),
+                  let width = rounded(bounds.size.width), let height = rounded(bounds.size.height),
+                  rounded(bounds.maxX) != nil, rounded(bounds.maxY) != nil else { return nil }
+            self.x = x
+            self.y = y
+            self.width = width
+            self.height = height
+        }
+    }
+
     static func integralComponents(for bounds: CGRect) -> [Int]? {
-        guard bounds.size.width > 0, bounds.size.height > 0 else { return nil }
-        let values = [bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height]
-        let components = values.compactMap { $0.isFinite ? Int(exactly: $0.rounded()) : nil }
-        guard components.count == values.count,
-              bounds.maxX.isFinite, bounds.maxY.isFinite,
-              Int(exactly: bounds.maxX.rounded()) != nil,
-              Int(exactly: bounds.maxY.rounded()) != nil else { return nil }
-        return components
+        guard let frame = IntegralFrame(bounds) else { return nil }
+        return [frame.x, frame.y, frame.width, frame.height]
     }
 
     static func isValid(_ bounds: CGRect) -> Bool {
-        integralComponents(for: bounds) != nil
+        IntegralFrame(bounds) != nil
     }
 
     static func areClose(
@@ -41,7 +57,7 @@ struct WindowFrameMatchPolicy {
     }
 
     static func signature(for bounds: CGRect?) -> String {
-        guard let bounds, let values = integralComponents(for: bounds) else { return "no-frame" }
-        return values.map(String.init).joined(separator: ":")
+        guard let bounds, let frame = IntegralFrame(bounds) else { return "no-frame" }
+        return "\(frame.x):\(frame.y):\(frame.width):\(frame.height)"
     }
 }

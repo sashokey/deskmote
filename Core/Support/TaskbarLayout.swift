@@ -55,6 +55,28 @@ struct TaskbarLayoutResult: Equatable {
     let overflowGroups: [String]
     let overflowFrame: CGRect?
     let combinedGroups: Set<String>
+
+    func dragSource(for groupID: String) -> (frame: CGRect, ids: Set<String>)? {
+        var frame = CGRect.null
+        var ids = Set<String>()
+        for button in buttons where button.groupID == groupID {
+            frame = frame.union(button.frame)
+            ids.insert(button.id)
+        }
+        guard !ids.isEmpty else { return nil }
+        return (frame, ids)
+    }
+
+    func dragBounds(for groupID: String) -> (slot: CGRect, occupied: CGRect)? {
+        var slot = CGRect.null
+        var occupied = CGRect.null
+        for button in buttons {
+            occupied = occupied.union(button.frame)
+            if button.groupID == groupID { slot = slot.union(button.frame) }
+        }
+        guard !slot.isNull else { return nil }
+        return (slot, occupied)
+    }
 }
 
 enum TaskbarLayout {

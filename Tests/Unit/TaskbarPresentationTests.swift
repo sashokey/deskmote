@@ -1,6 +1,26 @@
 import XCTest
 
 final class TaskbarPresentationTests: XCTestCase {
+    func testContextMenuKeepsGroupOrderForPartialAndRepeatedIDs() {
+        let group = groups([item("a"), item("b"), item("c")], order: ["a", "b", "c"])[0]
+        let button = TaskbarButtonLayout(id: "group:editor", groupID: group.id,
+                                         windowIDs: ["c", "missing", "a", "a"], isCombined: true, frame: .zero)
+        let menu = TaskbarContextMenuModel(button: button, group: group)
+        XCTAssertEqual(menu.representedWindows.map(\.id), ["a", "c"])
+        XCTAssertEqual(menu.actions, [.closeWindows(["a", "c"]), .quitApplication])
+    }
+
+    func testOverflowKeepsLiveOrderWhenThePreviewOrderChanges() {
+        let windows = groups([item("a"), item("b"), item("c")], order: ["a", "b", "c"])[0].windows
+        let live = [
+            TaskbarGroupPresentation(id: "first", name: "First", windows: Array(windows.prefix(2))),
+            TaskbarGroupPresentation(id: "last", name: "Last", windows: Array(windows.suffix(1)))
+        ]
+        let result = TaskbarPresentation.overflowWindows(in: live, groupIDs: ["last", "missing", "first", "last"])
+        XCTAssertEqual(result.map(\.id), ["a", "b", "c"])
+        XCTAssertTrue(TaskbarPresentation.overflowWindows(in: live, groupIDs: []).isEmpty)
+    }
+
     func testWindowStatusSurvivesPresentationWithoutLosingItsType() {
         let cases: [WindowStatus] = [.active, .inactive, .minimized, .hidden, .closedPending, .disappeared]
         for status in cases {
@@ -118,20 +138,20 @@ final class TaskbarPresentationTests: XCTestCase {
     func testSeparateButtonClosesOnlyItsWindowThenOffersQuit() {
         let group = groups([item("a"), item("b")], order: ["a", "b"])[0]
         let layout = TaskbarButtonLayout(id: "window:b", groupID: group.id, windowIDs: ["b"], isCombined: false, frame: .zero)
-        XCTAssertEqual(TaskbarContextMenuModel.actions(button: layout, group: group), [.closeWindow("b"), .quitApplication])
+        XCTAssertEqual(TaskbarContextMenuModel(button: layout, group: group).actions, [.closeWindow("b"), .quitApplication])
     }
 
     func testCombinedButtonClosesItsRepresentedWindowsThenOffersQuit() {
         let group = groups([item("a"), item("b")], order: ["a", "b"])[0]
         let layout = TaskbarButtonLayout(id: "group:editor", groupID: group.id, windowIDs: ["a", "b"], isCombined: true, frame: .zero)
-        XCTAssertEqual(TaskbarContextMenuModel.actions(button: layout, group: group), [.closeWindows(["a", "b"]), .quitApplication])
+        XCTAssertEqual(TaskbarContextMenuModel(button: layout, group: group).actions, [.closeWindows(["a", "b"]), .quitApplication])
     }
 
     func testCombinedMenuDoesNotCloseAWindowRepresentedOnAnotherDisplay() {
         let items = [item("a"), item("b"), item("remote", display: "right")]
         let group = groups(items, order: items.map(\.id))[0]
         let layout = TaskbarButtonLayout(id: "group:editor", groupID: group.id, windowIDs: ["a", "b"], isCombined: true, frame: .zero)
-        XCTAssertEqual(TaskbarContextMenuModel.actions(button: layout, group: group), [.closeWindows(["a", "b"]), .quitApplication])
+        XCTAssertEqual(TaskbarContextMenuModel(button: layout, group: group).actions, [.closeWindows(["a", "b"]), .quitApplication])
     }
 
     func testWindowsOnOtherSpacesAreExcludedFromCombinedGroupsAndCloseActions() throws {
@@ -143,7 +163,7 @@ final class TaskbarPresentationTests: XCTestCase {
             activeItemID: nil, spaces: spaces, appName: { $0.appID })
         XCTAssertEqual(result[0].windows.map(\.id), ["a", "b"])
         let button = TaskbarButtonLayout(id: "group:editor", groupID: result[0].id, windowIDs: result[0].windows.map(\.id), isCombined: true, frame: .zero)
-        XCTAssertEqual(TaskbarContextMenuModel.actions(button: button, group: result[0]), [.closeWindows(["a", "b"]), .quitApplication])
+        XCTAssertEqual(TaskbarContextMenuModel(button: button, group: result[0]).actions, [.closeWindows(["a", "b"]), .quitApplication])
     }
 
     func testMinimizedWindowKeepsItsSpaceAndDisplayDuringAPartialRead() throws {

@@ -405,6 +405,7 @@ final class TaskbarContentView: NSView {
                 }
             } else { view.frame = frame }
         }
+        let overflowWindows = TaskbarPresentation.overflowWindows(in: groups, groupIDs: result.overflowGroups)
         if let overflowFrame = result.overflowFrame {
             let frame = interactionFrame(for: overflowFrame)
             let view = overflowButton ?? TaskbarButtonView(frame: frame)
@@ -413,9 +414,8 @@ final class TaskbarContentView: NSView {
                 addSubview(view)
                 overflowButton = view
             }
-            let overflowIDs = Set(result.overflowGroups)
-            let targets = groups.filter { overflowIDs.contains($0.id) }.flatMap(\.windows).map(\.item.actionIdentity)
-            updateActionTargets(.list(Set(targets)), for: view, buttonID: "overflow")
+            let targets = Set(overflowWindows.lazy.map(\.item.actionIdentity))
+            updateActionTargets(.list(targets), for: view, buttonID: "overflow")
             view.frame = frame
             if !view.isOverflow { view.isOverflow = true }
             view.title = String(localized: "More windows")
@@ -424,16 +424,17 @@ final class TaskbarContentView: NSView {
             view.onHover = { [weak self] entered in self?.hover(buttonID: "overflow", entered: entered) }
             view.acceptPointerEntry = { [weak self] timestamp in self?.acceptPointerEntry(timestamp) ?? false }
         } else { overflowButton?.removeFromSuperview(); overflowButton = nil }
-        updateOpenList(using: groupLookup)
+        updateOpenList(using: groupLookup, overflowWindows: overflowWindows)
     }
 
-    private func updateOpenList(using groupLookup: [String: TaskbarGroupPresentation]) {
+    private func updateOpenList(using groupLookup: [String: TaskbarGroupPresentation],
+                                overflowWindows: [TaskbarWindowPresentation]) {
         guard let listGroupID, let windowList else { return }
         let anchor: CGRect?
         let liveWindows: [TaskbarWindowPresentation]?
         if listGroupID == "overflow" {
             anchor = layoutResult.overflowFrame
-            liveWindows = groups.filter { layoutResult.overflowGroups.contains($0.id) }.flatMap(\.windows)
+            liveWindows = overflowWindows
         } else {
             anchor = layoutResult.buttons.first { $0.groupID == listGroupID && $0.isCombined }?.frame
             liveWindows = groupLookup[listGroupID]?.windows
@@ -596,8 +597,7 @@ final class TaskbarContentView: NSView {
 
     private func showOverflow(openedByClick: Bool = false) {
         guard let anchor = layoutResult.overflowFrame else { return }
-        let ids = Set(layoutResult.overflowGroups)
-        let windows = groups.filter { ids.contains($0.id) }.flatMap(\.windows)
+        let windows = TaskbarPresentation.overflowWindows(in: groups, groupIDs: layoutResult.overflowGroups)
         showWindowList(group: TaskbarGroupPresentation(id: "overflow", name: String(localized: "More windows"), windows: windows),
                     anchor: anchor, openedByClick: openedByClick)
     }
@@ -607,7 +607,8 @@ final class TaskbarContentView: NSView {
               let button = layoutResult.buttons.first(where: { $0.id == buttonID }),
               let group = groups.first(where: { $0.id == button.groupID }) else { return }
         dismissPopups()
-        let entries = TaskbarContextMenuModel.actions(button: button, group: group).map { action in
+        let menu = TaskbarContextMenuModel(button: button, group: group)
+        let entries = menu.actions.map { action in
             switch action {
             case let .closeWindow(id):
                 return TaskbarMenuEntry(title: String(localized: "Close window"), symbol: "xmark", action: { [weak self] in self?.closeIfLive(id, expectedWindows: group.windows) })
@@ -619,7 +620,7 @@ final class TaskbarContentView: NSView {
                     }
                 })
             case .quitApplication:
-                let representedWindows = group.windows.filter { button.windowIDs.contains($0.id) }
+                let representedWindows = menu.representedWindows
                 return TaskbarMenuEntry(title: String(localized: "Quit"), symbol: "power", action: { [weak self] in
                     guard let self, self.canUseWindowActions(),
                           let current = self.groups.first(where: { $0.id == group.id }) else { return }
@@ -646,25 +647,21 @@ final class TaskbarContentView: NSView {
     }
 
     private func dragFrames(in result: TaskbarLayoutResult) -> (slot: CGRect, displayed: CGRect)? {
-        guard let id = draggedGroupID, let dragGeometry else { return nil }
-        let slot = result.buttons.filter { $0.groupID == id }.map(\.frame).reduce(CGRect.null) { $0.union($1) }
-        guard !slot.isNull else { return nil }
-        let occupied = result.buttons.map(\.frame).reduce(CGRect.null) { $0.union($1) }
-        return (slot, dragGeometry.frame(pointer: dragPointer, groupWidth: slot.width, occupiedBounds: occupied))
+        guard let id = draggedGroupID, let dragGeometry, let bounds = result.dragBounds(for: id) else { return nil }
+        return (bounds.slot, dragGeometry.frame(pointer: dragPointer, groupWidth: bounds.slot.width,
+                                                occupiedBounds: bounds.occupied))
     }
 
     private func beginGroupDrag(_ id: String, event: NSEvent, start: CGPoint) {
         guard let group = groups.first(where: { $0.id == id }), !group.windows.isEmpty else { return }
         dismissPopups()
         cancelFileHover()
-        let rectangles = layoutResult.buttons.filter { $0.groupID == id }.map(\.frame)
-        guard let first = rectangles.first else { return }
-        let frame = rectangles.dropFirst().reduce(first) { $0.union($1) }
+        guard let source = layoutResult.dragSource(for: id) else { return }
         draggedGroupID = id
         dragMembers = group.windows.map(\.id)
-        dragButtonIDs = Set(layoutResult.buttons.filter { $0.groupID == id }.map(\.id))
+        dragButtonIDs = source.ids
         dragPointer = convert(event.locationInWindow, from: nil)
-        dragGeometry = .make(pointer: convert(start, from: nil), groupFrame: frame)
+        dragGeometry = .make(pointer: convert(start, from: nil), groupFrame: source.frame)
         suppressClick = true
         needsLayout = true
     }
@@ -674,14 +671,15 @@ final class TaskbarContentView: NSView {
         layoutSubtreeIfNeeded()
         dragPointer = convert(event.locationInWindow, from: nil)
         let previousTarget = groupDrag.target
-        if bounds.contains(dragPointer), let frames = dragFrames(in: layoutResult) {
+        let frames = dragFrames(in: layoutResult)
+        if bounds.contains(dragPointer), let frames {
             groupDrag.update(groupID: id, draggedFrame: frames.displayed,
                              buttons: layoutResult.buttons, liveGroups: groups.map(\.id))
         }
         if groupDrag.target != previousTarget {
             needsLayout = true
             layoutSubtreeIfNeeded()
-        } else if let frames = dragFrames(in: layoutResult) {
+        } else if let frames {
             for layout in layoutResult.buttons where layout.groupID == id {
                 guard let view = buttonViews[layout.id] else { continue }
                 view.layer?.removeAllAnimations()
