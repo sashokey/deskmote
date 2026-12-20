@@ -17,6 +17,10 @@ struct AppEntry {
     var applicationOrigin: ApplicationOrigin? = nil
     var processGeneration: ProcessGeneration? = nil
 
+    mutating func updateSeat(_ id: CGWindowID, _ update: (inout WindowEntry) -> Void) {
+        guard let index = windowsByID.index(forKey: id) else { return }
+        update(&windowsByID.values[index])
+    }
 }
 
 enum InventoryReconcileSource: String, Codable {
@@ -131,228 +135,18 @@ struct LiveAppTrackerProcessProvider: AppTrackerProcessProviding {
 }
 
 @MainActor
-final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopologyUpdating {
+protocol InventorySnapshotOutput: AnyObject {
+    var snapshot: DockSnapshot { get }
+    func publish(_ next: DockSnapshot)
+}
+
+@MainActor
+final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopologyUpdating, InventorySnapshotOutput {
     var snapshots: AnyPublisher<DockSnapshot, Never> { $snapshot.eraseToAnyPublisher() }
     var windowSpaceInvalidations: AnyPublisher<CGWindowID, Never> { spaceInvalidations.eraseToAnyPublisher() }
     @Published private(set) var snapshot: DockSnapshot = .empty
     private let spaceInvalidations = PassthroughSubject<CGWindowID, Never>()
-
-    private var apps: [pid_t: AppEntry] = [:]
-    private struct OwnerBinding {
-        let process: ScanAdmissionDecision.ProcessIdentity
-        let owner: ApplicationOwnerRead
-        let origin: ApplicationOrigin
-    }
-    private struct ApplicationProbe {
-        let identity: ScanAdmissionDecision.ProcessIdentity
-        let result: AXWindowReadResult
-        let owner: ApplicationOwnerRead?
-        var pid: pid_t { identity.pid }
-    }
-    private var ownerBindings: [pid_t: OwnerBinding] = [:]
-    private var unprojectedHelperPIDs: Set<pid_t> = []
-    #if DESKMOTE_TEST
-    func inventoryEntriesForTesting() -> [AppEntry] {
-        appOrder.compactMap { apps[$0] }
-    }
-    #endif
-    private var appOrder: [pid_t] = []
-    private var observers: [pid_t: AppWindowObserver] = [:]
-    private struct LaunchObservation {
-        let identity: ScanAdmissionDecision.ProcessIdentity
-        var receivedLaunch = false
-        var admittedFirstWindow = false
-        var retries: [UUID: Task<Void, Never>] = [:]
-    }
-    private var launchObservations: [pid_t: LaunchObservation] = [:]
-    private var workspaceObservers: [any NSObjectProtocol] = []
-    private var isScanningCandidates = false
-    private let work = AsyncWorkScope()
-    private let elementCache = AXElementCache.shared
-    private struct DestroyedWindow {
-        let element: AXUIElement?
-    }
-    private var destroyedWindows: [pid_t: [CGWindowID: DestroyedWindow]] = [:]
-    private var retryCandidates: [WindowSubscriptionRetryCandidate<AXElementKey>] = []
-    private var retryFlushScheduled = false
-
-    private var lastOnScreenCGIDs: Set<CGWindowID> = []
-
-    private var nextSeatSerial: Int = 0
-
-
-
-    private struct OverlapRecovery: Equatable, Sendable {
-        let pid: pid_t
-        let id: CGWindowID
-        let target: WindowActionTarget
-        let process: ProcessGeneration
-        let invalidatedAt: ContinuousClock.Instant?
-        let topologyRevision: UInt64
-        let spaceRevision: UInt64
-    }
-
-    private struct OverlapRecoveryWork {
-        let active: OverlapRecovery
-        var pending: OverlapRecovery? = nil
-    }
-
-    private enum EventAXRead {
-        case inventory(AXWindowReadResult, finderRetries: [AXFinderCreationHint] = [])
-        case created([AXWindowSnapshot], inventoryError: AXError? = nil)
-        case deferred
-
-        var inventory: AXWindowReadResult? {
-            switch self {
-            case .inventory(let result, _): return result
-            case .created(_, let error): return error.map(AXWindowReadResult.unread)
-            case .deferred: return nil
-            }
-        }
-
-        var windows: [AXWindowSnapshot] {
-            if case .created(let snapshots, _) = self { return snapshots }
-            return inventory?.windowsOrEmpty ?? []
-        }
-    }
-
-    private struct QueuedFinderCreationRetry {
-        let identity: ScanAdmissionDecision.ProcessIdentity
-        let mutationGeneration: UInt64
-        private(set) var batches: [[AXFinderCreationHint]] = []
-
-        func contains(_ element: AXElementKey) -> Bool {
-            batches.joined().contains { $0.element == element }
-        }
-
-        mutating func enqueue(_ hints: [AXFinderCreationHint], admitting accepts: (AXFinderCreationHint) -> Bool) -> Bool {
-            var known = Set(batches.joined().map(\.element))
-            let batch = hints.filter { accepts($0) && known.insert($0.element).inserted }
-            guard !batch.isEmpty else { return false }
-            batches.append(batch)
-            return true
-        }
-
-        mutating func takeNext(admitting accepts: (AXFinderCreationHint) -> Bool) -> [AXFinderCreationHint]? {
-            var knownIDs = Set<CGWindowID>()
-            batches = batches.compactMap { batch in
-                let eligible = batch.filter { hint in
-                    accepts(hint) && (hint.windowID.map { knownIDs.insert($0).inserted } ?? true)
-                }
-                return eligible.isEmpty ? nil : eligible
-            }
-            return batches.isEmpty ? nil : batches.removeFirst()
-        }
-    }
-
-    private struct FinderCreationRetryResult {
-        let windows: [AXWindowSnapshot]
-        let cgSnapshot: AppTrackerCGWindowSnapshot
-
-        func survivingWindows(in current: AppTrackerCGWindowSnapshot) -> [AXWindowSnapshot] {
-            guard !cgSnapshot.captureFailed, !current.captureFailed,
-                  let previousTime = cgSnapshot.capturedAt, let currentTime = current.capturedAt,
-                  previousTime < currentTime else { return windows }
-            var surviving = windows
-            surviving.removeAll { window in
-                guard let id = window.cgWindowID else { return false }
-                return cgSnapshot.allWindowIDs.contains(id) && !current.allWindowIDs.contains(id)
-            }
-            return surviving
-        }
-    }
-
-    private struct ActiveFinderCreationRetry {
-        let token: UInt64
-        let identity: ScanAdmissionDecision.ProcessIdentity
-        let mutationGeneration: UInt64
-        let elements: [AXElementKey]
-        let cancellation: OperationCancellation
-        var result: FinderCreationRetryResult? = nil
-    }
-
-    private nonisolated static let overlapRetryDelay: Duration = .milliseconds(100)
-
-    private var queuedFinderCreationRetries: [pid_t: QueuedFinderCreationRetry] = [:]
-    private var activeFinderCreationRetries: [pid_t: ActiveFinderCreationRetry] = [:]
-    private var overlapRecoveries: [UUID: OverlapRecoveryWork] = [:]
-    private var spaceRevision: UInt64 = 0
-    private var overlapInvalidatedAt: ContinuousClock.Instant?
-    private var nextOverlapRevision: UInt64 = 0
-    private let readScheduler: InventoryReadScheduler
-    private var pendingPeriodicSnapshot: (token: UInt64, onScreenIDs: Set<CGWindowID>)?
-    private let focusTracker: WindowFocusTracker
-    var mutationGenerations: [pid_t: UInt64] = [:]
-
-    private let reader: any AppTrackerWindowReading
-    private let processProvider: any AppTrackerProcessProviding
-    private let workspaceNotifications: NotificationCenter
-    private let makeWindowObserver: @MainActor (pid_t) -> AppWindowObserver
-    private let launchRetryDelays: [TimeInterval]
-    private let waitForLaunchRetry: @Sendable (TimeInterval) async throws -> Void
-    private let cgSnapshotProvider: @Sendable () -> AppTrackerCGWindowSnapshot
-    private let captureOverlapSnapshot: (@Sendable (CGWindowID) -> AppTrackerCGWindowSnapshot)?
-    private var latestCGSnapshot: AppTrackerCGWindowSnapshot?
-    private let onScreenWindowIDsProvider: @Sendable () -> Set<CGWindowID>?
-    private let periodicReconcileTimeout: TimeInterval
-    private let reconcileSkipEnabled: Bool
-    private let uptimeProvider: () -> TimeInterval
-    private let displayTableProvider: @MainActor () -> WindowDisplayAttribution.Table
-    private var displayTable: WindowDisplayAttribution.Table
-    private var screenTopology: ScreenTopologySnapshot?
-    private var displayTopologyRevision: UInt64 = 0
-    private var screenParametersObserver: (any NSObjectProtocol)?
-
-    private struct ReconcileGateState {
-        var lastCGIDs: Set<CGWindowID>
-        var lastFullReadUptime: TimeInterval
-        var dirty: Bool
-        var lastReadWasUnread: Bool
-        var lastRoundChanged: Bool
-        var lastSeatOnScreenIDs: Set<CGWindowID>
-    }
-
-    private var gateStates: [pid_t: ReconcileGateState] = [:]
-
-    private let frontmostCacheEnabled: Bool
-    private let frontmostPIDProvider: @MainActor () -> pid_t?
-    private var cachedFrontmostPID: pid_t? {
-        didSet { observeFocusForeground(cachedFrontmostPID) }
-    }
-
-    private let cgSnapshotReuseEnabled: Bool
-    private var cgEventGeneration: UInt64 = 0
-    private var cachedCGSnapshot: AppTrackerCGWindowSnapshot?
-    private var cachedCGProbeIDs: Set<CGWindowID>?
-    private var cachedCGAtUptime: TimeInterval = -.infinity
-    private var cachedCGGeneration: UInt64 = 0
-
-    private let scanGateEnabled: Bool
-    private var scanMemos: [pid_t: ScanProbeGateDecision.Memo] = [:]
-    private var scanDirtyPIDs: Set<pid_t> = []
-    private var lastFullScanUptime: TimeInterval?
-    private var scanCandidateCache: [(pid: pid_t, bundleID: String?)]?
-    #if DESKMOTE_TEST
-    private var observerActiveOverridesForTesting: [pid_t: Bool] = [:]
-    #endif
-    private let absentSeatReleaseEnabled: Bool
-    private let absentSeatProber: any AbsentSeatProbing
-    private var absenceProbeTimers: [pid_t: DispatchWorkItem] = [:]
-    #if DESKMOTE_TEST
-    private var subscribedElementOverridesForTesting: [pid_t: [CGWindowID: (element: AXUIElement, instanceID: UInt64)]] = [:]
-    #endif
-    private let windowEligibility = AppTrackerWindowEligibility()
-
-    #if DESKMOTE_TEST
-    private var admissionAppsForTesting: [NSRunningApplication]?
-    private var admissionApplicationForTesting: AppTrackerWindowEligibility.Application?
-    #endif
-    private var runningApplications: [NSRunningApplication] {
-        #if DESKMOTE_TEST
-        if let admissionAppsForTesting { return admissionAppsForTesting }
-        #endif
-        return NSWorkspace.shared.runningApplications
-    }
+    private let session: InventorySession
 
     init(
         reader: any AppTrackerWindowReading = AXWindowReader(),
@@ -360,7 +154,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         cgSnapshotProvider: (@Sendable () -> AppTrackerCGWindowSnapshot)? = nil,
         captureOverlapSnapshot: (@Sendable (CGWindowID) -> AppTrackerCGWindowSnapshot)? = nil,
         onScreenWindowIDsProvider: @escaping @Sendable () -> Set<CGWindowID>? = {
-            AppTrackerCGWindowSnapshot.captureOnScreenWindowIDs()
+            CGWindowCapture.captureOnScreenWindowIDs()
         },
         periodicAXTimeoutMS: Int = 100,
         reconcileSkipEnabled: Bool = true,
@@ -381,2883 +175,100 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
             try await Task.sleep(for: .seconds($0))
         }
     ) {
-        self.displayTableProvider = displayTableProvider
-        self.displayTable = displayTableProvider()
-        self.reader = reader
-        focusTracker = WindowFocusTracker(reader: reader, work: work)
-        self.processProvider = processProvider
-        self.workspaceNotifications = workspaceNotifications
-        self.makeWindowObserver = makeWindowObserver ?? { AppWindowObserver(pid: $0) }
-        self.launchRetryDelays = launchRetryDelays
-        self.waitForLaunchRetry = waitForLaunchRetry
-        self.cgSnapshotProvider = { AppTrackerCGWindowSnapshot.timedCapture(cgSnapshotProvider ?? AppTrackerCGWindowSnapshot.capture) }
+        let capture: (@Sendable (CGWindowID) -> AppTrackerCGWindowSnapshot)?
         if let captureOverlapSnapshot {
-            self.captureOverlapSnapshot = { id in AppTrackerCGWindowSnapshot.timedCapture { captureOverlapSnapshot(id) } }
+            capture = { id in CGWindowCapture.timedCapture { captureOverlapSnapshot(id) } }
         } else if cgSnapshotProvider == nil {
-            self.captureOverlapSnapshot = { id in
-                AppTrackerCGWindowSnapshot.timedCapture { AppTrackerCGWindowSnapshot.captureRootCandidate(windowID: id) }
+            capture = { id in
+                CGWindowCapture.timedCapture { CGWindowCapture.captureRootCandidate(windowID: id) }
             }
         } else {
-            self.captureOverlapSnapshot = nil
+            capture = nil
         }
-        self.onScreenWindowIDsProvider = onScreenWindowIDsProvider
-        self.periodicReconcileTimeout = TimeInterval(max(1, periodicAXTimeoutMS)) / 1000.0
-        self.reconcileSkipEnabled = reconcileSkipEnabled
-        self.scanGateEnabled = scanGateEnabled
-        self.frontmostCacheEnabled = frontmostCacheEnabled
-        self.frontmostPIDProvider = frontmostPIDProvider
-        self.cgSnapshotReuseEnabled = cgSnapshotReuseEnabled
-        self.absentSeatReleaseEnabled = absentSeatReleaseEnabled
-        self.absentSeatProber = absentSeatProber
-        self.uptimeProvider = uptimeProvider
-        readScheduler = InventoryReadScheduler(uptimeProvider: uptimeProvider)
+        let source = InventorySources(
+            reader: reader, processProvider: processProvider, workspaceNotifications: workspaceNotifications,
+            makeWindowObserver: makeWindowObserver ?? { AppWindowObserver(pid: $0) },
+            launchRetryDelays: launchRetryDelays, waitForLaunchRetry: waitForLaunchRetry,
+            cgSnapshotProvider: {
+                CGWindowCapture.timedCapture(cgSnapshotProvider ?? CGWindowCapture.capture)
+            },
+            captureOverlapSnapshot: capture, onScreenWindowIDsProvider: onScreenWindowIDsProvider,
+            periodicReconcileTimeout: TimeInterval(max(1, periodicAXTimeoutMS)) / 1000.0,
+            reconcileSkipEnabled: reconcileSkipEnabled, uptimeProvider: uptimeProvider,
+            displayTableProvider: displayTableProvider, frontmostCacheEnabled: frontmostCacheEnabled,
+            frontmostPIDProvider: frontmostPIDProvider, cgSnapshotReuseEnabled: cgSnapshotReuseEnabled,
+            absentSeatReleaseEnabled: absentSeatReleaseEnabled, absentSeatProber: absentSeatProber,
+            scanGateEnabled: scanGateEnabled
+        )
+        session = InventorySession(source: source, spaceInvalidations: spaceInvalidations)
+        session.publication.output = self
     }
 
     isolated deinit { stop() }
 
-    func start() {
-        guard workspaceObservers.isEmpty else { return }
-        work.restart()
-        subscribeWorkspaceNotifications()
-        let generation = work.generation
-        screenParametersObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.work.isCurrent(generation) else { return }
-                self.handleScreenParametersChanged()
-            }
-        }
-        displayTable = screenTopology?.attributionTable ?? displayTableProvider()
-        seedRunningApps()
-    }
+    func start() { session.start() }
 
     func stop() {
-        work.stop()
-        isScanningCandidates = false
-        for item in absenceProbeTimers.values { item.cancel() }
-        absenceProbeTimers.removeAll()
-        retryCandidates.removeAll()
-        retryFlushScheduled = false
-        cgEventGeneration &+= 1
-        cachedCGSnapshot = nil
-        latestCGSnapshot = nil
-        resetOnScreenInventory()
-        screenTopology = nil
-        for pid in appOrder { AXElementCache.shared.removeAll(pid: pid) }
-        if let screenParametersObserver {
-            NotificationCenter.default.removeObserver(screenParametersObserver)
-            self.screenParametersObserver = nil
-        }
-        for obs in workspaceObservers {
-            workspaceNotifications.removeObserver(obs)
-        }
-        workspaceObservers.removeAll()
-        for obs in observers.values { obs.stop() }
-        observers.removeAll()
-        launchObservations.removeAll()
-        apps.removeAll()
-        appOrder.removeAll()
-        destroyedWindows.removeAll()
-        ownerBindings.removeAll()
-        unprojectedHelperPIDs.removeAll()
-        readScheduler.reset()
-        queuedFinderCreationRetries.removeAll()
-        activeFinderCreationRetries.removeAll()
-        overlapRecoveries.removeAll()
-        pendingPeriodicSnapshot = nil
-        focusTracker.reset()
-        mutationGenerations.removeAll()
-        gateStates.removeAll()
-        scanMemos.removeAll()
-        scanDirtyPIDs.removeAll()
-        lastFullScanUptime = nil
-        scanCandidateCache = nil
-        cachedFrontmostPID = nil
+        session.stop()
         snapshot = .empty
     }
 
-
-    private func purgeFromSeatHistories(_ cgID: CGWindowID) {
-        for pid in appOrder {
-            guard var app = apps[pid] else { continue }
-            var touched = false
-            if app.shadowTabCgIDs.remove(cgID) != nil { touched = true }
-            for wid in app.windowOrder where app.windowsByID[wid]?.priorTabWindowNumbers.contains(cgID) == true {
-                app.windowsByID[wid]?.priorTabWindowNumbers.remove(cgID)
-                touched = true
-            }
-            if touched { apps[pid] = app }
-        }
-    }
-
-    @discardableResult
-    private func retireCGIDs(_ ids: Set<CGWindowID>, from app: inout AppEntry,
-                             keepingSubscriptionsIn cgIDs: Set<CGWindowID>) -> Bool {
-        guard !ids.isEmpty else { return false }
-        var removedSeat = false
-        for id in ids {
-            if app.windowsByID.removeValue(forKey: id) != nil {
-                removedSeat = true
-                pendingCGDisplayKeys.removeValue(forKey: id)
-            }
-            elementCache.remove(pid: app.pid, cgWindowID: id)
-        }
-        app.windowOrder.removeAll { ids.contains($0) }
-        app.shadowTabCgIDs.subtract(ids)
-        for id in app.windowOrder { app.windowsByID[id]?.priorTabWindowNumbers.subtract(ids) }
-        observers[app.pid]?.retainSubscriptions(keep: cgIDs.union(app.windowOrder).subtracting(ids))
-        return removedSeat
-    }
-
-    private func retireConflictingOwners(
-        claimedIDs: Set<CGWindowID>, ownerPID: pid_t, cgIDs: Set<CGWindowID>, capturedAt: ContinuousClock.Instant?
-    ) -> Bool {
-        guard !claimedIDs.isEmpty else { return false }
-        var changed = false
-        for pid in appOrder where pid != ownerPID {
-            guard var app = apps[pid] else { continue }
-            let conflicts = claimedIDs.filter { id in
-                if let seat = app.windowsByID[id] { return seat.acceptsDisplayEvidence(capturedAt) }
-                return app.shadowTabCgIDs.contains(id)
-                    || app.windowsByID.values.contains { $0.priorTabWindowNumbers.contains(id) }
-                    || subscribedElement(pid: pid, cgWindowID: id) != nil
-            }
-            guard !conflicts.isEmpty else { continue }
-            if retireCGIDs(conflicts, from: &app, keepingSubscriptionsIn: cgIDs) { changed = true }
-            apps[pid] = app
-            for id in conflicts { destroyedWindows[pid]?.removeValue(forKey: id) }
-            if destroyedWindows[pid]?.isEmpty == true { destroyedWindows[pid] = nil }
-            invalidateEventReads(pid: pid)
-            readScheduler.cancelPeriodicRead(pid)
-        }
-        return changed
-    }
-
-    @discardableResult
-    private func reconcileSeats(
-        pid: pid_t,
-        cgSnapshot: AppTrackerCGWindowSnapshot,
-        now: Date,
-        preloadedEligible: [AXWindowSnapshot],
-        preloadedReadOutcome: InventoryAXReadOutcome? = nil,
-        rawAXCgIDs: Set<CGWindowID>? = nil,
-        rawAXWindows: [AXWindowSnapshot]? = nil,
-        absenceEvidence: [CGWindowID: AbsentSeatProbeEvidence] = [:],
-        displayReadStartedAt: ContinuousClock.Instant? = nil
-    ) -> Bool {
-        guard var app = apps[pid] else { return false }
-        let before = seatSignature(app)
-        let batch = WindowObservationBatch(app: app, eligible: preloadedEligible, rawWindows: rawAXWindows,
-                                           rawIDs: rawAXCgIDs, startedAt: displayReadStartedAt)
-        let ownership = WindowOwnership(app: app, batch: batch, capture: cgSnapshot,
-            destroyed: (destroyedWindows[pid] ?? [:]).mapValues(\.element)) { id in
-            appOrder.contains { $0 != pid && apps[$0]?.windowsByID[id] != nil }
-        }
-        let movedOwnership = applyOwnership(ownership, to: &app, capture: cgSnapshot)
-        if preloadedReadOutcome == .unread {
-            gateStates[pid]?.lastReadWasUnread = true
-            let visibleDestroyedSeat = ownership.destroyed.contains {
-                snapshot.windows[WindowID(rawValue: "cgw-\($0)")]?.pid == pid
-            }
-            return visibleDestroyedSeat || movedOwnership || seatSignature(app) != before
-        }
-        let shadowPool = app.shadowTabCgIDs
-        let bindings = WindowBindingResolver.resolve(app: app, batch: batch, capture: cgSnapshot,
-            excluded: ownership.excluded, contested: ownership.contested, destroyed: ownership.destroyed)
-        applyBindings(bindings, to: &app, ownership: ownership, capture: cgSnapshot)
-        var context = WindowSeatContext(capture: cgSnapshot, liveIDs: ownership.liveIDs, destroyedIDs: ownership.destroyed,
-            displayTable: displayTable, observedAt: now, uptime: uptimeProvider(),
-            probesEnabled: absentSeatReleaseEnabled, evidence: absenceEvidence)
-        for id in app.windowOrder where bindings.byID[id] == nil {
-            context.handles[id] = subscribedElement(pid: pid, cgWindowID: id)
-        }
-        let plan = WindowSeatPlan(app: app, batch: batch, bindings: bindings,
-                                  context: context, nextSerial: nextSeatSerial)
-        nextSeatSerial = plan.nextSerial
-        applyPlan(plan, to: &app, batch: batch, bindings: bindings, ownership: ownership, capture: cgSnapshot)
-        let changed = plan.actionTargetChanged || movedOwnership || seatSignature(app) != before
-        gateStates[pid] = ReconcileGateState(
-            lastCGIDs: ownership.processIDs,
-            lastFullReadUptime: uptimeProvider(),
-            dirty: false,
-            lastReadWasUnread: false,
-            lastRoundChanged: changed || app.shadowTabCgIDs != shadowPool,
-            lastSeatOnScreenIDs: Set(plan.order).intersection(cgSnapshot.onScreenWindowIDs)
-        )
-        return changed
-    }
-
-    private func applyOwnership(_ ownership: WindowOwnership, to app: inout AppEntry,
-                                capture: AppTrackerCGWindowSnapshot) -> Bool {
-        let pid = app.pid
-        retireCGIDs(ownership.retired, from: &app, keepingSubscriptionsIn: ownership.subscriptionIDs)
-        apps[pid] = app
-        if let destroyed = destroyedWindows[pid], destroyed.count != ownership.destroyed.count {
-            let retained = destroyed.filter { ownership.destroyed.contains($0.key) }
-            destroyedWindows[pid] = retained.isEmpty ? nil : retained
-        }
-        return retireConflictingOwners(claimedIDs: ownership.claims, ownerPID: pid,
-                                      cgIDs: capture.allWindowIDs, capturedAt: capture.capturedAt)
-    }
-
-    private func applyBindings(_ bindings: WindowBindings, to app: inout AppEntry,
-                               ownership: WindowOwnership, capture: AppTrackerCGWindowSnapshot) {
-        let pid = app.pid
-        let reboundWindowIDs = bindings.rebindings
-        if !reboundWindowIDs.isEmpty {
-            for (oldID, newID) in reboundWindowIDs {
-                guard var seat = app.windowsByID.removeValue(forKey: oldID) else { continue }
-                seat.cgWindowID = newID
-                app.windowsByID[newID] = seat
-                elementCache.remove(pid: pid, cgWindowID: oldID)
-                pendingCGDisplayKeys.removeValue(forKey: oldID)
-            }
-            app.windowOrder = app.windowOrder.map { reboundWindowIDs[$0] ?? $0 }
-            for id in app.windowOrder { app.windowsByID[id]?.priorTabWindowNumbers.subtract(reboundWindowIDs.keys) }
-        }
-
-        for (id, window) in bindings.byID { elementCache.store(pid: pid, cgWindowID: id, element: window.element) }
-        for (id, window) in bindings.held { elementCache.store(pid: pid, cgWindowID: id, element: window.element) }
-        if !capture.captureFailed {
-            let retained = ownership.liveIDs.union(bindings.byID.keys).union(bindings.held.keys).union(bindings.protectedIDs)
-            elementCache.retain(pid: pid, liveCGWindowIDs: retained)
-        }
-    }
-
-    private func applyPlan(_ plan: WindowSeatPlan, to app: inout AppEntry, batch: WindowObservationBatch,
-                           bindings: WindowBindings, ownership: WindowOwnership, capture cgSnapshot: AppTrackerCGWindowSnapshot) {
-        let pid = app.pid
-        let newOrder = plan.order
-        var newByID = plan.windows
-        for id in newOrder {
-            guard var seat = newByID[id] else { continue }
-            if let previous = app.windowsByID[id], previous.token == seat.token,
-               previous.actionTarget?.id == seat.actionTarget?.id {
-                seat.borderlessFullscreenFrame = previous.borderlessFullscreenFrame
-                seat.borderlessFullscreenSampleAt = previous.borderlessFullscreenSampleAt
-            }
-            if seat.isMinimized || app.isHidden {
-                seat.displayOverlap = nil
-                seat.borderlessFullscreenFrame = nil
-            } else if !cgSnapshot.captureFailed {
-                let visible = cgSnapshot.hasVisibleRoot(id, pid: pid) && !cgSnapshot.belowNormalLayerWindowIDs.contains(id)
-                let bounds = visible ? cgSnapshot.boundsByWindowID[id] : nil
-                _ = updateBorderlessFullscreen(in: &seat, frame: bounds, at: cgSnapshot.capturedAt)
-                if let bounds, let time = cgSnapshot.capturedAt, isInCurrentOverlapEpoch(time),
-                   seat.acceptsDisplayEvidence(time), matchesExactSource(bounds, seat: seat) {
-                    recordExactFrame(bounds, at: time, on: &seat)
-                }
-            }
-            newByID[id] = seat
-        }
-        for subscription in plan.subscriptions {
-            subscribeWindow(pid: pid, element: subscription.element, cgWindowID: subscription.id)
-        }
-
-        if !cgSnapshot.captureFailed {
-            let observedIDs = bindings.rawIDs ?? Set(bindings.byID.keys)
-            if !observedIDs.isEmpty || ownership.processIDs.isEmpty {
-                app.shadowTabCgIDs.formIntersection(ownership.processIDs)
-                for (id, window) in batch.observedByID where !window.isMinimized { app.shadowTabCgIDs.remove(id) }
-                app.shadowTabCgIDs.formUnion(ownership.processIDs.subtracting(observedIDs).subtracting(newOrder))
-                app.shadowTabCgIDs.subtract(ownership.roots)
-                app.shadowTabCgIDs.subtract(ownership.excluded)
-                app.shadowTabCgIDs.subtract(bindings.rebindings.keys)
-            }
-            observers[pid]?.retainSubscriptions(keep: ownership.liveIDs.union(newOrder).union(bindings.byID.keys)
-                .subtracting(ownership.excluded).subtracting(bindings.rebindings.keys))
-            if let destroyed = destroyedWindows[pid] {
-                let retained = destroyed.filter { ownership.liveIDs.contains($0.key) || batch.observedByID[$0.key] != nil }
-                destroyedWindows[pid] = retained.isEmpty ? nil : retained
-            }
-        }
-        let previousWindows = app.windowsByID
-        for id in app.windowOrder where pendingCGDisplayKeys[id]?.pid == pid {
-            if newByID[id]?.isMinimized != false || newByID[id]?.actionTarget?.id != previousWindows[id]?.actionTarget?.id {
-                pendingCGDisplayKeys.removeValue(forKey: id)
-            }
-        }
-        app.windowOrder = newOrder
-        app.windowsByID = newByID
-        apps[pid] = app
-        if focusTracker.requiresSystemRefresh(pid: pid, previous: previousWindows, current: newByID) {
-            requestSystemFocusedWindowRead(invalidate: false)
-        }
-    }
-
-    private func subscribedElement(pid: pid_t, cgWindowID: CGWindowID) -> (element: AXUIElement, instanceID: UInt64)? {
-        #if DESKMOTE_TEST
-        if let overrides = subscribedElementOverridesForTesting[pid] { return overrides[cgWindowID] }
-        #endif
-        return observers[pid]?.subscribedElement(cgWindowID: cgWindowID)
-    }
-
-    private func takeDueAbsenceProbes(pid: pid_t) -> [AbsentSeatProbeRequest] {
-        guard absentSeatReleaseEnabled, var app = apps[pid] else { return [] }
-        let now = uptimeProvider()
-        let due = app.windowOrder
-            .compactMap { id -> (CGWindowID, AbsentSeatProbeState)? in
-                guard let probe = app.windowsByID[id]?.absentProbe, probe.nextProbeUptime <= now else { return nil }
-                return (id, probe)
-            }
-            .sorted { $0.1.nextProbeUptime < $1.1.nextProbeUptime }
-            .prefix(AbsentSeatReleaseDecision.maxProbesPerRead)
-        guard !due.isEmpty else { return [] }
-        var requests: [AbsentSeatProbeRequest] = []
-        for (cgID, state) in due {
-            guard let token = app.windowsByID[cgID]?.token,
-                  let handle = subscribedElement(pid: pid, cgWindowID: cgID) else {
-                app.windowsByID[cgID]?.absentProbe = nil
-                continue
-            }
-            var probe = state
-            probe.probeCount += 1
-            probe.nextProbeUptime = now + AbsentSeatReleaseDecision.backoff(afterDispatch: probe.probeCount)
-            app.windowsByID[cgID]?.absentProbe = probe
-            requests.append(AbsentSeatProbeRequest(
-                cgWindowID: cgID, seatToken: token, element: AXElementKey(e: handle.element),
-                instanceID: handle.instanceID, probeCount: probe.probeCount
-            ))
-        }
-        apps[pid] = app
-        return requests
-    }
-
-    private func hasDueAbsenceProbe(pid: pid_t) -> Bool {
-        guard absentSeatReleaseEnabled, let app = apps[pid] else { return false }
-        let now = uptimeProvider()
-        return app.windowOrder.contains { (app.windowsByID[$0]?.absentProbe?.nextProbeUptime ?? .infinity) <= now }
-    }
-
-    private func armAbsenceProbes(pid: pid_t) {
-        cancelAbsenceProbeTimer(pid: pid)
-        guard absentSeatReleaseEnabled, let app = apps[pid] else { return }
-        guard let next = app.windowOrder.compactMap({ app.windowsByID[$0]?.absentProbe?.nextProbeUptime }).min() else {
-            return
-        }
-        let delay = next - uptimeProvider()
-        if delay <= 0 {
-            scheduleEventRead(pid: pid, source: .absenceProbe)
-            return
-        }
-        guard delay < 5 else { return }
-        let generation = work.generation
-        let item = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, self.work.isCurrent(generation) else { return }
-                self.absenceProbeTimers.removeValue(forKey: pid)
-                self.armAbsenceProbes(pid: pid)
-            }
-        }
-        absenceProbeTimers[pid] = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
-    }
-
-    private func cancelAbsenceProbeTimer(pid: pid_t) {
-        absenceProbeTimers.removeValue(forKey: pid)?.cancel()
-    }
-
-    private func clearFirstHiddenMarks(pid: pid_t) {
-        guard var app = apps[pid] else { return }
-        var touched = false
-        for id in app.windowOrder where app.windowsByID[id]?.absentProbe?.firstHidden != nil
-            || app.windowsByID[id]?.absentProbe?.tentativeTabReplacement != nil {
-            app.windowsByID[id]?.absentProbe?.firstHidden = nil
-            app.windowsByID[id]?.absentProbe?.tentativeTabReplacement = nil
-            touched = true
-        }
-        if touched { apps[pid] = app }
-    }
-
-
-
-
-
-    private struct PublishedSeat: Equatable {
-        let windowID: CGWindowID
-        let token: String?
-        let title: String?
-        let isMinimized: Bool
-        let isFocused: Bool
-        let displayUUID: String?
-        let borderlessFullscreenFrame: CGRect?
-        let displayOverlap: WindowDisplayOverlap?
-        let isRecheckingDisplayOverlap: Bool
-    }
-
-    private func seatSignature(_ app: AppEntry) -> [PublishedSeat] {
-        app.windowOrder.map { id in
-            let seat = app.windowsByID[id]
-            return PublishedSeat(windowID: id, token: seat?.token, title: seat?.title,
-                isMinimized: seat?.isMinimized == true, isFocused: seat?.isFocused == true, displayUUID: seat?.displayUUID,
-                borderlessFullscreenFrame: seat?.borderlessFullscreenFrame, displayOverlap: seat?.displayOverlap,
-                isRecheckingDisplayOverlap: seat?.isRecheckingDisplayOverlap == true)
-        }
-    }
-
-
-    private struct CGDisplayEvidence {
-        let pid: pid_t
-        let seatCreatedAt: Date
-        let actionTargetID: UUID?
-        let key: String
-        let capturedAt: ContinuousClock.Instant?
-
-        func confirms(_ prior: Self) -> Bool {
-            guard pid == prior.pid, seatCreatedAt == prior.seatCreatedAt,
-                  actionTargetID == prior.actionTargetID, key == prior.key else { return false }
-            guard let earlier = prior.capturedAt else { return true }
-            return capturedAt.map { $0 > earlier } == true
-        }
-    }
-
-    private var pendingCGDisplayKeys: [CGWindowID: CGDisplayEvidence] = [:]
-    private var pollRevision: UInt64 = 0
-    private var lastOnScreenPollAt: ContinuousClock.Instant?
-    private var onScreenProbes: [pid_t: OnScreenProbe] = [:]
-
-    private struct OnScreenProbe {
-        private static let retryDelays: [TimeInterval] = [0.5, 1, 2, 5]
-        let windows: Set<CGWindowID>
-        let attempt: Int
-        let nextReadAt: TimeInterval
-
-        init(windows: Set<CGWindowID>, previous: Self?, now: TimeInterval) {
-            let lastAttempt = previous?.windows == windows ? previous?.attempt ?? -1 : -1
-            attempt = min(lastAttempt + 1, Self.retryDelays.count - 1)
-            self.windows = windows
-            nextReadAt = now + Self.retryDelays[attempt]
-        }
-    }
+    func publish(_ next: DockSnapshot) { snapshot = next }
 
     func acceptOnScreenInventory(_ snapshot: AppTrackerCGWindowSnapshot, capturedAt: ContinuousClock.Instant) {
-        guard work.isActive, lastOnScreenPollAt.map({ $0 < capturedAt }) ?? true,
-              isInCurrentOverlapEpoch(capturedAt) else { return }
-        pollRevision &+= 1
-        lastOnScreenPollAt = capturedAt
-        guard !snapshot.captureFailed else {
-            clearPollEvidence()
-            return
-        }
-        if refreshDisplayAttributionFromCG(snapshot, onScreenPoll: true) {
-            rebuildSnapshot(onScreenCGIDs: snapshot.onScreenWindowIDs)
-        }
-        probeNewOnScreenWindows(in: snapshot)
+        session.polling.acceptOnScreenInventory(snapshot, capturedAt: capturedAt)
     }
 
     func acceptBorderlessFrame(_ frame: CGRect?, for target: WindowActionIdentity, capturedAt: ContinuousClock.Instant) {
-        guard work.isActive, isInCurrentOverlapEpoch(capturedAt), let id = target.cgWindowID,
-              let record = snapshot.windows[target.windowID], record.actionIdentity == target,
-              record.status == .active,
-              let app = apps[target.pid], app.processGeneration == target.processGeneration,
-              var seat = app.windowsByID[id], seat.token == target.groupID,
-              seat.actionTarget?.id == target.targetID, seat.borderlessFullscreenFrame != nil,
-              updateBorderlessFullscreen(in: &seat, frame: frame, at: capturedAt) else { return }
-        apps[target.pid]?.windowsByID[id] = seat
-        rebuildSnapshot(onScreenCGIDs: lastOnScreenCGIDs)
+        session.polling.acceptBorderlessFrame(frame, for: target, capturedAt: capturedAt)
     }
 
-    func resetOnScreenInventory() {
-        pollRevision &+= 1
-        lastOnScreenPollAt = nil
-        clearPollEvidence()
-    }
+    func resetOnScreenInventory() { session.polling.resetOnScreenInventory() }
 
-    private func clearPollEvidence() {
-        pendingCGDisplayKeys.removeAll()
-        onScreenProbes.removeAll()
-        scanMemos = scanMemos.filter { $0.value.pollExpiry == nil }
-    }
-
-    private func validatePollExclusions(in snapshot: AppTrackerCGWindowSnapshot, now: TimeInterval) {
-        for (pid, memo) in scanMemos {
-            guard let expiry = memo.pollExpiry else { continue }
-            let ids = snapshot.windowIDsByPID[pid] ?? []
-            let visible = ids == memo.lastCGIDs && ids.allSatisfy {
-                snapshot.ownerPIDByWindowID[$0] == pid && snapshot.alphaByWindowID[$0] != 0
-            }
-            if visible, now < expiry, !scanDirtyPIDs.contains(pid),
-               let app = applicationForAdmission(pid: pid) {
-                let current = processIdentity(pid: pid, bundleID: app.bundleIdentifier)
-                let decision = ScanProbeGateDecision.decisionFromEvidence(.init(
-                    captureFailed: snapshot.captureFailed, cgWindowIDs: ids,
-                    cgParents: ScanProbeGateDecision.parents(for: ids, in: snapshot.parentWindowIDs),
-                    memo: memo, currentIdentity: current, workspaceDirty: false, slowFullScanDue: false))
-                if decision == .skipMemoized { continue }
-            }
-            scanMemos[pid] = nil
-            onScreenProbes[pid] = nil
-        }
-    }
-
-    private func probeNewOnScreenWindows(in snapshot: AppTrackerCGWindowSnapshot) {
-        let now = uptimeProvider()
-        var untracked: Set<pid_t> = []
-        var remaining: [pid_t: OnScreenProbe] = [:]
-        if scanGateEnabled { validatePollExclusions(in: snapshot, now: now) }
-        for (pid, ids) in snapshot.windowIDsByPID {
-            let app = apps[pid]
-            if app == nil, scanGateEnabled, scanMemos[pid]?.pollExpiry != nil { continue }
-            guard app?.isHidden != true else { continue }
-            let unresolved = ids.filter { id in
-                guard snapshot.alphaByWindowID[id] != 0, snapshot.ownerPIDByWindowID[id] == pid else { return false }
-                if let seat = app?.windowsByID[id] {
-                    guard !seat.isMinimized, seat.acceptsDisplayEvidence(snapshot.capturedAt) else { return false }
-                    if let parent = snapshot.parentWindowIDs[id] { return parent != 0 }
-                    let display = WindowDisplayAttribution.displayUUID(for: snapshot.boundsByWindowID[id], table: displayTable)
-                    return display.map { $0 != seat.displayUUID } ?? false
-                }
-                return app?.shadowTabCgIDs.contains(id) != true && snapshot.isNormalRoot(windowID: id, pid: pid)
-            }
-            guard !unresolved.isEmpty else { continue }
-            let previous = onScreenProbes[pid]
-            if let previous, previous.windows == unresolved {
-                remaining[pid] = previous
-                if now < previous.nextReadAt { continue }
-            }
-            if let app {
-                let identity = processIdentity(pid: pid, bundleID: app.bundleIdentifier)
-                guard !hasActiveInventoryRead(pid: pid), canReadTrackedProcess(pid: pid, identity: identity),
-                      readScheduler.canRetryInventory(identity: identity, isPeriodic: true) else { continue }
-                scheduleEventRead(pid: pid, source: .periodicReconcile, isPeriodic: true)
-            } else {
-                guard !isScanningCandidates, let running = applicationForAdmission(pid: pid),
-                      isWindowCandidate(running), !isTerminatedForAdmission(running) else { continue }
-                untracked.insert(pid)
-            }
-            remaining[pid] = OnScreenProbe(windows: unresolved, previous: previous, now: now)
-        }
-        onScreenProbes = remaining
-        if !untracked.isEmpty { scanNonAdmittedApps(onScreenPIDs: untracked, poll: snapshot) }
-    }
-
-    @discardableResult
-    private func applyDisplaySample(_ sample: DisplaySample, to seat: WindowEntry,
-                                    pid: pid_t, id: CGWindowID,
-                                    updatesConfirmedBounds: Bool = true) -> Bool {
-        guard seat.acceptsDisplayEvidence(sample.capturedAt), var app = apps[pid] else { return false }
-        var updated = seat
-        let fullscreenChanged = sample.isVisibleRoot
-            && updateBorderlessFullscreen(in: &updated, frame: sample.bounds, at: sample.capturedAt)
-        if fullscreenChanged { app.windowsByID[id] = updated }
-        let changed = applyDisplaySample(sample, in: &app, id: id, updatesConfirmedBounds: updatesConfirmedBounds)
-        apps[pid] = app
-        pendingCGDisplayKeys.removeValue(forKey: id)
-        return changed || fullscreenChanged
-    }
-
-    private func applyDisplaySample(_ sample: DisplaySample, in app: inout AppEntry, id: CGWindowID,
-                                    updatesConfirmedBounds: Bool = true) -> Bool {
-        guard var updated = app.windowsByID[id] else { return false }
-        let displayChanged = sample.display != updated.displayUUID
-        let oldOverlap = updated.displayOverlap
-        let wasRecheckingOverlap = updated.isRecheckingDisplayOverlap
-        updated.displayUUID = sample.display
-        if updatesConfirmedBounds { updated.confirmedCGDisplayBounds = sample.bounds }
-        updated.displayEvidenceAt = sample.capturedAt
-        if sample.isVisibleRoot, let capturedAt = sample.capturedAt, isInCurrentOverlapEpoch(capturedAt) {
-            recordExactFrame(sample.bounds, at: capturedAt, on: &updated)
-        } else if displayChanged {
-            updated.displayOverlap = nil
-        }
-        app.windowsByID[id] = updated
-        return displayChanged || updated.displayOverlap != oldOverlap
-            || updated.isRecheckingDisplayOverlap != wasRecheckingOverlap
-    }
-
-    private func isInCurrentOverlapEpoch(_ capturedAt: ContinuousClock.Instant) -> Bool {
-        overlapInvalidatedAt.map { capturedAt >= $0 } ?? true
-    }
-
-    private func matchesExactSource(_ bounds: CGRect, seat: WindowEntry) -> Bool {
-        if let previous = seat.lastExactCGFrame, previous.bounds == bounds,
-           previous.topologyRevision == displayTopologyRevision, previous.display == seat.displayUUID { return true }
-        return WindowDisplayAttribution.displayUUID(for: bounds, table: displayTable) == seat.displayUUID
-    }
-
-    private func recordExactFrame(_ bounds: CGRect, at capturedAt: ContinuousClock.Instant, on seat: inout WindowEntry) {
-        let previous = seat.lastExactCGFrame
-        seat.lastExactCGFrame = ExactWindowFrame(bounds: bounds, capturedAt: capturedAt,
-                                                 topologyRevision: displayTopologyRevision, display: seat.displayUUID)
-        seat.displayEvidenceAt = capturedAt
-        if previous?.bounds == bounds, previous?.topologyRevision == displayTopologyRevision,
-           seat.displayOverlap != nil || !seat.needsOverlapRecovery { return }
-        let displays = WindowDisplayAttribution.overlappingDisplays(for: bounds, table: displayTable)
-        seat.needsOverlapRecovery = displays.count > 1
-        if displays.count > 1 {
-            nextOverlapRevision &+= 1
-            seat.displayOverlap = WindowDisplayOverlap(displays: displays, revision: nextOverlapRevision)
-        } else {
-            seat.displayOverlap = nil
-        }
-    }
-
-    private func updateBorderlessFullscreen(in seat: inout WindowEntry, frame: CGRect?,
-                                            at time: ContinuousClock.Instant?) -> Bool {
-        guard time.map(isInCurrentOverlapEpoch) ?? (overlapInvalidatedAt == nil),
-              seat.acceptsDisplayEvidence(time) else { return false }
-        if let prior = seat.borderlessFullscreenSampleAt, time.map({ $0 >= prior }) != true { return false }
-        let fullscreenFrame = DisplayCoverage.display(for: frame, in: displayTable) == nil ? nil : frame
-        let changed = fullscreenFrame != seat.borderlessFullscreenFrame
-        seat.borderlessFullscreenSampleAt = time
-        seat.borderlessFullscreenFrame = fullscreenFrame
-        return changed
-    }
-
-    private func clearPendingCGDisplayKeys(pid: pid_t) {
-        for id in apps[pid]?.windowOrder ?? [] where pendingCGDisplayKeys[id]?.pid == pid {
-            pendingCGDisplayKeys.removeValue(forKey: id)
-        }
-    }
-
-    private func refreshDisplayAttributionFromCG(_ cgSnapshot: AppTrackerCGWindowSnapshot, onScreenPoll: Bool = false) -> Bool {
-        guard !displayTable.displays.isEmpty,
-              cgSnapshot.capturedAt.map(isInCurrentOverlapEpoch) ?? (overlapInvalidatedAt == nil) else { return false }
-        guard !cgSnapshot.captureFailed,
-              !cgSnapshot.boundsByWindowID.isEmpty || cgSnapshot.allWindowIDs.isEmpty else {
-            if let capturedAt = cgSnapshot.capturedAt {
-                pendingCGDisplayKeys = pendingCGDisplayKeys.filter {
-                    $0.value.capturedAt.map { $0 > capturedAt } == true
-                }
-            } else {
-                pendingCGDisplayKeys.removeAll()
-            }
-            return false
-        }
-        var changed = false
-        var pending = pendingCGDisplayKeys
-        var moved: Set<CGWindowID> = []
-        for pid in appOrder {
-            guard var app = apps[pid], !app.isHidden else { continue }
-            for cgID in app.windowOrder {
-                guard var seat = app.windowsByID[cgID], !seat.isMinimized,
-                      seat.acceptsDisplayEvidence(cgSnapshot.capturedAt) else { continue }
-                let exactRoot = cgSnapshot.hasVisibleRoot(cgID, pid: pid)
-                    && !cgSnapshot.belowNormalLayerWindowIDs.contains(cgID)
-                let bounds = exactRoot ? cgSnapshot.boundsByWindowID[cgID] : nil
-                if updateBorderlessFullscreen(in: &seat, frame: bounds, at: cgSnapshot.capturedAt) {
-                    changed = true
-                }
-                app.windowsByID[cgID] = seat
-                pending[cgID] = nil
-                guard cgSnapshot.ownerPIDByWindowID[cgID] == pid,
-                      let rect = cgSnapshot.boundsByWindowID[cgID],
-                      let key = WindowDisplayAttribution.displayUUID(for: rect, table: displayTable) else { continue }
-                if onScreenPoll, !exactRoot { continue }
-                let sample = DisplaySample(bounds: rect, display: key, capturedAt: cgSnapshot.capturedAt,
-                                                     isVisibleRoot: exactRoot)
-                let frameChanged = rect != (seat.lastExactCGFrame?.bounds ?? seat.bounds)
-                if key == seat.displayUUID {
-                    if exactRoot || seat.confirmedCGDisplayBounds != nil {
-                        changed = applyDisplaySample(sample, in: &app, id: cgID,
-                            updatesConfirmedBounds: seat.confirmedCGDisplayBounds != nil) || changed
-                        if onScreenPoll, frameChanged { moved.insert(cgID) }
-                    }
-                    continue
-                }
-                let evidence = CGDisplayEvidence(pid: pid, seatCreatedAt: seat.createdAt,
-                                                 actionTargetID: seat.actionTarget?.id, key: key,
-                                                 capturedAt: cgSnapshot.capturedAt)
-                guard let prior = pendingCGDisplayKeys[cgID], evidence.confirms(prior) else {
-                    pending[cgID] = evidence
-                    if onScreenPoll, seat.displayOverlap != nil {
-                        app.windowsByID[cgID]?.displayOverlap = nil
-                        app.windowsByID[cgID]?.displayEvidenceAt = sample.capturedAt
-                        moved.insert(cgID)
-                        changed = true
-                    }
-                    continue
-                }
-                changed = applyDisplaySample(sample, in: &app, id: cgID) || changed
-                if onScreenPoll { moved.insert(cgID) }
-            }
-            apps[pid] = app
-        }
-        pendingCGDisplayKeys = pending
-        for id in moved { spaceInvalidations.send(id) }
-        return changed
-    }
-
-    private func handleScreenParametersChanged() {
-        guard screenTopology == nil else { return }
-        updateDisplayTopology(displayTableProvider())
-    }
-
-    func updateDisplayTopology(_ snapshot: ScreenTopologySnapshot) {
-        guard screenTopology != snapshot else { return }
-        screenTopology = snapshot
-        applyDisplayTopology(snapshot.attributionTable)
-    }
-
-    func updateDisplayTopology(_ table: WindowDisplayAttribution.Table) {
-        guard displayTable != table else { return }
-        applyDisplayTopology(table)
-    }
-
-    private func applyDisplayTopology(_ table: WindowDisplayAttribution.Table) {
-        let tableChanged = displayTable != table
-        displayTable = table
-        displayTopologyRevision &+= 1
-        pendingCGDisplayKeys.removeAll()
-        var changed = false
-        if tableChanged {
-            for pid in appOrder {
-                guard let app = apps[pid], !app.isHidden else { continue }
-                for cgID in app.windowOrder {
-                    guard let seat = app.windowsByID[cgID], !seat.isMinimized else { continue }
-                    let bounds = seat.confirmedCGDisplayBounds ?? seat.bounds
-                    guard let key = WindowDisplayAttribution.displayUUID(for: bounds, table: displayTable),
-                          key != seat.displayUUID else { continue }
-                    apps[pid]?.windowsByID[cgID]?.displayUUID = key
-                    changed = true
-                }
-            }
-        }
-        invalidateDisplayEvidence()
-        if changed { rebuildSnapshot(onScreenCGIDs: lastOnScreenCGIDs) }
-    }
-
-
-    private func seedRunningApps() {
-        guard work.isActive else { return }
-        let messagingTimeout: TimeInterval = 0.1
-        let candidates = runningApplications.filter(isWindowCandidate).map {
-            (identity: processIdentity(pid: $0.processIdentifier, bundleID: $0.bundleIdentifier),
-             requiresOwner: !eligibilityApplication(for: $0).canOwnTaskbarWindows)
-        }
-        let reader = reader
-        let processProvider = processProvider
-        let embeddedPIDs = Set(candidates.filter(\.requiresOwner).map { $0.identity.pid })
-        work.launch { [weak self] generation in
-            let ownerCancellation = OperationCancellation()
-            guard let owners = await AsyncWorkScope.performBlocking(on: .global(qos: .utility), cancellation: ownerCancellation, operation: {
-                processProvider.applicationOwners(for: embeddedPIDs, cancellation: ownerCancellation)
-            }) else { return }
-            var results: [ApplicationProbe] = []
-            for candidate in candidates {
-                guard !Task.isCancelled else { return }
-                let cancellation = OperationCancellation()
-                guard let result = await AsyncWorkScope.performBlocking(on: .global(qos: .utility), cancellation: cancellation, operation: {
-                    Self.probeApplication(candidate.identity, requiresOwner: candidate.requiresOwner,
-                        owner: owners[candidate.identity.pid], reader: reader, timeout: messagingTimeout, cancellation: cancellation)
-                }) else { return }
-                results.append(result)
-            }
-            let probed = results
-            await MainActor.run {
-                guard let self, self.work.isCurrent(generation) else { return }
-                self.completeSeed(probed, messagingTimeout: messagingTimeout)
-            }
-        }
-    }
-
-    private func completeSeed(
-        _ probed: [ApplicationProbe],
-        messagingTimeout: TimeInterval
-    ) {
-        let cgSnapshot = currentCGSnapshot(cgSnapshotProvider())
-        for entry in probed {
-            let pid = entry.identity.pid
-            defer { if apps[pid] == nil { ownerBindings.removeValue(forKey: pid) } }
-            rememberOwner(entry)
-            guard apps[pid] == nil, let app = applicationForAdmission(pid: pid),
-                  isWindowApplication(app), !isTerminatedForAdmission(app),
-                  ScanAdmissionDecision.ProcessIdentity.matches(probed: entry.identity,
-                    current: processIdentity(pid: pid, bundleID: app.bundleIdentifier)) else { continue }
-            let bid = app.bundleIdentifier
-            let eligibilityApplication = eligibilityApplication(for: app)
-            let result = entry.result
-            let probedEligible: [AXWindowSnapshot]
-            let inventoryReadOutcome: InventoryAXReadOutcome
-            switch result {
-            case .success(let snaps):
-                probedEligible = snaps.filter {
-                    isEligible($0, application: eligibilityApplication, cgSnapshot: cgSnapshot)
-                }
-                inventoryReadOutcome = .success
-            case .unread:
-                probedEligible = []
-                inventoryReadOutcome = .unread
-            }
-
-
-            if FinderWindowRules.isFinder(bundleIdentifier: bid) {
-                addApp(app, enumerateImmediately: false)
-                reconcileSeats(
-                    pid: pid,
-                    cgSnapshot: cgSnapshot,
-                    now: Date(),
-                    preloadedEligible: probedEligible,
-                    preloadedReadOutcome: inventoryReadOutcome,
-                    rawAXWindows: result.isSuccess ? result.windowsOrEmpty : nil
-                )
-                continue
-            }
-
-            if !probedEligible.isEmpty {
-                addApp(app, enumerateImmediately: false)
-                reconcileSeats(
-                    pid: pid,
-                    cgSnapshot: cgSnapshot,
-                    now: Date(),
-                    preloadedEligible: probedEligible,
-                    preloadedReadOutcome: inventoryReadOutcome,
-                    rawAXWindows: result.isSuccess ? result.windowsOrEmpty : nil
-                )
-            }
-        }
-
-        rebuildSnapshot(onScreenCGIDs: cgSnapshot.onScreenWindowIDs)
-    }
-
-
-    func subscribeWorkspaceNotifications() {
-        guard workspaceObservers.isEmpty else { return }
-        let generation = work.generation
-        let nc = workspaceNotifications
-
-        workspaceObservers.append(nc.addObserver(
-            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, self.work.isCurrent(generation) else { return }
-                self.spaceRevision &+= 1
-                self.invalidateDisplayEvidence()
-            }
-        })
-
-        workspaceObservers.append(nc.addObserver(
-            forName: NSWorkspace.didLaunchApplicationNotification,
-            object: nil, queue: .main
-        ) { [weak self] notification in
-            guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-            Task { @MainActor [weak self] in
-                guard let self, self.work.isCurrent(generation) else { return }
-                self.handleAppLaunched(app)
-            }
-        })
-
-        workspaceObservers.append(nc.addObserver(
-            forName: NSWorkspace.didTerminateApplicationNotification,
-            object: nil, queue: .main
-        ) { [weak self] notification in
-            guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-            let pid = app.processIdentifier
-            Task { @MainActor [weak self] in
-                guard let self, self.work.isCurrent(generation) else { return }
-                self.handleAppTerminated(pid: pid)
-            }
-        })
-
-        workspaceObservers.append(nc.addObserver(
-            forName: NSWorkspace.didHideApplicationNotification,
-            object: nil, queue: .main
-        ) { [weak self] notification in
-            guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-            let pid = app.processIdentifier
-            Task { @MainActor [weak self] in
-                guard let self, self.work.isCurrent(generation) else { return }
-                self.handleAppHidden(pid: pid)
-            }
-        })
-
-        workspaceObservers.append(nc.addObserver(
-            forName: NSWorkspace.didUnhideApplicationNotification,
-            object: nil, queue: .main
-        ) { [weak self] notification in
-            guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-            let pid = app.processIdentifier
-            Task { @MainActor [weak self] in
-                guard let self, self.work.isCurrent(generation) else { return }
-                self.handleAppUnhidden(pid: pid)
-            }
-        })
-
-        workspaceObservers.append(nc.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification,
-            object: nil, queue: .main
-        ) { [weak self] notification in
-            guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-            let pid = app.processIdentifier
-            Task { @MainActor [weak self] in
-                guard let self, self.work.isCurrent(generation) else { return }
-                self.cachedFrontmostPID = pid
-                self.resumeDeferredInventoryEvents(processes: self.trackedFrontmostPIDs(pid))
-                self.handleAppActivated(app)
-            }
-        })
-        workspaceObservers.append(nc.addObserver(
-            forName: NSWorkspace.didWakeNotification,
-            object: nil, queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.work.isCurrent(generation) else { return }
-                self.reconcile()
-            }
-        })
-    }
-
-
-    private func handleAppLaunched(_ app: NSRunningApplication) {
-        guard isWindowCandidate(app) else { return }
-        let pid = app.processIdentifier
-        scanDirtyPIDs.insert(pid)
-        scanCandidateCache = nil
-        if FinderWindowRules.isFinder(bundleIdentifier: app.bundleIdentifier) {
-            if let stalePID = appOrder.first(where: {
-                FinderWindowRules.isFinder(bundleIdentifier: apps[$0]?.bundleIdentifier)
-            }), stalePID != app.processIdentifier {
-                removeTrackedProcess(pid: stalePID)
-            }
-            addApp(app, enumerateImmediately: true)
-            rebuildSnapshot()
-            return
-        }
-        let application = eligibilityApplication(for: app)
-        guard application.activationPolicy == .regular, application.canOwnTaskbarWindows else {
-            scheduleRetryAdmission(app: app, delays: launchRetryDelays)
-            return
-        }
-        guard !isTerminatedForAdmission(app), processProvider.isAlive(pid: pid) else { return }
-        let identity = processIdentity(pid: pid, bundleID: application.bundleIdentifier)
-        guard let generation = processGeneration(identity) else { return }
-        if let tracked = apps[pid], tracked.processGeneration != generation || tracked.bundleIdentifier != identity.bundleID {
-            removeTrackedProcess(pid: pid)
-            rebuildSnapshot(onScreenCGIDs: lastOnScreenCGIDs)
-        }
-        addApp(app, enumerateImmediately: false, expectedIdentity: identity, observeFirstWindow: true)
-        guard let observation = launchObservations[pid], observation.identity == identity,
-              !observation.receivedLaunch else { return }
-        launchObservations[pid]?.receivedLaunch = true
-        let wait = waitForLaunchRetry
-        for delay in launchRetryDelays {
-            let id = UUID()
-            let task = work.launch { [weak self] generation in
-                do { try await wait(delay) }
-                catch { return }
-                guard !Task.isCancelled else { return }
-                await MainActor.run { [weak self] in
-                    guard let self, self.work.isCurrent(generation),
-                          self.launchObservations[pid]?.identity == identity else { return }
-                    let live = self.processIdentity(pid: pid, bundleID: identity.bundleID)
-                    guard self.canReadTrackedProcess(pid: pid, identity: live), live == identity else { return }
-                    self.launchObservations[pid]?.retries.removeValue(forKey: id)
-                    self.observers[pid]?.start()
-                    self.scheduleLaunchProbe(pid: pid)
-                }
-            }
-            launchObservations[pid]?.retries[id] = task
-        }
-        scheduleLaunchProbe(pid: pid)
-    }
-
-    private func scheduleLaunchProbe(pid: pid_t) {
-        guard let launch = launchObservations[pid] else { return }
-        if launch.admittedFirstWindow {
-            let foreground = refreshFocusForeground()
-            guard foreground.pid == pid else {
-                finishLaunchObservation(pid: pid)
-                return
-            }
-            requestFocusedWindowRead(pid: pid, refreshSystemFocus: false, foreground: foreground)
-            finishExhaustedLaunchFocus(pid: pid)
-            return
-        }
-        scheduleEventRead(pid: pid, intent: EventReadIntent(source: .initialEnumeration, launchProbe: true,
-                                                            requestsInventory: false))
-    }
-
-    private func finishLaunchObservation(pid: pid_t) {
-        guard let launch = launchObservations.removeValue(forKey: pid) else { return }
-        for retry in launch.retries.values { retry.cancel() }
-    }
-
-    private func recordLaunchWindowAdmission(pid: pid_t) {
-        guard let launch = launchObservations[pid], !launch.admittedFirstWindow,
-              apps[pid]?.windowOrder.isEmpty == false else { return }
-        guard frontmostPIDProvider() == pid else {
-            finishLaunchObservation(pid: pid)
-            return
-        }
-        launchObservations[pid]?.admittedFirstWindow = true
-    }
-
-    private func completeLaunchFocus(pid: pid_t, windowID: CGWindowID, element: AXElementKey) -> Bool {
-        guard let launch = launchObservations[pid], launch.receivedLaunch, launch.admittedFirstWindow,
-              frontmostPIDProvider() == pid,
-              let app = apps[pid], app.processGeneration == processGeneration(launch.identity), !app.isHidden,
-              let seat = app.windowsByID[windowID], seat.isFocused, !seat.isMinimized,
-              seat.actionTarget?.element == element, destroyedWindows[pid]?[windowID] == nil else { return false }
-        finishLaunchObservation(pid: pid)
-        return true
-    }
-
-    private func finishExhaustedLaunchFocus(pid: pid_t) {
-        guard let launch = launchObservations[pid], launch.receivedLaunch, launch.admittedFirstWindow, launch.retries.isEmpty,
-              !focusTracker.isReading(pid), !hasActiveInventoryRead(pid: pid) else { return }
-        finishLaunchObservation(pid: pid)
-    }
-
-    private func handleAppActivated(_ app: NSRunningApplication) {
-        let foreground = focusForegroundForRead()
-        defer { rebuildSnapshot(foreground: foreground) }
-        requestSystemFocusedWindowRead(foreground: foreground)
-        guard isWindowCandidate(app) else { return }
-        let pid = app.processIdentifier
-        observers[pid]?.start()
-        if apps[pid] != nil, applicationOwner(for: pid) != nil {
-            markReconcileGateDirty(pid: pid)
-            requestFocusedWindowRead(pid: pid, refreshSystemFocus: false, foreground: foreground)
-            return
-        }
-        for (pid, binding) in ownerBindings where binding.owner.identity.pid == app.processIdentifier {
-            if applicationOwner(for: pid) != nil {
-                requestFocusedWindowRead(pid: pid, refreshSystemFocus: false, foreground: foreground)
-            }
-        }
-        if !isWindowApplication(app) {
-            scheduleRetryAdmission(app: app, delays: [0])
-            return
-        }
-        guard apps[app.processIdentifier] == nil else {
-            markReconcileGateDirty(pid: app.processIdentifier)
-            requestFocusedWindowRead(pid: app.processIdentifier, refreshSystemFocus: false, foreground: foreground)
-            return
-        }
-        let observesFirstWindow = eligibilityApplication(for: app).activationPolicy == .regular
-            && !FinderWindowRules.isFinder(bundleIdentifier: app.bundleIdentifier)
-        addApp(app, enumerateImmediately: true, observeFirstWindow: observesFirstWindow)
-    }
-
-    func handleAppTerminated(pid: pid_t) {
-        let helpers = ownerBindings.filter { $0.value.owner.identity.pid == pid }.map(\.key)
-        for helper in helpers { removeTrackedProcess(pid: helper) }
-        removeTrackedProcess(pid: pid)
-        rebuildSnapshot()
-    }
-
-    private func removeTrackedProcess(pid: pid_t) {
-        cgEventGeneration &+= 1
-        clearPendingCGDisplayKeys(pid: pid)
-        observers.removeValue(forKey: pid)?.stop()
-        finishLaunchObservation(pid: pid)
-        apps.removeValue(forKey: pid)
-        destroyedWindows.removeValue(forKey: pid)
-        ownerBindings.removeValue(forKey: pid)
-        appOrder.removeAll { $0 == pid }
-        readScheduler.retire(pid)
-        cancelFinderCreationRetry(pid: pid)
-        focusTracker.retire(pid)
-        mutationGenerations.removeValue(forKey: pid)
-        gateStates.removeValue(forKey: pid)
-        cancelAbsenceProbeTimer(pid: pid)
-        scanMemos.removeValue(forKey: pid)
-        scanDirtyPIDs.remove(pid)
-        scanCandidateCache = nil
-        elementCache.removeAll(pid: pid)
-        #if DESKMOTE_TEST
-        observerActiveOverridesForTesting.removeValue(forKey: pid)
-        subscribedElementOverridesForTesting.removeValue(forKey: pid)
-        #endif
-    }
-
-    private func handleAppHidden(pid: pid_t) {
-        markReconcileGateDirty(pid: pid)
-        clearFirstHiddenMarks(pid: pid)
-        clearPendingCGDisplayKeys(pid: pid)
-        let changedAt = ContinuousClock.now
-        for id in apps[pid]?.windowOrder ?? [] {
-            apps[pid]?.windowsByID[id]?.invalidateDisplayEvidence(at: changedAt)
-        }
-        apps[pid]?.isHidden = true
-        rebuildSnapshot()
-    }
-
-    private func handleAppUnhidden(pid: pid_t) {
-        markReconcileGateDirty(pid: pid)
-        clearFirstHiddenMarks(pid: pid)
-        apps[pid]?.isHidden = false
-        rebuildSnapshot()
-        for id in apps[pid]?.windowOrder ?? [] { scheduleOverlapCapture(pid: pid, id: id) }
-    }
-
-
-    private func addApp(
-        _ app: NSRunningApplication,
-        enumerateImmediately: Bool,
-        expectedIdentity: ScanAdmissionDecision.ProcessIdentity? = nil,
-        observeFirstWindow: Bool = false
-    ) {
-        let pid = app.processIdentifier
-        guard apps[pid] == nil, isWindowApplication(app) else { return }
-        let application = eligibilityApplication(for: app)
-        let identity = processIdentity(pid: pid, bundleID: application.bundleIdentifier)
-        guard let generation = processGeneration(identity), expectedIdentity.map({ $0 == identity }) ?? true else { return }
-        cgEventGeneration &+= 1
-
-        apps[pid] = AppEntry(
-            pid: pid,
-            bundleIdentifier: application.bundleIdentifier,
-            appName: application.appName,
-            activationPolicy: application.activationPolicy,
-            executablePath: application.executablePath,
-            windowsByID: [:],
-            windowOrder: [],
-            isHidden: app.isHidden,
-            applicationOrigin: ApplicationOrigin(bundleURL: app.bundleURL),
-            processGeneration: generation
-        )
-        appOrder.append(pid)
-        if observeFirstWindow { launchObservations[pid] = LaunchObservation(identity: identity) }
-        mutationGenerations[pid, default: 0] &+= 1
-        scanMemos.removeValue(forKey: pid)
-        scanDirtyPIDs.remove(pid)
-        scanCandidateCache = nil
-        requestSystemFocusedWindowRead()
-
-        observeWindows(makeWindowObserver(pid))
-
-        if enumerateImmediately {
-            scheduleEventRead(pid: pid, source: .initialEnumeration)
-        }
-    }
-
-    func observeWindows(_ observer: AppWindowObserver) {
-        let pid = observer.pid
-        guard apps[pid] != nil, observers[pid] == nil else { return }
-        if launchObservations[pid] != nil {
-            observer.onWindowCreationReady = { [weak self] pid in
-                guard let self, self.launchObservations[pid]?.admittedFirstWindow == false else { return }
-                self.scheduleEventRead(pid: pid, source: .initialEnumeration)
-            }
-        }
-        observer.onWindowCreated = { [weak self] pid, element in self?.handleWindowCreated(pid: pid, element: element) }
-        observer.onWindowDestroyed = { [weak self] pid, cgID, element in
-            self?.handleWindowDestroyed(pid: pid, cgWindowID: cgID, element: element)
-        }
-        observer.onWindowMinimized = { [weak self] pid, cgID in self?.handleWindowMinimized(pid: pid, cgWindowID: cgID) }
-        observer.onWindowDeminiaturized = { [weak self] pid, cgID in self?.handleWindowDeminiaturized(pid: pid, cgWindowID: cgID) }
-        observer.onFocusedWindowChanged = { [weak self] pid in self?.handleFocusedWindowChanged(pid: pid) }
-        observer.onTitleChanged = { [weak self] pid, cgID in self?.handleTitleChanged(pid: pid, cgWindowID: cgID) }
-        observers[pid] = observer
-        observer.start()
-    }
-
-    private func scheduleRetryAdmission(app: NSRunningApplication, delays: [TimeInterval]) {
-        let pid = app.processIdentifier
-        let identity = processIdentity(pid: pid, bundleID: app.bundleIdentifier)
-        guard processGeneration(identity) != nil else { return }
-        let reader = reader
-        let processProvider = processProvider
-        let requiresOwner = !eligibilityApplication(for: app).canOwnTaskbarWindows
-        for delay in delays {
-            work.launch(after: delay) { [weak self] generation in
-                let needsAdmission = await MainActor.run {
-                    guard let self, self.work.isCurrent(generation), self.processProvider.isAlive(pid: pid),
-                          let current = self.applicationForAdmission(pid: pid),
-                          !self.isTerminatedForAdmission(current),
-                          ScanAdmissionDecision.ProcessIdentity.matches(probed: identity,
-                              current: self.processIdentity(pid: pid, bundleID: current.bundleIdentifier)) else { return false }
-                    if self.apps[pid] != nil {
-                        self.scheduleEventRead(pid: pid, source: .initialEnumeration)
-                        return false
-                    }
-                    return true
-                }
-                guard needsAdmission, !Task.isCancelled else { return }
-                let cancellation = OperationCancellation()
-                guard let result = await AsyncWorkScope.performBlocking(on: .global(qos: .utility), cancellation: cancellation, operation: {
-                    Self.probeApplication(identity, requiresOwner: requiresOwner,
-                        owner: requiresOwner ? processProvider.applicationOwner(pid: pid) : nil, reader: reader,
-                        timeout: 0.1, cancellation: cancellation)
-                }) else { return }
-                await MainActor.run {
-                    guard let self, self.work.isCurrent(generation) else { return }
-                    guard self.apps[pid] == nil,
-                          let current = self.applicationForAdmission(pid: pid),
-                          !self.isTerminatedForAdmission(current),
-                          ScanAdmissionDecision.ProcessIdentity.matches(probed: identity,
-                            current: self.processIdentity(pid: pid, bundleID: current.bundleIdentifier)) else { return }
-                    defer { if self.apps[pid] == nil { self.ownerBindings.removeValue(forKey: pid) } }
-                    self.rememberOwner(result)
-                    guard self.isWindowApplication(current) else { return }
-                    let result = result.result
-                    let rawWindows = result.windowsOrEmpty
-                    guard !rawWindows.isEmpty else {
-                        return
-                    }
-                    let cgSnapshot = self.currentCGSnapshot(self.cgSnapshotProvider())
-                    let application = self.eligibilityApplication(for: current)
-                    let prepared = ScanAdmissionDecision.prepare(rawWindows: rawWindows) {
-                        self.isEligible($0, application: application, cgSnapshot: cgSnapshot)
-                    }
-                    if !prepared.eligible.isEmpty {
-                        self.admit(app: current, prepared: prepared,
-                            readOutcome: .success, cgSnapshot: cgSnapshot,
-                            rawAXWindows: rawWindows)
-                        self.rebuildSnapshot(onScreenCGIDs: cgSnapshot.onScreenWindowIDs)
-                    }
-                }
-            }
-        }
-    }
-
-
-    private func isEligible(
-        _ snap: AXWindowSnapshot,
-        application: AppTrackerWindowEligibility.Application,
-        cgSnapshot: AppTrackerCGWindowSnapshot
-    ) -> Bool {
-        if !cgSnapshot.captureFailed, let id = snap.cgWindowID,
-           let owner = cgSnapshot.ownerPIDByWindowID[id], owner != snap.pid {
-            return false
-        }
-        let alpha = snap.cgWindowID.flatMap { cgSnapshot.alphaByWindowID[$0] }
-        let isNativeRoot = snap.cgWindowID.map { cgSnapshot.isNormalRoot(windowID: $0, pid: snap.pid) } ?? false
-        let previousSeat = snap.cgWindowID.flatMap { apps[snap.pid]?.windowsByID[$0] }
-            ?? (isNativeRoot ? apps[snap.pid]?.windowsByID.values.first { $0.matchesAXElement(snap.element) } : nil)
-        let matchesPreviousElement = previousSeat?.matchesAXElement(snap.element) == true
-        let eligibilityTitle: String?
-        if case .unread = snap.titleRead, matchesPreviousElement {
-            eligibilityTitle = previousSeat?.title
-        } else {
-            eligibilityTitle = snap.title
-        }
-        let retainsUntitledAccessoryWindow = application.activationPolicy == .accessory && snap.title == nil
-            && matchesPreviousElement
-        return windowEligibility.isEligible(
-            title: eligibilityTitle,
-            role: snap.role,
-            subrole: snap.subrole,
-            bounds: snap.bounds,
-            alpha: alpha,
-            isMinimized: snap.isMinimized,
-            isBelowNormalLayer: snap.cgWindowID.map {
-                cgSnapshot.belowNormalLayerWindowIDs.contains($0)
-            } ?? false,
-            application: application, isModal: snap.isModal, isTopLevel: snap.isTopLevel,
-            isNativeRoot: isNativeRoot,
-            isFocusedWindow: snap.isFocusedWindow,
-            isKnownWindow: matchesPreviousElement,
-            retainsUntitledAccessoryWindow: retainsUntitledAccessoryWindow
-        )
-    }
-
-    private func eligibilityApplication(for app: AppEntry) -> AppTrackerWindowEligibility.Application {
-        AppTrackerWindowEligibility.Application(
-            bundleIdentifier: app.bundleIdentifier,
-            appName: app.appName,
-            activationPolicy: app.activationPolicy,
-            executablePath: app.executablePath
-        )
-    }
-
-    private func eligibilityApplication(for app: NSRunningApplication) -> AppTrackerWindowEligibility.Application {
-        #if DESKMOTE_TEST
-        if admissionAppsForTesting?.contains(where: { $0.processIdentifier == app.processIdentifier }) == true,
-           let admissionApplicationForTesting {
-            return admissionApplicationForTesting
-        }
-        #endif
-        return AppTrackerWindowEligibility.Application(
-            bundleIdentifier: app.bundleIdentifier,
-            appName: app.localizedName ?? app.bundleIdentifier ?? "\(app.processIdentifier)",
-            activationPolicy: app.activationPolicy,
-            executablePath: app.executableURL?.path,
-            bundleURL: app.bundleURL
-        )
-    }
-
-
-    private func subscribeWindow(
-        pid: pid_t,
-        element: AXUIElement,
-        cgWindowID: CGWindowID
-    ) {
-        guard let observer = observers[pid] else { return }
-        switch observer.registerWindow(element, cgWindowID: cgWindowID) {
-        case .none:
-            return
-        case .scheduled:
-            return
-        case .retryDue(let candidate):
-            retryCandidates.append(candidate)
-            guard !retryFlushScheduled else { return }
-            retryFlushScheduled = true
-            let generation = work.generation
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.work.isCurrent(generation) else { return }
-                self.flushRetryCandidates()
-            }
-        }
-    }
-
-    private func flushRetryCandidates() {
-        retryFlushScheduled = false
-        let candidates = retryCandidates
-        retryCandidates.removeAll()
-        guard !candidates.isEmpty else { return }
-        let observers = self.observers
-        let choice = WindowSubscriptionRetryScheduler.pick(candidates) { candidate in
-            observers[candidate.pid]?.isRetryValid(candidate) ?? false
-        }
-        guard let picked = choice.picked, let observer = observers[picked.pid] else { return }
-        observer.performRetry(picked)
-    }
-
-
-
-
-
-    private func handleWindowCreated(pid: pid_t, element: AXElementKey) {
-        markReconcileGateDirty(pid: pid)
-        clearFirstHiddenMarks(pid: pid)
-        let isFinder = FinderWindowRules.isFinder(bundleIdentifier: apps[pid]?.bundleIdentifier)
-        if isFinder {
-            if let pending = readScheduler.pending(pid), !pending.isSuperseded,
-               pending.intent.createdElements.contains(element) { return }
-            if activeFinderCreationRetries[pid]?.elements.contains(element) == true { return }
-            if let queued = queuedFinderCreationRetries[pid],
-               queued.mutationGeneration == mutationGenerations[pid, default: 0],
-               queued.contains(element) { return }
-        }
-        let isLaunchCreation = !isFinder && launchObservations[pid]?.admittedFirstWindow == false
-        scheduleEventRead(pid: pid, intent: EventReadIntent(source: .windowCreated, requestsInventory: !isLaunchCreation,
-            createdElements: [element], prioritizesCreationRead: isLaunchCreation))
-    }
-
-    private func handleWindowDestroyed(pid: pid_t, cgWindowID: CGWindowID, element: AXUIElement?) {
-        guard apps[pid] != nil else { return }
-        pendingCGDisplayKeys.removeValue(forKey: cgWindowID)
-        markReconcileGateDirty(pid: pid)
-        clearFirstHiddenMarks(pid: pid)
-        invalidateEventReads(pid: pid)
-        if let focus = focusTracker.confirmation(for: pid), focus.windowID == cgWindowID,
-           element == nil || focus.element == element.map(AXElementKey.init(e:)) {
-            focusTracker.record(nil, for: pid)
-            apps[pid]?.windowsByID[cgWindowID]?.isFocused = false
-        }
-        destroyedWindows[pid, default: [:]][cgWindowID] = DestroyedWindow(element: element)
-        purgeFromSeatHistories(cgWindowID)
-        elementCache.remove(pid: pid, cgWindowID: cgWindowID)
-        spaceInvalidations.send(cgWindowID)
-        scheduleEventRead(pid: pid, source: .windowDestroyed)
-    }
-
-    private func handleWindowMinimized(pid: pid_t, cgWindowID: CGWindowID) {
-        focusTracker.invalidate(pid, at: uptimeProvider())
-        markReconcileGateDirty(pid: pid)
-        clearFirstHiddenMarks(pid: pid)
-        invalidateEventReads(pid: pid)
-        apps[pid]?.windowsByID[cgWindowID]?.invalidateDisplayEvidence(at: .now)
-        pendingCGDisplayKeys.removeValue(forKey: cgWindowID)
-        apps[pid]?.windowsByID[cgWindowID]?.isMinimized = true
-        apps[pid]?.windowsByID[cgWindowID]?.isFocused = false
-        rebuildSnapshot()
-        spaceInvalidations.send(cgWindowID)
-    }
-
-    private func handleWindowDeminiaturized(pid: pid_t, cgWindowID: CGWindowID) {
-        recordWindowDeminiaturized(pid: pid, cgWindowID: cgWindowID)
-        rebuildSnapshot()
-        spaceInvalidations.send(cgWindowID)
-    }
-
-    private func recordWindowDeminiaturized(pid: pid_t, cgWindowID: CGWindowID) {
-        markReconcileGateDirty(pid: pid)
-        clearFirstHiddenMarks(pid: pid)
-        invalidateEventReads(pid: pid)
-        apps[pid]?.windowsByID[cgWindowID]?.displayEvidenceInvalidatedAt = ContinuousClock.now
-        apps[pid]?.windowsByID[cgWindowID]?.isMinimized = false
-        scheduleOverlapCapture(pid: pid, id: cgWindowID)
-    }
-
-    private func invalidateDisplayEvidence() {
-        let invalidatedAt = ContinuousClock.now
-        overlapInvalidatedAt = invalidatedAt
-        var changed = false
-        for pid in appOrder {
-            guard let app = apps[pid] else { continue }
-            for id in app.windowOrder {
-                guard let seat = app.windowsByID[id],
-                      seat.needsOverlapRecovery || seat.borderlessFullscreenFrame != nil else { continue }
-                changed = changed || seat.displayOverlap != nil || seat.borderlessFullscreenFrame != nil
-                apps[pid]?.windowsByID[id]?.invalidateDisplayEvidence(at: invalidatedAt)
-                if seat.needsOverlapRecovery { scheduleOverlapCapture(pid: pid, id: id) }
-            }
-        }
-        if changed { rebuildSnapshot(onScreenCGIDs: lastOnScreenCGIDs) }
-    }
-
-    private func scheduleOverlapCapture(pid: pid_t, id: CGWindowID) {
-        guard let app = apps[pid], !app.isHidden, let process = app.processGeneration,
-              let seat = app.windowsByID[id], !seat.isMinimized, seat.needsOverlapRecovery, seat.displayOverlap == nil,
-              let target = seat.actionTarget else { return }
-        let request = OverlapRecovery(pid: pid, id: id, target: target, process: process, invalidatedAt: seat.displayEvidenceInvalidatedAt,
-                                      topologyRevision: displayTopologyRevision, spaceRevision: spaceRevision)
-        if let work = overlapRecoveries[target.id] {
-            if work.active != request { overlapRecoveries[target.id]?.pending = request }
-        } else {
-            beginOverlapCapture(request)
-        }
-    }
-
-    private func currentSeat(for request: OverlapRecovery) -> WindowEntry? {
-        guard displayTopologyRevision == request.topologyRevision, spaceRevision == request.spaceRevision,
-              let app = apps[request.pid], !app.isHidden, app.processGeneration == request.process,
-              let seat = app.windowsByID[request.id], !seat.isMinimized, seat.actionTarget == request.target,
-              seat.displayEvidenceInvalidatedAt == request.invalidatedAt, seat.needsOverlapRecovery, seat.displayOverlap == nil,
-              destroyedWindows[request.pid]?[request.id] == nil else { return nil }
-        return seat
-    }
-
-    private func beginOverlapCapture(_ request: OverlapRecovery) {
-        guard work.isActive, currentSeat(for: request) != nil, let capture = captureOverlapSnapshot else { return }
-        let table = displayTable
-        overlapRecoveries[request.target.id] = OverlapRecoveryWork(active: request)
-        work.launch { [weak self] generation in
-            let sample = await Self.captureVisibleOverlap(
-                shouldRead: { [weak self] in
-                    await MainActor.run { [weak self] in
-                        guard let self, self.work.isCurrent(generation) else { return false }
-                        return self.currentSeat(for: request) != nil
-                    }
-                },
-                read: {
-                    DisplaySample.visibleRoot(for: request.id, pid: request.pid, table: table,
-                                              snapshot: capture(request.id))
-                }
-            )
-            await MainActor.run { [weak self] in
-                guard let self, self.work.isCurrent(generation) else { return }
-                let pending = self.overlapRecoveries.removeValue(forKey: request.target.id)?.pending
-                if let sample, let seat = self.currentSeat(for: request), sample.display == seat.displayUUID,
-                   let app = self.apps[request.pid],
-                   self.processGeneration(self.processIdentity(pid: request.pid, bundleID: app.bundleIdentifier)) == request.process,
-                   self.applyDisplaySample(sample, to: seat, pid: request.pid, id: request.id,
-                                           updatesConfirmedBounds: seat.confirmedCGDisplayBounds != nil) {
-                    self.rebuildSnapshot(onScreenCGIDs: self.lastOnScreenCGIDs)
-                }
-                if let pending { self.beginOverlapCapture(pending) }
-            }
-        }
-    }
-
-    private nonisolated static func captureVisibleOverlap(
-        shouldRead: @Sendable () async -> Bool,
-        read: @escaping @Sendable () -> DisplaySample?
-    ) async -> DisplaySample? {
-        for attempt in 0..<2 {
-            if attempt == 1 {
-                guard await waitForOverlapRetry() else { return nil }
-            }
-            guard await shouldRead() else { return nil }
-            if let sample = await AsyncWorkScope.performBlocking(on: .global(qos: .utility), operation: { read() }) ?? nil {
-                return sample
-            }
-        }
-        return nil
-    }
-
-    func handleFocusedWindowChanged(pid: pid_t) {
-        if apps[pid] != nil { focusTracker.invalidate(pid, at: uptimeProvider()) }
-        markReconcileGateDirty(pid: pid)
-        requestFocusedWindowRead(pid: pid)
-    }
-
-    private func requestFocusedWindowRead(pid: pid_t, refreshSystemFocus: Bool = true,
-                                          foreground: FocusForeground? = nil) {
-        guard work.isActive, apps[pid] != nil else { return }
-        let wasForeground = focusTracker.foregroundPID == pid
-        let foreground = foreground ?? focusForegroundForRead()
-        if refreshSystemFocus {
-            focusTracker.invalidateLocalWindow(for: pid)
-            requestSystemFocusedWindowRead(foreground: foreground)
-        }
-        guard !wasForeground || foreground.pid == pid else { return }
-        guard focusTracker.reserveLocalRead(pid) else { return }
-        beginFocusedWindowRead(pid: pid, foreground: foreground)
-    }
-
-    private func beginFocusedWindowRead(pid: pid_t, foreground: FocusForeground) {
-        guard let app = apps[pid] else { return }
-        let identity = processIdentity(pid: pid, bundleID: app.bundleIdentifier)
-        guard canReadTrackedProcess(pid: pid, identity: identity) else { return }
-        focusTracker.readLocal(identity: identity, foreground: foreground,
-                               mutation: mutationGenerations[pid, default: 0]) { [weak self] request, delivery in
-            guard let self else { return }
-            defer { self.finishExhaustedLaunchFocus(pid: pid) }
-            if case .superseded = delivery {
-                self.beginFocusedWindowRead(pid: pid, foreground: self.focusForegroundForRead())
-                return
-            }
-            guard case let .observed(result) = delivery else { return }
-            guard self.mutationGenerations[pid, default: 0] == request.mutationGeneration,
-                  let app = self.apps[pid],
-                  app.processGeneration != nil,
-                  app.processGeneration == self.processGeneration(request.identity),
-                  ScanAdmissionDecision.ProcessIdentity.matches(probed: request.identity,
-                      current: self.processIdentity(pid: pid, bundleID: app.bundleIdentifier)) else { return }
-            let liveForeground = foreground.pid == pid && self.ownerBindings[pid] != nil
-                ? self.refreshFocusForeground() : nil
-            let focused: CGWindowID?
-            switch result.result {
-            case let .window(id): focused = id
-            case .none: focused = nil
-            case .unread:
-                return
-            }
-            if let focused, app.windowsByID[focused] == nil
-                || result.windowElement.map({ app.windowsByID[focused]?.actionTarget?.element != $0 }) == true {
-                self.scheduleEventRead(pid: pid, source: .focusChanged)
-            }
-            let focusElement = result.windowElement ?? focused.flatMap { app.windowsByID[$0]?.actionTarget?.element }
-            let previous = self.focusTracker.confirmation(for: pid)
-            if let previous, previous.observedAt > result.observedAt,
-               previous.windowID != focused || previous.element != focusElement { return }
-            if liveForeground?.pid == pid, liveForeground?.revision == request.foregroundRevision,
-               self.focusTracker.unreadRevision == request.foregroundRevision,
-               self.applicationOwner(for: pid) != nil {
-                if let focused, let element = result.windowElement {
-                    self.focusTracker.recordLocalWindow(ConfirmedFocusWindow(foregroundRevision: request.foregroundRevision,
-                        identity: request.identity, windowID: focused, windowElement: element,
-                        mutationGeneration: request.mutationGeneration))
-                } else {
-                    self.focusTracker.recordLocalWindow(nil)
-                }
-            }
-            self.recordConfirmedFocus(pid: pid, windowID: focused, element: focusElement,
-                                      observedAt: result.observedAt)
-            self.rebuildSnapshot(onScreenCGIDs: self.lastOnScreenCGIDs, foreground: liveForeground)
-            if let focused, let exact = result.windowElement, result.observedAt >= (previous?.observedAt ?? 0) {
-                self.completeExactLaunchFocusIfPending(pid: pid, windowID: focused, element: exact,
-                                                 observedAt: result.observedAt)
-            }
-        }
-    }
-
-    private func recordConfirmedFocus(pid: pid_t, windowID: CGWindowID?, element: AXElementKey?,
-                                      observedAt: TimeInterval) {
-        guard let app = apps[pid] else { return }
-        let timestamp = max(focusTracker.confirmation(for: pid)?.observedAt ?? 0, observedAt)
-        focusTracker.record(ConfirmedFocus(observedAt: timestamp, windowID: windowID, element: element), for: pid)
-        for id in app.windowOrder {
-            apps[pid]?.windowsByID[id]?.isFocused = id == windowID &&
-                (element.map { app.windowsByID[id]?.actionTarget?.element == $0 } ?? true)
-        }
-    }
+    func updateDisplayTopology(_ snapshot: ScreenTopologySnapshot) { session.topology.updateDisplayTopology(snapshot) }
+    func updateDisplayTopology(_ table: WindowDisplayAttribution.Table) { session.topology.updateDisplayTopology(table) }
 
     func acceptRestoredWindowFocus(_ focus: WindowFocusConfirmation, target: WindowActionIdentity) {
-        let pid = focus.pid
-        guard work.isActive else { return }
-        let foreground = frontmostPIDProvider()
-        guard foreground == pid, focusTracker.accepts(focus) else { return }
-        guard systemFocusFamily(frontmostPID: pid) == nil, target.pid == pid, let app = apps[pid], !app.isHidden,
-              let generation = target.processGeneration, app.processGeneration == generation,
-              processGeneration(processIdentity(pid: pid, bundleID: app.bundleIdentifier)) == generation,
-              let seat = app.windowsByID[focus.windowID], seat.actionTarget?.element == focus.element,
-              destroyedWindows[pid]?[focus.windowID] == nil,
-              target.targetID == nil ? target.cgWindowID == focus.windowID : target.targetID == seat.actionTarget?.id else {
-            return
-        }
-        if frontmostCacheEnabled { cachedFrontmostPID = pid }
-        observeFocusForeground(pid)
-        if seat.isMinimized { recordWindowDeminiaturized(pid: pid, cgWindowID: focus.windowID) }
-        recordConfirmedFocus(pid: pid, windowID: focus.windowID, element: focus.element, observedAt: focus.observedAt)
-        rebuildSnapshot(onScreenCGIDs: lastOnScreenCGIDs, foreground: .init(pid: pid, revision: focusTracker.foregroundRevision))
-        if seat.isMinimized { spaceInvalidations.send(focus.windowID) }
+        session.focusReads.acceptRestoredWindowFocus(focus, target: target)
     }
 
-    private func completeExactLaunchFocusIfPending(pid: pid_t, windowID: CGWindowID, element: AXElementKey,
-                                                   observedAt: TimeInterval) {
-        guard work.isActive, launchObservations[pid] != nil else { return }
-        let revision = focusTracker.revision(for: pid)
-        let foregroundRevision = focusTracker.foregroundRevision
-        guard focusForegroundForRead().pid == pid, revision == focusTracker.revision(for: pid),
-              foregroundRevision == focusTracker.foregroundRevision, let confirmed = focusTracker.confirmation(for: pid),
-              confirmed.observedAt == observedAt, confirmed.windowID == windowID, confirmed.element == element,
-              completeLaunchFocus(pid: pid, windowID: windowID, element: element) else { return }
-    }
-
-    private func systemFocusFamily(frontmostPID: pid_t?) -> pid_t? {
-        guard let frontmostPID else { return nil }
-        if let binding = ownerBindings[frontmostPID] { return binding.owner.identity.pid }
-        return ownerBindings.contains { apps[$0.key] != nil && $0.value.owner.identity.pid == frontmostPID } ? frontmostPID : nil
-    }
-
-    private func requestSystemFocusedWindowRead(invalidate: Bool = true, foreground: FocusForeground? = nil) {
-        guard work.isActive, !ownerBindings.isEmpty else { return }
-        let foreground = foreground ?? refreshFocusForeground()
-        guard systemFocusFamily(frontmostPID: foreground.pid) != nil else { return }
-        guard focusTracker.reserveSystemRead(invalidate: invalidate, onInvalidation: {
-            rebuildSnapshot(onScreenCGIDs: lastOnScreenCGIDs, foreground: foreground)
-        }) else { return }
-        beginSystemFocusedWindowRead(foreground: foreground)
-    }
-
-    private func beginSystemFocusedWindowRead(foreground: FocusForeground) {
-        guard let frontmostPID = foreground.pid,
-              let family = systemFocusFamily(frontmostPID: frontmostPID) else { return }
-        let identities = Dictionary(uniqueKeysWithValues: appOrder.compactMap { pid -> (pid_t, ScanAdmissionDecision.ProcessIdentity)? in
-            guard let app = apps[pid], pid == family || applicationOwner(for: pid)?.pid == family else { return nil }
-            let identity = processIdentity(pid: pid, bundleID: app.bundleIdentifier)
-            guard app.processGeneration != nil, app.processGeneration == processGeneration(identity) else { return nil }
-            return (pid, identity)
-        })
-        focusTracker.readSystem(frontmostPID: frontmostPID, revision: foreground.revision, identities: identities,
-                                mutations: mutationGenerations) { [weak self] request, delivery in
-            guard let self else { return }
-            if case .superseded = delivery {
-                self.beginSystemFocusedWindowRead(foreground: self.refreshFocusForeground())
-                return
-            }
-            guard case let .observed(result) = delivery else { return }
-            let foreground = self.refreshFocusForeground()
-            guard foreground.pid == request.frontmostPID, foreground.revision == request.foregroundRevision else { return }
-            var window: ConfirmedFocusWindow?
-            if case let .window(pid, windowID) = result.result, let element = result.windowElement,
-               let identity = request.identities[pid],
-               self.mutationGenerations[pid, default: 0] == request.mutationGenerations[pid, default: 0],
-               let app = self.apps[pid], app.processGeneration == self.processGeneration(identity),
-               ScanAdmissionDecision.ProcessIdentity.matches(probed: identity,
-                   current: self.processIdentity(pid: pid, bundleID: app.bundleIdentifier)) {
-                window = ConfirmedFocusWindow(foregroundRevision: request.foregroundRevision,
-                    identity: identity, windowID: windowID, windowElement: element,
-                    mutationGeneration: request.mutationGenerations[pid, default: 0])
-            }
-            if case .unread = result.result {
-                self.focusTracker.recordSystemWindow(nil, unread: true)
-                let pid = request.frontmostPID
-                if self.applicationOwner(for: pid) != nil, !self.focusTracker.isReading(pid) {
-                    self.requestFocusedWindowRead(pid: pid, refreshSystemFocus: false, foreground: foreground)
-                }
-            } else {
-                self.focusTracker.recordSystemWindow(window, unread: false)
-            }
-            self.rebuildSnapshot(onScreenCGIDs: self.lastOnScreenCGIDs, foreground: foreground)
-        }
-    }
-
-    private func handleTitleChanged(pid: pid_t, cgWindowID: CGWindowID) {
-        markReconcileGateDirty(pid: pid)
-        scheduleEventRead(pid: pid, source: .titleChanged)
-    }
-
-    private func markReconcileGateDirty(pid: pid_t) {
-        gateStates[pid]?.dirty = true
-        cgEventGeneration &+= 1
-    }
-
-    private func invalidateEventReads(pid: pid_t) {
-        guard apps[pid] != nil else { return }
-        mutationGenerations[pid, default: 0] &+= 1
-        cancelFinderCreationRetry(pid: pid)
-        readScheduler.supersedeEventRead(pid: pid)
-    }
-
-    private func scheduleEventRead(
-        pid: pid_t,
-        source: InventoryReconcileSource,
-        isPeriodic: Bool = false
-    ) {
-        scheduleEventRead(pid: pid, intent: EventReadIntent(source: source), isPeriodic: isPeriodic)
-    }
-
-    private func scheduleEventRead(
-        pid: pid_t,
-        intent incoming: EventReadIntent,
-        isPeriodic: Bool = false
-    ) {
-        guard work.isActive, let app = apps[pid] else { return }
-        let launch = launchObservations[pid]
-        let context = InventoryReadScheduler.Context(pid: pid, mutation: mutationGenerations[pid, default: 0],
-            finderRetryActive: activeFinderCreationRetries[pid] != nil,
-            awaitsFirstWindow: launch?.admittedFirstWindow == false && app.windowOrder.isEmpty,
-            launchFocus: launch.map { _ in (focusTracker.revision(for: pid), focusTracker.foregroundRevision) })
-        guard let admission = readScheduler.admit(incoming, in: context, isPeriodic: isPeriodic, currentIdentity: {
-            let identity = processIdentity(pid: pid, bundleID: app.bundleIdentifier)
-            return canReadTrackedProcess(pid: pid, identity: identity) ? identity : nil
-        }, takeProbes: { takeDueAbsenceProbes(pid: pid) }) else { return }
-        let request = admission.request
-        let reader = self.reader
-        launchEventRead(pid: pid, request: request) { cancellation in
-            if admission.strategy != .inventory {
-                let windows = reader.createdWindows(forPID: pid, elements: request.intent.createdElements,
-                                                    messagingTimeout: 0.1, cancellation: cancellation)
-                if !windows.isEmpty { return .created(windows) }
-            }
-            guard !cancellation.isCancelled else { return nil }
-            guard admission.strategy != .creationOnly else { return .deferred }
-            let inventory = reader.inventoryWindows(forPID: pid, messagingTimeout: 0.1, cancellation: cancellation)
-            if admission.strategy == .inventory, !request.intent.createdElements.isEmpty {
-                let isFinder = FinderWindowRules.isFinder(bundleIdentifier: request.identity.bundleID)
-                return Self.supplementCreationInventory(inventory, pid: pid, elements: request.intent.createdElements,
-                                                        isFinder: isFinder, reader: reader, cancellation: cancellation)
-            }
-            return .inventory(inventory)
-        }
-    }
-
-    private func launchEventRead(pid: pid_t, request: PendingEventRead,
-                                 read: @escaping @Sendable (OperationCancellation) -> EventAXRead?) {
-        let cgSnapshotProvider = self.cgSnapshotProvider
-        let probeProvider = self.onScreenWindowIDsProvider
-        let prober = self.absentSeatProber
-        let ticket = makeCGSnapshotReuseTicket(pid: pid)
-
-        work.launch { [weak self] generation in
-            let cancellation = OperationCancellation()
-            guard let completed = await AsyncWorkScope.performBlocking(on: .global(qos: .utility), cancellation: cancellation, operation: {
-                () -> (EventAXRead, CGSnapshotAcquisition, [AbsentSeatProbeEvidence])? in
-                guard let result = read(cancellation), !cancellation.isCancelled else { return nil }
-                if result.windows.isEmpty, request.skipsCGWithoutWindows || result.inventory == nil {
-                    return (result, CGSnapshotAcquisition(snapshot: .failed, probeIDs: nil, fresh: false, ticket: ticket),
-                            [AbsentSeatProbeEvidence]())
-                }
-                let inventory = result.inventory
-                var evidence: [AbsentSeatProbeEvidence] = []
-                if !request.absenceProbes.isEmpty, inventory?.isSuccess == true {
-                    for probeRequest in request.absenceProbes {
-                        guard !cancellation.isCancelled,
-                              let observation = prober.probe(probeRequest, messagingTimeout: 0.1,
-                                                             cancellation: cancellation) else { return nil }
-                        evidence.append(observation)
-                    }
-                }
-                guard !cancellation.isCancelled else { return nil }
-                func captureFreshCG(probe: Set<CGWindowID>?) -> CGSnapshotAcquisition? {
-                    guard !cancellation.isCancelled else { return nil }
-                    return CGSnapshotAcquisition(snapshot: cgSnapshotProvider(), probeIDs: probe, fresh: true, ticket: ticket)
-                }
-                let acquisition: CGSnapshotAcquisition?
-                let verdict = request.absenceProbes.isEmpty
-                    ? CGSnapshotReuseDecision.decideBeforeProbe(ticket.input) : .captureWithoutProbe
-                switch verdict {
-                case .captureWithoutProbe:
-                    acquisition = captureFreshCG(probe: nil)
-                case .captureAndPrime:
-                    acquisition = captureFreshCG(probe: probeProvider())
-                case .probeThenCompare:
-                    guard let probe = probeProvider() else {
-                        acquisition = captureFreshCG(probe: nil)
-                        break
-                    }
-                    switch CGSnapshotReuseDecision.decideAfterProbe(
-                        probe: probe, cachedProbe: ticket.cachedProbeIDs ?? []
-                    ) {
-                    case .reuse:
-                        if let cached = ticket.cachedSnapshot,
-                           !CGSnapshotReuseDecision.cacheHasNonstandardLayer(
-                               axWindowIDs: Set(result.windows.compactMap(\.cgWindowID)),
-                               cachedBelowNormalLayerIDs: cached.belowNormalLayerWindowIDs
-                           ), !CGSnapshotReuseDecision.cachedParentVetoApplies(
-                               windowIDs: ticket.seatedWindowIDs.union(result.windows.compactMap(\.cgWindowID)),
-                               cachedParentWindowIDs: cached.parentWindowIDs
-                           ) {
-                            acquisition = CGSnapshotAcquisition(
-                                snapshot: cached, probeIDs: probe, fresh: false, ticket: ticket
-                            )
-                        } else {
-                            acquisition = captureFreshCG(probe: probe)
-                        }
-                    case .captureAndPrime:
-                        acquisition = captureFreshCG(probe: probe)
-                    }
-                }
-                guard let acquisition else { return nil }
-                return (result, acquisition, evidence)
-            }), let read = completed else { return }
-            let (result, acquisition, landedEvidence) = read
-            await MainActor.run { [weak self] in
-                guard let self, self.work.isCurrent(generation), let pending = self.readScheduler.pending(pid),
-                      pending.token == request.token else { return }
-                let superseded = pending.isSuperseded
-                if !superseded { self.noteCGSnapshotAcquisition(acquisition) }
-                self.completeEventRead(
-                    pid: pid,
-                    request: request,
-                    result: result,
-                    cgSnapshot: superseded ? acquisition.snapshot : self.currentCGSnapshot(acquisition.snapshot),
-                    absenceEvidence: landedEvidence
-                )
-            }
-        }
-    }
-
-    nonisolated private static func supplementCreationInventory(
-        _ inventory: AXWindowReadResult,
-        pid: pid_t,
-        elements: [AXElementKey],
-        isFinder: Bool,
-        reader: any AppTrackerWindowReading,
-        cancellation: OperationCancellation
-    ) -> EventAXRead {
-        guard !cancellation.isCancelled else { return .inventory(inventory) }
-        if case .unread(let error) = inventory, !isFinder, error != .apiDisabled {
-            let created = reader.createdWindows(forPID: pid, elements: elements,
-                messagingTimeout: 0.1, cancellation: cancellation)
-            if !created.isEmpty { return .created(created, inventoryError: error) }
-        }
-        guard case .success(var windows) = inventory else { return .inventory(inventory) }
-        var missingElements: [AXElementKey] = []
-        var finderRetries: [AXFinderCreationHint] = []
-        for element in elements {
-            if let window = windows.first(where: { CFEqual($0.element, element.e) }) {
-                if isFinder, let hint = finderCreationHint(for: window, pid: pid) { finderRetries.append(hint) }
-            } else {
-                missingElements.append(element)
-            }
-        }
-        guard !missingElements.isEmpty else { return .inventory(inventory, finderRetries: finderRetries) }
-
-        let finderCreation = isFinder ? reader.finderCreatedWindows(forPID: pid, elements: missingElements,
-            messagingTimeout: 0.1, cancellation: cancellation) : nil
-        let created = finderCreation?.windows ?? reader.createdWindows(forPID: pid, elements: missingElements,
-            messagingTimeout: 0.1, cancellation: cancellation)
-        for window in created {
-            guard window.pid == pid, let id = window.cgWindowID, id != 0,
-                  !windows.contains(where: { $0.cgWindowID == id || CFEqual($0.element, window.element) }) else { continue }
-            windows.append(window)
-            if isFinder, let hint = finderCreationHint(for: window, pid: pid) { finderRetries.append(hint) }
-        }
-        finderRetries.append(contentsOf: finderCreation?.unresolved ?? [])
-        return .inventory(.success(windows), finderRetries: finderRetries)
-    }
-
-    nonisolated private static func finderCreationHint(for window: AXWindowSnapshot, pid: pid_t) -> AXFinderCreationHint? {
-        guard window.pid == pid, window.role == kAXWindowRole else { return nil }
-        if window.isWindowIDTemporarilyUnreadable {
-            return AXFinderCreationHint(element: AXElementKey(e: window.element), identifier: .temporarilyUnreadable)
-        }
-        guard case .unread(.cannotComplete) = window.titleRead, let id = window.cgWindowID, id != 0 else { return nil }
-        return AXFinderCreationHint(element: AXElementKey(e: window.element), identifier: .observed(id))
-    }
-
-    private func queueFinderCreationRetry(_ hints: [AXFinderCreationHint], after request: PendingEventRead,
-                                          cgSnapshot: AppTrackerCGWindowSnapshot) {
-        let pid = request.identity.pid
-        guard work.isActive, let app = apps[pid], app.processGeneration == processGeneration(request.identity),
-              mutationGenerations[pid, default: 0] == request.mutationGeneration else { return }
-        var queued = QueuedFinderCreationRetry(identity: request.identity, mutationGeneration: request.mutationGeneration)
-        if let previous = queuedFinderCreationRetries[pid], previous.identity == queued.identity,
-           previous.mutationGeneration == queued.mutationGeneration {
-            queued = previous
-        }
-        let added = queued.enqueue(hints) { hint in
-            canAdmitCreatedWindow(hint.element, id: hint.windowID, in: app, cgSnapshot: cgSnapshot)
-        }
-        if added { queuedFinderCreationRetries[pid] = queued }
-    }
-
-    private func consumeFinderCreationRetry(pid: pid_t, cgSnapshot: AppTrackerCGWindowSnapshot) {
-        guard var queued = queuedFinderCreationRetries.removeValue(forKey: pid), work.isActive, let app = apps[pid],
-              mutationGenerations[pid, default: 0] == queued.mutationGeneration else { return }
-        let identity = processIdentity(pid: pid, bundleID: app.bundleIdentifier)
-        guard ScanAdmissionDecision.ProcessIdentity.matches(probed: queued.identity, current: identity),
-              canReadTrackedProcess(pid: pid, identity: identity) else { return }
-
-        guard let candidates = queued.takeNext(admitting: { hint in
-            canAdmitCreatedWindow(hint.element, id: hint.windowID, in: app, cgSnapshot: cgSnapshot)
-        }) else { return }
-        if !queued.batches.isEmpty { queuedFinderCreationRetries[pid] = queued }
-
-        let token = readScheduler.nextToken()
-        let cancellation = OperationCancellation()
-        activeFinderCreationRetries[pid] = ActiveFinderCreationRetry(token: token, identity: identity,
-            mutationGeneration: queued.mutationGeneration, elements: candidates.map(\.element), cancellation: cancellation)
-        let reader = self.reader
-        let captureCG = cgSnapshotProvider
-        work.launch { [weak self] generation in
-            guard let completed = await AsyncWorkScope.performBlocking(on: .global(qos: .utility), cancellation: cancellation, operation: {
-                () -> FinderCreationRetryResult? in
-                let recovered = reader.recoverFinderCreatedWindows(forPID: pid, hints: candidates, messagingTimeout: 0.1,
-                                                                   cancellation: cancellation) { id in
-                    Self.permitsCreatedWindowID(id, pid: pid, cgSnapshot: cgSnapshot)
-                }
-                guard !cancellation.isCancelled else { return nil }
-                let windows = recovered.filter { window in
-                    candidates.contains { hint in
-                        CFEqual(hint.element.e, window.element) && (hint.windowID == nil || hint.windowID == window.cgWindowID)
-                    }
-                }
-                return FinderCreationRetryResult(windows: windows, cgSnapshot: windows.isEmpty ? .failed : captureCG())
-            }), let result = completed else { return }
-            await MainActor.run { [weak self] in
-                guard let self, self.work.isCurrent(generation),
-                      self.activeFinderCreationRetries[pid]?.token == token else { return }
-                self.activeFinderCreationRetries[pid]?.result = result
-                self.consumeNextEventRead(pid: pid, cgSnapshot: result.cgSnapshot)
-                self.armAbsenceProbes(pid: pid)
-            }
-        }
-    }
-
-    private func applyFinderCreationRetryIfReady(pid: pid_t) -> AppTrackerCGWindowSnapshot? {
-        guard let active = activeFinderCreationRetries[pid], let result = active.result else { return nil }
-        activeFinderCreationRetries.removeValue(forKey: pid)
-        guard mutationGenerations[pid, default: 0] == active.mutationGeneration,
-              let app = trackedApp(matching: active.identity) else { return nil }
-        let cgSnapshot = currentCGSnapshot(result.cgSnapshot)
-        let windows = result.survivingWindows(in: cgSnapshot)
-        if admitCreatedWindows(windows, for: app, cgSnapshot: cgSnapshot) {
-            recordLaunchWindowAdmission(pid: pid)
-            finishExhaustedLaunchFocus(pid: pid)
-            rebuildSnapshot(onScreenCGIDs: cgSnapshot.captureFailed ? lastOnScreenCGIDs : cgSnapshot.onScreenWindowIDs)
-        }
-        return cgSnapshot.captureFailed ? nil : cgSnapshot
-    }
-
-    private func cancelFinderCreationRetry(pid: pid_t) {
-        queuedFinderCreationRetries.removeValue(forKey: pid)
-        activeFinderCreationRetries.removeValue(forKey: pid)?.cancellation.cancel()
-    }
-
-    private struct CGSnapshotAcquisition: Sendable {
-        let snapshot: AppTrackerCGWindowSnapshot
-        let probeIDs: Set<CGWindowID>?
-        let fresh: Bool
-        let ticket: CGSnapshotReuseTicket
-    }
-
-    private struct CGSnapshotReuseTicket: Sendable {
-        let input: CGSnapshotReuseDecision.Input
-        let cachedSnapshot: AppTrackerCGWindowSnapshot?
-        let cachedProbeIDs: Set<CGWindowID>?
-        let uptime: TimeInterval
-        let generation: UInt64
-        let seatedWindowIDs: Set<CGWindowID>
-    }
-
-    private struct DisplaySample: Sendable {
-        let bounds: CGRect
-        let display: String
-        let capturedAt: ContinuousClock.Instant?
-        let isVisibleRoot: Bool
-
-        static func visibleRoot(for id: CGWindowID, pid: pid_t, table: WindowDisplayAttribution.Table,
-                                snapshot: AppTrackerCGWindowSnapshot) -> Self? {
-            guard snapshot.isNormalRoot(windowID: id, pid: pid), snapshot.onScreenWindowIDs.contains(id),
-                  snapshot.alphaByWindowID[id] != 0, let bounds = snapshot.boundsByWindowID[id],
-                  let display = WindowDisplayAttribution.displayUUID(for: bounds, table: table) else { return nil }
-            return Self(bounds: bounds, display: display, capturedAt: snapshot.capturedAt, isVisibleRoot: true)
-        }
-    }
-
-    private func makeCGSnapshotReuseTicket(pid: pid_t) -> CGSnapshotReuseTicket {
-        let now = uptimeProvider()
-        let app = apps[pid]
-        let input = CGSnapshotReuseDecision.Input(
-            usesSnapshotCache: cgSnapshotReuseEnabled,
-            hasCachedSnapshot: cachedCGSnapshot != nil && cachedCGProbeIDs != nil,
-            didCacheReadFail: cachedCGSnapshot?.captureFailed ?? true,
-            cachedSnapshotAge: now - cachedCGAtUptime,
-            isSnapshotGenerationCurrent: cachedCGGeneration == cgEventGeneration,
-            hasPendingAbsenceCheck: app?.windowOrder.contains {
-                app?.windowsByID[$0]?.minAbsentSince != nil
-            } ?? false,
-            hasUnresolvedPhantomSeat: app?.windowOrder.contains {
-                app?.windowsByID[$0]?.everSeenVisible == false
-            } ?? false,
-            hasActiveWindowObserver: observerActive(pid: pid)
-        )
-        return CGSnapshotReuseTicket(
-            input: input,
-            cachedSnapshot: cachedCGSnapshot,
-            cachedProbeIDs: cachedCGProbeIDs,
-            uptime: now,
-            generation: cgEventGeneration,
-            seatedWindowIDs: Set(app?.windowOrder ?? [])
-        )
-    }
-
-    private func noteCGSnapshotAcquisition(_ acquisition: CGSnapshotAcquisition) {
-        guard cgSnapshotReuseEnabled, acquisition.fresh, !acquisition.snapshot.captureFailed,
-              let probe = acquisition.probeIDs,
-              acquisition.ticket.uptime >= cachedCGAtUptime else { return }
-        cachedCGSnapshot = acquisition.snapshot
-        cachedCGProbeIDs = probe
-        cachedCGAtUptime = acquisition.ticket.uptime
-        cachedCGGeneration = acquisition.ticket.generation
-    }
-
-    private func currentCGSnapshot(_ snapshot: AppTrackerCGWindowSnapshot) -> AppTrackerCGWindowSnapshot {
-        guard let capturedAt = snapshot.capturedAt else { return snapshot }
-        if let latest = latestCGSnapshot, let latestCapturedAt = latest.capturedAt {
-            if capturedAt <= latestCapturedAt { return latest }
-        }
-        latestCGSnapshot = snapshot
-        return snapshot
-    }
-
-    private enum EventReadLanding {
-        case staleToken
-        case skipped
-        case reconciled(seatsChanged: Bool)
-    }
-
-    private func trackedApp(matching identity: ScanAdmissionDecision.ProcessIdentity) -> AppEntry? {
-        guard let app = apps[identity.pid], let generation = app.processGeneration,
-              generation == processGeneration(identity),
-              ScanAdmissionDecision.ProcessIdentity.matches(probed: identity,
-                  current: processIdentity(pid: app.pid, bundleID: app.bundleIdentifier)) else { return nil }
-        return app
-    }
-
-    private func landEventRead(
-        pid: pid_t,
-        request: PendingEventRead,
-        result: EventAXRead,
-        cgSnapshot: AppTrackerCGWindowSnapshot,
-        absenceEvidence: [AbsentSeatProbeEvidence] = []
-    ) -> EventReadLanding {
-        guard let pending = readScheduler.finish(pid: pid, token: request.token) else { return .staleToken }
-
-        guard let app = trackedApp(matching: request.identity) else { return .skipped }
-        if let inventory = result.inventory { readScheduler.recordInventoryResult(inventory, identity: request.identity) }
-        guard !pending.isSuperseded,
-              mutationGenerations[pid, default: 0] == request.mutationGeneration else { return .skipped }
-        if case .created(let windows, _) = result {
-            let reconciled = !request.intent.prioritizesCreationRead && reconcileSeats(
-                pid: pid, cgSnapshot: cgSnapshot, now: Date(),
-                preloadedEligible: [], preloadedReadOutcome: .unread, displayReadStartedAt: request.displayReadStartedAt)
-            let admitted = admitCreatedWindows(windows, for: apps[pid] ?? app, cgSnapshot: cgSnapshot)
-            if admitted {
-                recordLaunchWindowAdmission(pid: pid)
-                finishExhaustedLaunchFocus(pid: pid)
-            }
-            return .reconciled(seatsChanged: reconciled || admitted)
-        }
-        guard let inventory = result.inventory else { return .skipped }
-        if request.skipsCGWithoutWindows, result.windows.isEmpty {
-            guard case .inventory(.success, let finderRetries) = result, !finderRetries.isEmpty else { return .skipped }
-            return .reconciled(seatsChanged: false)
-        }
-
-        let readOutcome: InventoryAXReadOutcome
-        let eligible: [AXWindowSnapshot]
-        let rawAXWindows: [AXWindowSnapshot]?
-        var exactLaunchFocus: ConfirmedFocus?
-        switch inventory {
-        case .success(let windows):
-            readOutcome = .success
-            let application = eligibilityApplication(for: app)
-            let observed: [AXWindowSnapshot]
-            let observedAt = windows.first?.focusReadUptime
-            if let focus = focusTracker.confirmation(for: pid), observedAt.map({ $0 < focus.observedAt }) ?? true {
-                observed = windows.map { snapshot in
-                    var snapshot = snapshot
-                    snapshot.isFocusedWindow = snapshot.cgWindowID == focus.windowID &&
-                        focus.element == AXElementKey(e: snapshot.element)
-                    return snapshot
-                }
-            } else {
-                observed = windows
-                if let observedAt {
-                    let focused = windows.first(where: \.isFocusedWindow)
-                    let focus = ConfirmedFocus(observedAt: observedAt, windowID: focused?.cgWindowID,
-                                               element: focused.map { AXElementKey(e: $0.element) })
-                    focusTracker.record(focus, for: pid)
-                    if let revisions = request.launchFocusRevisions,
-                       revisions.focus == focusTracker.revision(for: pid),
-                       revisions.foreground == focusTracker.foregroundRevision {
-                        exactLaunchFocus = focus
-                    }
-                }
-            }
-            rawAXWindows = observed
-            eligible = observed.filter { isEligible($0, application: application, cgSnapshot: cgSnapshot) }
-        case .unread:
-            readOutcome = .unread
-            eligible = []
-            rawAXWindows = nil
-        }
-        var evidenceByCgID: [CGWindowID: AbsentSeatProbeEvidence] = [:]
-        for item in absenceEvidence { evidenceByCgID[item.request.cgWindowID] = item }
-        let seatsChanged = reconcileSeats(
-            pid: pid,
-            cgSnapshot: cgSnapshot,
-            now: Date(),
-            preloadedEligible: eligible,
-            preloadedReadOutcome: readOutcome,
-            rawAXWindows: rawAXWindows,
-            absenceEvidence: evidenceByCgID,
-            displayReadStartedAt: request.displayReadStartedAt
-        )
-        recordLaunchWindowAdmission(pid: pid)
-        if let exactLaunchFocus, let windowID = exactLaunchFocus.windowID, let element = exactLaunchFocus.element {
-            completeExactLaunchFocusIfPending(pid: pid, windowID: windowID, element: element, observedAt: exactLaunchFocus.observedAt)
-        }
-        finishExhaustedLaunchFocus(pid: pid)
-        return .reconciled(seatsChanged: seatsChanged)
-    }
-
-    private func admitCreatedWindows(_ windows: [AXWindowSnapshot], for app: AppEntry,
-                                     cgSnapshot: AppTrackerCGWindowSnapshot) -> Bool {
-        let pid = app.pid
-        let application = eligibilityApplication(for: app)
-        let now = Date()
-        let focus = focusTracker.confirmation(for: pid)
-        var current = app
-        for var window in windows {
-            let element = AXElementKey(e: window.element)
-            guard window.pid == pid, let id = window.cgWindowID, id != 0,
-                  canAdmitCreatedWindow(element, id: id, in: current, cgSnapshot: cgSnapshot) else { continue }
-            window.isFocusedWindow = focus?.windowID == id && focus?.element == element
-            guard isEligible(window, application: application, cgSnapshot: cgSnapshot) else { continue }
-            let visible = !window.isMinimized && !app.isHidden
-            nextSeatSerial += 1
-            current.windowsByID[id] = WindowEntry(cgWindowID: id, token: "tabgrp-\(pid)-s\(nextSeatSerial)",
-                title: window.titleRead.resolvedTitle(previousTitle: nil), bounds: window.bounds,
-                isMinimized: window.isMinimized, isFocused: window.isFocusedWindow, everSeenVisible: !window.isMinimized,
-                displayUUID: visible ? WindowDisplayAttribution.displayUUID(for: window.bounds, table: displayTable) : nil,
-                createdAt: now, actionTarget: WindowActionTarget(element: element),
-                displayEvidenceAt: cgSnapshot.capturedAt)
-            current.windowOrder.append(id)
-            current.shadowTabCgIDs.remove(id)
-            elementCache.store(pid: pid, cgWindowID: id, element: window.element)
-            subscribeWindow(pid: pid, element: window.element, cgWindowID: id)
-        }
-        guard current.windowOrder != app.windowOrder else { return false }
-        apps[pid] = current
-        return true
-    }
-
-    private func canAdmitCreatedWindow(_ element: AXElementKey, id: CGWindowID?, in app: AppEntry,
-                                       cgSnapshot: AppTrackerCGWindowSnapshot) -> Bool {
-        if let id {
-            guard app.windowsByID[id] == nil, destroyedWindows[app.pid]?[id] == nil,
-                  Self.permitsCreatedWindowID(id, pid: app.pid, cgSnapshot: cgSnapshot),
-                  !appOrder.contains(where: { $0 != app.pid && apps[$0]?.windowsByID[id] != nil }) else { return false }
-        }
-        return !app.windowsByID.values.contains { seat in
-            seat.matchesAXElement(element.e) || id.map { seat.priorTabWindowNumbers.contains($0) } == true
-        }
-    }
-
-    nonisolated private static func permitsCreatedWindowID(_ id: CGWindowID, pid: pid_t,
-                                                          cgSnapshot: AppTrackerCGWindowSnapshot) -> Bool {
-        cgSnapshot.parentWindowIDs[id].map({ $0 != 0 }) != true
-            && cgSnapshot.ownerPIDByWindowID[id].map({ $0 != pid }) != true
-            && !cgSnapshot.belowNormalLayerWindowIDs.contains(id)
-    }
-
-    private func completeEventRead(
-        pid: pid_t,
-        request: PendingEventRead,
-        result: EventAXRead,
-        cgSnapshot: AppTrackerCGWindowSnapshot,
-        absenceEvidence: [AbsentSeatProbeEvidence] = []
-    ) {
-        let landing = landEventRead(
-            pid: pid, request: request, result: result, cgSnapshot: cgSnapshot,
-            absenceEvidence: absenceEvidence
-        )
-        switch landing {
-        case .staleToken:
-            return
-        case .skipped:
-            break
-        case .reconciled(let seatsChanged):
-            if case .unread? = result.inventory, request.intent.requestsInventory, !request.intent.isBackground {
-                var retry = request.intent
-                if retry.prioritizesCreationRead {
-                    retry.clearCreationHints()
-                } else if case .created(let windows, _) = result {
-                    let readElements = Set(windows.map { AXElementKey(e: $0.element) })
-                    retry.createdElements.removeAll { readElements.contains($0) }
-                }
-                readScheduler.deferEventRead(pid: pid, mergingOlder: retry)
-            }
-            let onScreenChanged = request.intent.source == .frontmostRefresh && !cgSnapshot.captureFailed
-                && cgSnapshot.onScreenWindowIDs != lastOnScreenCGIDs
-            if seatsChanged || onScreenChanged {
-                rebuildSnapshot(onScreenCGIDs: cgSnapshot.captureFailed ? lastOnScreenCGIDs : cgSnapshot.onScreenWindowIDs)
-            }
-            if case .inventory(_, let finderRetries) = result, !finderRetries.isEmpty {
-                queueFinderCreationRetry(finderRetries, after: request, cgSnapshot: cgSnapshot)
-            }
-        }
-        if result.inventory == nil, request.intent.requestsInventory || (request.intent.launchProbe && launchObservations[pid] != nil) {
-            var remaining = request.intent
-            remaining.clearCreationHints()
-            readScheduler.deferEventRead(pid: pid, mergingOlder: remaining)
-        }
-        consumeNextEventRead(pid: pid, cgSnapshot: cgSnapshot)
-        armAbsenceProbes(pid: pid)
-    }
-
-    private nonisolated static func waitForOverlapRetry() async -> Bool {
-        do {
-            try await Task.sleep(for: overlapRetryDelay)
-            return true
-        } catch {
-            return false
-        }
-    }
-
-    private func consumeNextEventRead(pid: pid_t, cgSnapshot: AppTrackerCGWindowSnapshot) {
-        guard readScheduler.pending(pid) == nil else { return }
-        guard activeFinderCreationRetries[pid] != nil || queuedFinderCreationRetries[pid] != nil else {
-            consumeTrailingEventRead(pid: pid)
-            return
-        }
-        let hasTrailingCreation = readScheduler.trailing(pid)?.createdElements.isEmpty == false
-        if hasTrailingCreation {
-            consumeTrailingEventRead(pid: pid)
-            guard readScheduler.pending(pid) == nil else { return }
-        }
-        let cgSnapshot = applyFinderCreationRetryIfReady(pid: pid) ?? cgSnapshot
-        guard !hasActiveInventoryRead(pid: pid) else { return }
-        consumeFinderCreationRetry(pid: pid, cgSnapshot: cgSnapshot)
-        if !hasTrailingCreation, !hasActiveInventoryRead(pid: pid) { consumeTrailingEventRead(pid: pid) }
-    }
-
-    private func hasActiveInventoryRead(pid: pid_t) -> Bool {
-        readScheduler.pending(pid) != nil || activeFinderCreationRetries[pid] != nil
-    }
-
-    private func consumeTrailingEventRead(pid: pid_t, isPeriodic: Bool = false) {
-        if let trailing = readScheduler.takeTrailing(pid), apps[pid] != nil {
-            scheduleEventRead(pid: pid, intent: trailing, isPeriodic: isPeriodic)
-        }
-    }
-
-    private func resumeDeferredInventoryEvents(processes: [pid_t]? = nil) {
-        let ready = readScheduler.readyProcesses(among: processes) { activeFinderCreationRetries[$0] != nil }
-        for pid in ready { consumeTrailingEventRead(pid: pid, isPeriodic: true) }
-    }
-
-    private func currentFrontmostPID() -> pid_t? {
-        if frontmostCacheEnabled, let cached = cachedFrontmostPID { return cached }
-        return sampleFocusForeground().pid
-    }
-
-    private func sampleFocusForeground() -> FocusForeground {
-        let pid = frontmostPIDProvider()
-        if frontmostCacheEnabled { cachedFrontmostPID = pid }
-        else { observeFocusForeground(pid) }
-        return FocusForeground(pid: pid, revision: focusTracker.foregroundRevision)
-    }
-
-    private func refreshFocusForeground() -> FocusForeground {
-        let previous = focusTracker.foregroundRevision
-        let foreground = sampleFocusForeground()
-        if foreground.revision != previous {
-            rebuildSnapshot(onScreenCGIDs: lastOnScreenCGIDs, foreground: foreground)
-        }
-        return foreground
-    }
-
-    private func focusForegroundForRead() -> FocusForeground {
-        guard ownerBindings.isEmpty else { return refreshFocusForeground() }
-        let pid = currentFrontmostPID()
-        return FocusForeground(pid: pid, revision: focusTracker.foregroundRevision)
-    }
-
-    private func observeFocusForeground(_ pid: pid_t?) {
-        guard pid != focusTracker.foregroundPID else { return }
-        if let previous = focusTracker.foregroundPID, launchObservations[previous]?.admittedFirstWindow == true {
-            finishLaunchObservation(pid: previous)
-        }
-        if let pid, focusTracker.foregroundPID != nil {
-            for id in apps[pid]?.windowOrder ?? [] { apps[pid]?.windowsByID[id]?.isFocused = false }
-        }
-        focusTracker.changeForeground(to: pid, at: uptimeProvider())
-    }
-
-    func refreshFrontmostWindow() {
-        guard work.isActive else { return }
-        let foreground = refreshFocusForeground()
-        guard let pid = foreground.pid else { return }
-        let processes = trackedFrontmostPIDs(pid)
-        resumeDeferredInventoryEvents(processes: processes)
-        requestSystemFocusedWindowRead(foreground: foreground)
-        for tracked in processes {
-            observers[tracked]?.start()
-            requestFocusedWindowRead(pid: tracked, refreshSystemFocus: false, foreground: foreground)
-            scheduleEventRead(pid: tracked, source: .frontmostRefresh)
-        }
-    }
-
-    private func trackedFrontmostPIDs(_ pid: pid_t) -> [pid_t] {
-        var tracked = apps[pid] == nil ? [] : [pid]
-        for (helper, binding) in ownerBindings
-            where binding.owner.identity.pid == pid && apps[helper] != nil && applicationOwner(for: helper) != nil {
-            tracked.append(helper)
-        }
-        return tracked
-    }
-
-    private func reconcile() {
-        let previousForeground = focusTracker.foregroundRevision
-        let foreground = sampleFocusForeground()
-        var changed = foreground.revision != previousForeground
-
-        var deadPIDs: Set<pid_t> = []
-        for pid in appOrder {
-            if !processProvider.isAlive(pid: pid) {
-                deadPIDs.insert(pid)
-            }
-        }
-        var hostStates: [pid_t: (alive: Bool, generation: ProcessGeneration?)] = [:]
-        for (helper, binding) in ownerBindings where apps[helper] != nil && !deadPIDs.contains(helper) {
-            let host = binding.owner.identity
-            let state: (alive: Bool, generation: ProcessGeneration?)
-            if let cached = hostStates[host.pid] {
-                state = cached
-            } else {
-                let alive = !deadPIDs.contains(host.pid) && processProvider.isAlive(pid: host.pid)
-                let current = alive ? processGeneration(processIdentity(pid: host.pid, bundleID: host.bundleID)) : nil
-                state = (alive, current)
-                hostStates[host.pid] = state
-            }
-            if !state.alive {
-                deadPIDs.insert(helper)
-            } else if let expected = processGeneration(host), let current = state.generation {
-                if expected != current {
-                    deadPIDs.insert(helper)
-                } else if unprojectedHelperPIDs.contains(helper), applicationOwner(for: helper) != nil {
-                    changed = true
-                }
-            }
-        }
-        for pid in appOrder where deadPIDs.contains(pid) {
-            removeTrackedProcess(pid: pid)
-            changed = true
-        }
-
-        let cgSnapshot = currentCGSnapshot(cgSnapshotProvider())
-        if refreshDisplayAttributionFromCG(cgSnapshot) { changed = true }
-
-        requestSystemFocusedWindowRead(invalidate: false, foreground: foreground)
-        if changed {
-            rebuildSnapshot(onScreenCGIDs: cgSnapshot.captureFailed ? lastOnScreenCGIDs : cgSnapshot.onScreenWindowIDs,
-                            foreground: foreground)
-        }
-        for pid in appOrder where !hasActiveInventoryRead(pid: pid) && hasDueAbsenceProbe(pid: pid) {
-            scheduleEventRead(pid: pid, source: .absenceProbe, isPeriodic: true)
-        }
-        schedulePeriodicBatchRead(cgSnapshot: cgSnapshot, timeout: periodicReconcileTimeout)
-        scanNonAdmittedApps(cgSnapshot: cgSnapshot)
-    }
-
-    private func schedulePeriodicBatchRead(cgSnapshot: AppTrackerCGWindowSnapshot, timeout: TimeInterval) {
-        guard work.isActive else { return }
-        resumeDeferredInventoryEvents()
-        for observer in observers.values { observer.start() }
-        var batch: [(pid: pid_t, request: QueuedPeriodicRead)] = []
-        for pid in appOrder {
-            guard !hasActiveInventoryRead(pid: pid), !readScheduler.hasPeriodicRead(pid),
-                  let app = apps[pid] else { continue }
-            let identity = processIdentity(pid: pid, bundleID: app.bundleIdentifier)
-            guard canReadTrackedProcess(pid: pid, identity: identity),
-                  readScheduler.canRetryInventory(identity: identity, isPeriodic: true) else { continue }
-            if reconcileSkipEnabled, shouldSkipPeriodicRead(pid: pid, app: app, cgSnapshot: cgSnapshot) {
-                continue
-            }
-            let request = readScheduler.queuePeriodic(identity)
-            batch.append((pid, request))
-        }
-        guard !batch.isEmpty else { return }
-        let reader = self.reader
-        let pending = batch
-
-        work.launch { [weak self] generation in
-            for entry in pending {
-                guard !Task.isCancelled else { return }
-                guard let request = await self?.beginPeriodicRead(
-                    pid: entry.pid, request: entry.request, generation: generation
-                ) else { continue }
-                let cancellation = OperationCancellation()
-                guard let result = await AsyncWorkScope.performBlocking(on: .global(qos: .utility), cancellation: cancellation, operation: {
-                    reader.inventoryWindows(forPID: entry.pid, messagingTimeout: timeout, cancellation: cancellation)
-                }) else { return }
-                await MainActor.run { [weak self] in
-                    guard let self, self.work.isCurrent(generation) else { return }
-                    self.completePeriodicRead(pid: entry.pid, request: request, result: result,
-                                              cgSnapshot: cgSnapshot, generation: generation)
-                }
-            }
-        }
-    }
-
-    private func beginPeriodicRead(pid: pid_t, request: QueuedPeriodicRead, generation: UInt64) -> PendingEventRead? {
-        guard work.isCurrent(generation), readScheduler.takePeriodic(request) else { return nil }
-        guard !hasActiveInventoryRead(pid: pid), let app = apps[pid],
-              app.processGeneration == processGeneration(request.identity) else { return nil }
-        let identity = processIdentity(pid: pid, bundleID: app.bundleIdentifier)
-        guard ScanAdmissionDecision.ProcessIdentity.matches(probed: request.identity, current: identity),
-              readScheduler.canRetryInventory(identity: identity, isPeriodic: true) else { return nil }
-        return readScheduler.startPeriodic(request, mutation: mutationGenerations[pid, default: 0])
-    }
-
-    private func shouldSkipPeriodicRead(
-        pid: pid_t,
-        app: AppEntry,
-        cgSnapshot: AppTrackerCGWindowSnapshot
-    ) -> Bool {
-        if !cgSnapshot.captureFailed, app.windowOrder.contains(where: {
-            guard let owner = cgSnapshot.ownerPIDByWindowID[$0] else { return false }
-            return owner != pid || cgSnapshot.parentWindowIDs[$0].map { $0 != 0 } == true
-        }) { return false }
-        let gate = gateStates[pid]
-        let input = PeriodicReconcileSkipDecision.Input(
-            captureFailed: cgSnapshot.captureFailed,
-            currentCGIDs: cgSnapshot.windowIDsByPID[pid] ?? [],
-            lastObservedCGIDs: gate?.lastCGIDs,
-            dirtySinceLastRead: gate?.dirty ?? true,
-            hasPendingAbsenceCheck: app.windowOrder.contains { app.windowsByID[$0]?.minAbsentSince != nil },
-            hasUnresolvedPhantomSeat: app.windowOrder.contains { app.windowsByID[$0]?.everSeenVisible == false },
-            lastReadWasUnread: gate?.lastReadWasUnread ?? true,
-            lastRoundChanged: gate?.lastRoundChanged ?? true,
-            hasActiveWindowObserver: observerActive(pid: pid),
-            allSeatsSubscribed: allSeatsSubscribed(pid: pid, app: app),
-            uptimeSinceLastFullRead: gate.map { uptimeProvider() - $0.lastFullReadUptime } ?? .infinity,
-            seatOnScreenChanged: absentSeatReleaseEnabled && gate.map {
-                $0.lastSeatOnScreenIDs != Set(app.windowOrder).intersection(cgSnapshot.onScreenWindowIDs)
-            } ?? false
-        )
-        return PeriodicReconcileSkipDecision.decisionFromEvidence(input) == .skip
-    }
-
-    private func allSeatsSubscribed(pid: pid_t, app: AppEntry) -> Bool {
-        guard let observer = observers[pid], observer.isActive else { return true }
-        return app.windowOrder.allSatisfy { observer.isCovered(cgWindowID: $0) }
-    }
-
-    private func observerActive(pid: pid_t) -> Bool {
-        #if DESKMOTE_TEST
-        if let override = observerActiveOverridesForTesting[pid] { return override }
-        #endif
-        return observers[pid]?.isActive ?? false
-    }
-
-    private func completePeriodicRead(pid: pid_t, request: PendingEventRead, result: AXWindowReadResult,
-                                      cgSnapshot: AppTrackerCGWindowSnapshot, generation: UInt64) {
-        guard let pending = readScheduler.pending(pid), pending.token == request.token else { return }
-        let cgSnapshot = pending.isSuperseded ? cgSnapshot : currentCGSnapshot(cgSnapshot)
-        switch landEventRead(pid: pid, request: request, result: .inventory(result), cgSnapshot: cgSnapshot) {
-        case .staleToken:
-            return
-        case .skipped:
-            break
-        case .reconciled(let changed):
-            if changed { schedulePeriodicSnapshot(request: request, cgSnapshot: cgSnapshot, generation: generation) }
-        }
-        consumeNextEventRead(pid: pid, cgSnapshot: cgSnapshot)
-        armAbsenceProbes(pid: pid)
-    }
-
-    private func schedulePeriodicSnapshot(request: PendingEventRead, cgSnapshot: AppTrackerCGWindowSnapshot,
-                                           generation: UInt64) {
-        if pendingPeriodicSnapshot != nil {
-            pendingPeriodicSnapshot?.onScreenIDs = cgSnapshot.onScreenWindowIDs
-            return
-        }
-        pendingPeriodicSnapshot = (request.token, cgSnapshot.onScreenWindowIDs)
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.work.isCurrent(generation),
-                  let pending = self.pendingPeriodicSnapshot, pending.token == request.token else { return }
-            self.rebuildSnapshot(onScreenCGIDs: pending.onScreenIDs)
-        }
-    }
-
-    private func scanNonAdmittedApps(cgSnapshot: AppTrackerCGWindowSnapshot? = nil, onScreenPIDs: Set<pid_t>? = nil,
-                                     poll: AppTrackerCGWindowSnapshot? = nil) {
-        guard work.isActive, !isScanningCandidates else { return }
-        var slowFullScanDue = false
-        if cgSnapshot != nil, scanGateEnabled {
-            let uptime = uptimeProvider()
-            slowFullScanDue = lastFullScanUptime.map {
-                uptime - $0 >= ScanProbeGateDecision.defaultFullScanInterval
-            } ?? true
-            if slowFullScanDue {
-                lastFullScanUptime = uptime
-            }
-        }
-        let candidates: [(pid: pid_t, identity: ScanAdmissionDecision.ProcessIdentity)]
-        if let cgSnapshot, scanGateEnabled {
-            if scanCandidateCache == nil || slowFullScanDue {
-                scanCandidateCache = enumerateScanCandidates()
-            }
-            candidates = (scanCandidateCache ?? []).compactMap { entry in
-                guard apps[entry.pid] == nil, processProvider.isAlive(pid: entry.pid) else { return nil }
-                let identity = processIdentity(pid: entry.pid, bundleID: entry.bundleID)
-                let windowIDs = cgSnapshot.windowIDsByPID[entry.pid] ?? []
-                let verdict = ScanProbeGateDecision.decisionFromEvidence(.init(
-                    captureFailed: cgSnapshot.captureFailed,
-                    cgWindowIDs: windowIDs,
-                    cgParents: ScanProbeGateDecision.parents(for: windowIDs, in: cgSnapshot.parentWindowIDs),
-                    memo: scanMemos[entry.pid],
-                    currentIdentity: identity,
-                    workspaceDirty: scanDirtyPIDs.contains(entry.pid),
-                    slowFullScanDue: slowFullScanDue
-                ))
-                guard case .probe = verdict else { return nil }
-                scanDirtyPIDs.remove(entry.pid)
-                return (entry.pid, identity)
-            }
-        } else {
-            let running = onScreenPIDs.map { $0.sorted().compactMap(applicationForAdmission(pid:)) } ?? runningApplications
-            candidates = running.compactMap { app in
-                let pid = app.processIdentifier
-                guard isWindowCandidate(app), !isTerminatedForAdmission(app), apps[pid] == nil else { return nil }
-                scanDirtyPIDs.remove(pid)
-                return (pid, processIdentity(pid: pid, bundleID: app.bundleIdentifier))
-            }
-        }
-        guard !candidates.isEmpty else { return }
-
-        isScanningCandidates = true
-        let observationRevision = pollRevision
-        let reader = self.reader
-        let processProvider = processProvider
-        let embeddedPIDs = Set(candidates.compactMap { candidate -> pid_t? in
-            guard let app = applicationForAdmission(pid: candidate.pid),
-                  !eligibilityApplication(for: app).canOwnTaskbarWindows else { return nil }
-            return candidate.pid
-        })
-
-        work.launch { [weak self] generation in
-            let probeStart = DispatchTime.now().uptimeNanoseconds
-            let ownerCancellation = OperationCancellation()
-            guard let owners = await AsyncWorkScope.performBlocking(on: .global(qos: .utility), cancellation: ownerCancellation, operation: {
-                processProvider.applicationOwners(for: embeddedPIDs, cancellation: ownerCancellation)
-            }) else { return }
-            var probed: [ApplicationProbe] = []
-            for candidate in candidates {
-                guard !Task.isCancelled else { return }
-                let cancellation = OperationCancellation()
-                guard let result = await AsyncWorkScope.performBlocking(on: .global(qos: .utility), cancellation: cancellation, operation: {
-                    Self.probeApplication(candidate.identity, requiresOwner: embeddedPIDs.contains(candidate.pid),
-                        owner: owners[candidate.pid], reader: reader, timeout: 0.1, cancellation: cancellation)
-                }) else { return }
-                probed.append(result)
-            }
-            let results = probed
-            let probeElapsed = TimeInterval(DispatchTime.now().uptimeNanoseconds - probeStart) / 1_000_000_000
-
-            await MainActor.run { [weak self] in
-                guard let self, self.work.isCurrent(generation) else { return }
-                self.isScanningCandidates = false
-                self.admitScannedApps(results, tickSnapshot: cgSnapshot, probeElapsed: probeElapsed,
-                                      poll: poll, observationRevision: observationRevision)
-            }
-        }
-    }
-
-    private func enumerateScanCandidates() -> [(pid: pid_t, bundleID: String?)] {
-        runningApplications.compactMap { app in
-            let pid = app.processIdentifier
-            guard isWindowCandidate(app), !app.isTerminated, apps[pid] == nil else { return nil }
-            return (pid, app.bundleIdentifier)
-        }
-    }
-
-    private func containsOnlyFloatingWindows(_ probe: ApplicationProbe, in snapshot: AppTrackerCGWindowSnapshot) -> Bool {
-        guard !snapshot.captureFailed, case let .success(rows) = probe.result, !rows.isEmpty,
-              let ids = snapshot.windowIDsByPID[probe.pid], ids.count == rows.count,
-              Set(rows.compactMap(\.cgWindowID)) == ids else { return false }
-        return rows.allSatisfy { row in
-            guard let id = row.cgWindowID, row.pid == probe.pid, row.role == kAXWindowRole as String,
-                  row.subrole == kAXFloatingWindowSubrole as String else { return false }
-            return snapshot.ownerPIDByWindowID[id] == probe.pid && snapshot.parentWindowIDs[id] != nil
-                && snapshot.onScreenWindowIDs.contains(id) && snapshot.alphaByWindowID[id] != 0
-        }
-    }
-
-    private func admitScannedApps(
-        _ probed: [ApplicationProbe],
-        tickSnapshot: AppTrackerCGWindowSnapshot? = nil,
-        probeElapsed: TimeInterval = .infinity,
-        poll: AppTrackerCGWindowSnapshot? = nil,
-        observationRevision: UInt64? = nil
-    ) {
-        guard !probed.isEmpty else { return }
-        let cgSnapshot: AppTrackerCGWindowSnapshot
-        if let poll, probeElapsed <= 1, poll.capturedAt == lastOnScreenPollAt,
-           probed.allSatisfy({ containsOnlyFloatingWindows($0, in: poll) }) {
-            cgSnapshot = poll
-        } else if let tickSnapshot, probeElapsed <= 1.0 {
-            cgSnapshot = currentCGSnapshot(tickSnapshot)
-        } else {
-            cgSnapshot = currentCGSnapshot(cgSnapshotProvider())
-        }
-        var admitted = false
-
-        for entry in probed {
-            defer { if apps[entry.pid] == nil { ownerBindings.removeValue(forKey: entry.pid) } }
-            rememberOwner(entry)
-            guard let app = applicationForAdmission(pid: entry.pid) else {
-                scanMemos.removeValue(forKey: entry.pid)
-                continue
-            }
-            let bundleID = app.bundleIdentifier
-            let eligibilityApplication = eligibilityApplication(for: app)
-
-            let rawWindows: [AXWindowSnapshot]?
-            let readOutcome: InventoryAXReadOutcome
-            switch entry.result {
-            case .success(let snaps):
-                rawWindows = snaps
-                readOutcome = .success
-            case .unread:
-                rawWindows = nil
-                readOutcome = .unread
-            }
-
-            let prepared = ScanAdmissionDecision.prepare(rawWindows: rawWindows) {
-                isEligible($0, application: eligibilityApplication, cgSnapshot: cgSnapshot)
-            }
-            let verdict = ScanAdmissionDecision.decisionFromEvidence(
-                prepared,
-                probedIdentity: entry.identity,
-                currentIdentity: processIdentity(pid: entry.pid, bundleID: bundleID),
-                isWindowApplication: isWindowApplication(app),
-                isTerminated: isTerminatedForAdmission(app),
-                alreadyTracked: apps[entry.pid] != nil
-            )
-            let windowIDs = cgSnapshot.windowIDsByPID[entry.pid] ?? []
-            let parents = ScanProbeGateDecision.parents(for: windowIDs, in: cgSnapshot.parentWindowIDs)
-            if verdict == .skipNoEligible, prepared.rawCount > 0, let tickSnapshot = tickSnapshot ?? poll,
-               poll == nil || tickSnapshot.capturedAt == lastOnScreenPollAt,
-               !tickSnapshot.captureFailed, !cgSnapshot.captureFailed,
-               tickSnapshot.windowIDsByPID[entry.pid, default: []] == windowIDs,
-               ScanProbeGateDecision.parents(for: windowIDs, in: tickSnapshot.parentWindowIDs) == parents {
-                scanMemos[entry.pid] = ScanProbeGateDecision.Memo(
-                    identity: entry.identity,
-                    lastCGIDs: windowIDs,
-                    lastCGParents: parents,
-                    pollExpiry: observationRevision == pollRevision && containsOnlyFloatingWindows(entry, in: cgSnapshot)
-                        ? uptimeProvider() + ScanProbeGateDecision.defaultFullScanInterval : nil
-                )
-            } else {
-                scanMemos.removeValue(forKey: entry.pid)
-            }
-            guard verdict == .admit else { continue }
-
-            admit(app: app, prepared: prepared, readOutcome: readOutcome, cgSnapshot: cgSnapshot,
-                  rawAXWindows: rawWindows ?? [])
-            admitted = true
-        }
-
-        if admitted { rebuildSnapshot(onScreenCGIDs: cgSnapshot.onScreenWindowIDs) }
-    }
-
-    private func admit(
-        app: NSRunningApplication,
-        prepared: ScanAdmissionDecision.Prepared<AXWindowSnapshot>,
-        readOutcome: InventoryAXReadOutcome,
-        cgSnapshot: AppTrackerCGWindowSnapshot,
-        rawAXWindows: [AXWindowSnapshot]
-    ) {
-        let pid = app.processIdentifier
-        addApp(app, enumerateImmediately: false)
-        reconcileSeats(
-            pid: pid,
-            cgSnapshot: cgSnapshot,
-            now: Date(),
-            preloadedEligible: prepared.eligible,
-            preloadedReadOutcome: readOutcome,
-            rawAXWindows: rawAXWindows
-        )
-    }
-
-    private func processIdentity(pid: pid_t, bundleID: String?) -> ScanAdmissionDecision.ProcessIdentity {
-        processProvider.identity(pid: pid, bundleID: bundleID)
-    }
-
-    private func processGeneration(_ identity: ScanAdmissionDecision.ProcessIdentity) -> ProcessGeneration? {
-        guard let seconds = identity.startTimeSec, let microseconds = identity.startTimeUsec else { return nil }
-        return ProcessGeneration(timeval(tv_sec: Int(seconds), tv_usec: microseconds))
-    }
-
-    private func canReadTrackedProcess(pid: pid_t, identity: ScanAdmissionDecision.ProcessIdentity) -> Bool {
-        guard let expected = apps[pid]?.processGeneration, let current = processGeneration(identity) else { return false }
-        guard expected == current else {
-            removeTrackedProcess(pid: pid)
-            rebuildSnapshot(onScreenCGIDs: lastOnScreenCGIDs)
-            return false
-        }
-        return true
-    }
-
-
-
-
-    private func rebuildSnapshot(onScreenCGIDs: Set<CGWindowID>? = nil, foreground: FocusForeground? = nil) {
-        pendingPeriodicSnapshot = nil
-        let frontmostPID: pid_t?
-        if let foreground, foreground.revision == focusTracker.foregroundRevision {
-            frontmostPID = foreground.pid
-        } else if focusTracker.systemWindow != nil || focusTracker.localWindow != nil {
-            frontmostPID = sampleFocusForeground().pid
-        } else {
-            frontmostPID = currentFrontmostPID()
-        }
-        let family = systemFocusFamily(frontmostPID: frontmostPID)
-        let familyFocus = focusTracker.systemWindow.flatMap(validFocusWindow)
-            ?? (focusTracker.unreadRevision == focusTracker.foregroundRevision
-                ? frontmostPID.flatMap(localFocusWindow(frontmostPID:)) : nil)
-        if let onScreenCGIDs { lastOnScreenCGIDs = onScreenCGIDs }
-        var windows: [WindowID: WindowRecord] = [:]
-        var orderedWindowIDs: [WindowID] = []
-        unprojectedHelperPIDs.removeAll(keepingCapacity: true)
-        for pid in appOrder {
-            guard let app = apps[pid] else { continue }
-            let owningApplication = applicationOwner(for: pid)
-            if ownerBindings[pid] != nil && owningApplication == nil {
-                unprojectedHelperPIDs.insert(pid)
-                continue
-            }
-            for cgID in app.windowOrder {
-                guard destroyedWindows[pid]?[cgID] == nil, let seat = app.windowsByID[cgID] else { continue }
-                let id = WindowID(rawValue: "cgw-\(cgID)")
-                if let existing = windows[id] {
-                    guard snapshot.windows[id]?.pid == pid, existing.pid != pid else { continue }
-                } else {
-                    orderedWindowIDs.append(id)
-                }
-                windows[id] = WindowRecord(
-                    id: id, appID: AppID(rawValue: app.bundleIdentifier ?? app.appName), pid: pid,
-                    bundleIdentifier: app.bundleIdentifier, title: seat.title, bounds: seat.bounds,
-                    status: windowStatus(isHidden: app.isHidden, isMinimized: seat.isMinimized,
-                                         isFocused: family == nil ? seat.isFocused && pid == frontmostPID
-                                            : familyFocus?.identity.pid == pid && familyFocus?.windowID == cgID),
-                    cgWindowID: cgID, isOnDesktop: !seat.isMinimized && !app.isHidden,
-                    groupID: seat.token, displayUUID: seat.displayUUID,
-                    applicationOrigin: app.applicationOrigin, processGeneration: app.processGeneration,
-                    owningApplication: owningApplication, actionTarget: seat.actionTarget,
-                    borderlessFullscreenFrame: seat.borderlessFullscreenFrame, displayOverlap: seat.displayOverlap,
-                    isRecheckingDisplayOverlap: seat.isRecheckingDisplayOverlap
-                )
-            }
-        }
-        let next = DockSnapshot(windows: windows, orderedWindowIDs: orderedWindowIDs)
-        guard next != snapshot else { return }
-        snapshot = next
-    }
-
-    private func validFocusWindow(_ focus: ConfirmedFocusWindow) -> ConfirmedFocusWindow? {
-        let pid = focus.identity.pid
-        guard focus.foregroundRevision == focusTracker.foregroundRevision, let app = apps[pid],
-              focus.mutationGeneration == mutationGenerations[pid, default: 0],
-              app.windowsByID[focus.windowID]?.actionTarget?.element == focus.windowElement,
-              app.processGeneration == processGeneration(focus.identity),
-              ScanAdmissionDecision.ProcessIdentity.matches(probed: focus.identity,
-                  current: processIdentity(pid: pid, bundleID: app.bundleIdentifier)) else { return nil }
-        return focus
-    }
-
-    private func localFocusWindow(frontmostPID pid: pid_t) -> ConfirmedFocusWindow? {
-        guard let focus = focusTracker.localWindow, focus.identity.pid == pid,
-              applicationOwner(for: pid) != nil,
-              let latest = focusTracker.confirmation(for: pid), latest.windowID == focus.windowID,
-              latest.element == focus.windowElement else { return nil }
-        return validFocusWindow(focus)
-    }
-
-    private func windowStatus(isHidden: Bool, isMinimized: Bool, isFocused: Bool) -> WindowStatus {
-        if isHidden { return .hidden }
-        if isMinimized { return .minimized }
-        return isFocused ? .active : .inactive
-    }
-
-    private func applicationForAdmission(pid: pid_t) -> NSRunningApplication? {
-        #if DESKMOTE_TEST
-        if let fixture = admissionAppsForTesting?.first(where: { $0.processIdentifier == pid }) {
-            return fixture
-        }
-        #endif
-        return NSRunningApplication(processIdentifier: pid)
-    }
-
-    private func isTerminatedForAdmission(_ app: NSRunningApplication) -> Bool {
-        #if DESKMOTE_TEST
-        if admissionAppsForTesting?.contains(where: { $0.processIdentifier == app.processIdentifier }) == true {
-            return !processProvider.isAlive(pid: app.processIdentifier)
-        }
-        #endif
-        return app.isTerminated
-    }
-
-    private func isWindowCandidate(_ app: NSRunningApplication) -> Bool {
-        let application = eligibilityApplication(for: app)
-        return application.canOwnTaskbarWindows || application.isEmbeddedHelper
-    }
-
-    private func isWindowApplication(_ app: NSRunningApplication) -> Bool {
-        let application = eligibilityApplication(for: app)
-        return application.canOwnTaskbarWindows || application.isEmbeddedHelper && applicationOwner(for: app.processIdentifier) != nil
-    }
-
-    nonisolated private static func probeApplication(
-        _ identity: ScanAdmissionDecision.ProcessIdentity, requiresOwner: Bool,
-        owner: ApplicationOwnerRead?, reader: any AppTrackerWindowReading,
-        timeout: TimeInterval?, cancellation: OperationCancellation
-    ) -> ApplicationProbe {
-        guard !cancellation.isCancelled else { return .init(identity: identity, result: .unread(.cannotComplete), owner: nil) }
-        guard !requiresOwner || owner != nil else { return .init(identity: identity, result: .success([]), owner: nil) }
-        guard !cancellation.isCancelled else { return .init(identity: identity, result: .unread(.cannotComplete), owner: nil) }
-        let result = timeout.map { reader.inventoryWindows(forPID: identity.pid, messagingTimeout: $0, cancellation: cancellation) }
-            ?? reader.windowReadResult(forPID: identity.pid)
-        return .init(identity: identity, result: result, owner: owner)
-    }
-
-    private func rememberOwner(_ probe: ApplicationProbe) {
-        guard apps[probe.pid] == nil else { return }
-        if let owner = probe.owner, let origin = ApplicationOrigin(bundleURL: owner.application.bundleURL) {
-            ownerBindings[probe.pid] = OwnerBinding(process: probe.identity, owner: owner, origin: origin)
-        }
-    }
-
-    private func applicationOwner(for pid: pid_t) -> ApplicationIdentity? {
-        guard let binding = ownerBindings[pid],
-              ScanAdmissionDecision.ProcessIdentity.matches(probed: binding.process,
-                  current: processIdentity(pid: pid, bundleID: binding.process.bundleID)),
-              ScanAdmissionDecision.ProcessIdentity.matches(probed: binding.owner.identity,
-                  current: processIdentity(pid: binding.owner.identity.pid, bundleID: binding.owner.identity.bundleID)),
-              let seconds = binding.owner.identity.startTimeSec, let microseconds = binding.owner.identity.startTimeUsec,
-              let bundleID = binding.owner.application.bundleIdentifier else { return nil }
-        return ApplicationIdentity(pid: binding.owner.identity.pid, bundleIdentifier: bundleID,
-            origin: binding.origin,
-            generation: ProcessGeneration(timeval(tv_sec: Int(seconds), tv_usec: microseconds)))
-    }
+    func refreshFrontmostWindow() { session.focusReads.refreshFrontmostWindow() }
 
     #if DESKMOTE_TEST
+    func subscribeWorkspaceNotifications() { session.workspace.subscribeWorkspaceNotifications() }
+    func observeWindows(_ observer: AppWindowObserver) { session.subscriptions.observeWindows(observer) }
+    func handleAppTerminated(pid: pid_t) { session.processLife.handleAppTerminated(pid: pid) }
+    func handleFocusedWindowChanged(pid: pid_t) { session.focusReads.handleFocusedWindowChanged(pid: pid) }
+
+    var mutationGenerationCountForTesting: Int { session.registry.mutationGenerations.count }
+
+    func inventoryEntriesForTesting() -> [AppEntry] {
+        session.registry.appOrder.compactMap { session.registry.apps[$0] }
+    }
+
     func runAdmissionForTesting(source: String, app: NSRunningApplication = .current, retryDelays: [TimeInterval] = [0],
                                 application: AppTrackerWindowEligibility.Application = .init(
                                     bundleIdentifier: "test.diagnostics", appName: "Diagnostics",
                                     activationPolicy: .regular, executablePath: nil)) {
-        admissionAppsForTesting = [app]
-        admissionApplicationForTesting = application
-        if !work.isActive { work.restart() }
+        session.eligibility.admissionAppsForTesting = [app]
+        session.eligibility.admissionApplicationForTesting = application
+        if !session.work.isActive { session.work.restart() }
         switch source {
-        case "seed": seedRunningApps()
-        case "scan": scanNonAdmittedApps()
-        case "launchRetry": scheduleRetryAdmission(app: app, delays: retryDelays)
+        case "seed": session.admission.seedRunningApps()
+        case "scan": session.discovery.scanNonAdmittedApps()
+        case "launchRetry": session.admission.scheduleRetryAdmission(app: app, delays: retryDelays)
         default: preconditionFailure("Unknown admission fixture source")
         }
     }
 
-    var pendingInventoryWorkForTesting: [Task<Void, Never>] { work.pendingForTesting }
-
+    var pendingInventoryWorkForTesting: [Task<Void, Never>] { session.work.pendingForTesting }
 
     func installFixtureForTesting(_ app: AppEntry) {
-        var admitted = app
-        if admitted.processGeneration == nil {
-            admitted.processGeneration = processGeneration(processIdentity(pid: app.pid, bundleID: app.bundleIdentifier))
-        }
-        apps[app.pid] = admitted
-        if !appOrder.contains(app.pid) { appOrder.append(app.pid) }
-        mutationGenerations[app.pid, default: 0] &+= 1
+        session.registry.install(app)
     }
 
     func fixtureAppForTesting(pid: pid_t) -> AppEntry? {
-        apps[pid]
+        session.registry.apps[pid]
     }
 
     @discardableResult
@@ -3270,7 +281,7 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
         rawAXCgIDs: Set<CGWindowID>? = nil,
         absenceEvidence: [CGWindowID: AbsentSeatProbeEvidence] = [:]
     ) -> Bool {
-        reconcileSeats(
+        session.seats.reconcileSeats(
             pid: pid,
             cgSnapshot: cgSnapshot,
             now: now,
@@ -3282,78 +293,253 @@ final class AppTracker: ObservableObject, WindowInventoryTracking, DisplayTopolo
     }
 
     func setSubscribedElementForTesting(pid: pid_t, cgWindowID: CGWindowID, element: AXUIElement?, instanceID: UInt64) {
-        var overrides = subscribedElementOverridesForTesting[pid] ?? [:]
+        var overrides = session.subscriptions.subscribedElementOverridesForTesting[pid] ?? [:]
         overrides[cgWindowID] = element.map { ($0, instanceID) }
-        subscribedElementOverridesForTesting[pid] = overrides
+        session.subscriptions.subscribedElementOverridesForTesting[pid] = overrides
     }
 
     func takeDueAbsenceProbesForTesting(pid: pid_t) -> [AbsentSeatProbeRequest] {
-        takeDueAbsenceProbes(pid: pid)
+        session.probes.takeDueAbsenceProbes(pid: pid)
     }
 
-    var absenceProbeTimerPIDsForTesting: Set<pid_t> { Set(absenceProbeTimers.keys) }
+    var absenceProbeTimerPIDsForTesting: Set<pid_t> { Set(session.probes.absenceProbeTimers.keys) }
 
     func scheduleEventReadForTesting(pid: pid_t, source: InventoryReconcileSource) {
-        scheduleEventRead(pid: pid, source: source)
+        session.events.scheduleEventRead(pid: pid, source: source)
     }
 
     func minimizeForTesting(pid: pid_t, cgWindowID: CGWindowID) {
-        handleWindowMinimized(pid: pid, cgWindowID: cgWindowID)
+        session.windowEvents.handleWindowMinimized(pid: pid, cgWindowID: cgWindowID)
     }
 
     func destroyForTesting(pid: pid_t, cgWindowID: CGWindowID) {
-        handleWindowDestroyed(pid: pid, cgWindowID: cgWindowID,
-            element: subscribedElement(pid: pid, cgWindowID: cgWindowID)?.element
-                ?? elementCache.element(pid: pid, cgWindowID: cgWindowID))
+        session.windowEvents.handleWindowDestroyed(pid: pid, cgWindowID: cgWindowID,
+            element: session.subscriptions.subscribedElement(pid: pid, cgWindowID: cgWindowID)?.element
+                ?? session.elementCache.element(pid: pid, cgWindowID: cgWindowID))
     }
 
     func rebuildSnapshotForTesting(onScreenCGIDs: Set<CGWindowID> = []) {
-        rebuildSnapshot(onScreenCGIDs: onScreenCGIDs)
+        session.publication.rebuildSnapshot(onScreenCGIDs: onScreenCGIDs)
     }
 
     @discardableResult
     func refreshDisplayAttributionFromCGForTesting(cgSnapshot: AppTrackerCGWindowSnapshot) -> Bool {
-        refreshDisplayAttributionFromCG(cgSnapshot)
+        session.attribution.refreshDisplayAttributionFromCG(cgSnapshot)
     }
 
     func screenParametersChangedForTesting() {
-        handleScreenParametersChanged()
+        session.topology.handleScreenParametersChanged()
     }
 
     func hasPendingEventReadForTesting(pid: pid_t) -> Bool {
-        hasActiveInventoryRead(pid: pid) || readScheduler.hasPeriodicRead(pid) || readScheduler.trailing(pid) != nil
-            || queuedFinderCreationRetries[pid] != nil
+        session.events.hasActiveInventoryRead(pid: pid) || session.readScheduler.hasPeriodicRead(pid) || session.readScheduler.trailing(pid) != nil
+            || session.finder.hasQueuedRead(pid)
     }
 
     func setFrontmostPIDForTesting(_ pid: pid_t?) {
-        cachedFrontmostPID = pid
+        session.foregroundState.cachedFrontmostPID = pid
     }
 
     func cgSnapshotCacheForTesting() -> (probeIDs: Set<CGWindowID>, atUptime: TimeInterval)? {
-        guard cachedCGSnapshot != nil, let probe = cachedCGProbeIDs else { return nil }
-        return (probe, cachedCGAtUptime)
+        guard session.captures.cachedCGSnapshot != nil, let probe = session.captures.cachedCGProbeIDs else { return nil }
+        return (probe, session.captures.cachedCGAtUptime)
     }
 
     func bumpCGEventGenerationForTesting() {
-        cgEventGeneration &+= 1
+        session.captures.invalidate()
     }
 
     func setObserverActiveForTesting(pid: pid_t, active: Bool) {
-        observerActiveOverridesForTesting[pid] = active
+        session.subscriptions.observerActiveOverridesForTesting[pid] = active
     }
 
     func runPeriodicReconcileForTesting() {
-        reconcile()
+        session.periodic.reconcile()
     }
 
     func runPeriodicBatchForTesting(
         cgSnapshot: AppTrackerCGWindowSnapshot,
         timeoutOverride: TimeInterval? = nil
     ) {
-        schedulePeriodicBatchRead(
-            cgSnapshot: currentCGSnapshot(AppTrackerCGWindowSnapshot.timedCapture { cgSnapshot }),
-            timeout: timeoutOverride ?? periodicReconcileTimeout
+        session.periodic.batch.schedulePeriodicBatchRead(
+            cgSnapshot: session.history.current(CGWindowCapture.timedCapture { cgSnapshot }),
+            timeout: timeoutOverride ?? session.source.periodicReconcileTimeout
         )
     }
     #endif
+}
+
+@MainActor
+private final class InventorySession {
+    let work = AsyncWorkScope()
+    let elementCache = AXElementCache.shared
+    let history = InventoryCaptureHistory()
+    let readScheduler: InventoryReadScheduler
+    let focusTracker: WindowFocusTracker
+    let source: InventorySources
+    let registry: InventoryProcesses
+    let eligibility: InventoryEligibility
+    let launches: InventoryLaunchObservations
+    let foregroundState: InventoryForeground
+    let publication: InventoryPublication
+    let attribution: InventoryDisplayEvidence
+    let overlap: InventoryOverlapRecovery
+    let topology: InventoryTopology
+    let subscriptions: InventorySubscriptions
+    let captures: InventoryCaptureCache
+    let probes: InventoryAbsenceProbes
+    let gates: InventoryPeriodicGates
+    let scanState: InventoryDiscoveryCache
+    let processLife: InventoryProcessLifecycle
+    let focusReads: InventoryFocusReads
+    let seats: InventorySeatReconciliation
+    let finder: InventoryFinderRetries
+    let events: InventoryEventReads
+    let windowEvents: InventoryWindowEvents
+    let admission: InventoryAdmission
+    let discovery: InventoryDiscovery
+    let polling: InventoryPolling
+    let periodic: InventoryPeriodicReads
+    let workspace: InventoryWorkspaceObservation
+
+    init(source: InventorySources, spaceInvalidations: PassthroughSubject<CGWindowID, Never>) {
+        self.source = source
+        focusTracker = WindowFocusTracker(reader: source.reader, work: work)
+        readScheduler = InventoryReadScheduler(uptimeProvider: source.uptimeProvider)
+        registry = InventoryProcesses(source: source)
+        eligibility = InventoryEligibility(registry: registry, source: source)
+        launches = InventoryLaunchObservations(focusTracker: focusTracker, registry: registry,
+                                               source: source)
+        foregroundState = InventoryForeground(focusTracker: focusTracker, launches: launches,
+                                              registry: registry, source: source)
+        publication = InventoryPublication(focusTracker: focusTracker, foregroundState: foregroundState,
+                                           registry: registry, work: work)
+        attribution = InventoryDisplayEvidence(registry: registry, source: source,
+                                               spaceInvalidations: spaceInvalidations)
+        overlap = InventoryOverlapRecovery(attribution: attribution, publication: publication,
+                                           registry: registry, source: source, work: work)
+        topology = InventoryTopology(attribution: attribution, overlap: overlap,
+                                     publication: publication, registry: registry, source: source,
+                                     work: work)
+        subscriptions = InventorySubscriptions(launches: launches, registry: registry, work: work)
+        captures = InventoryCaptureCache(registry: registry, source: source,
+                                         subscriptions: subscriptions)
+        probes = InventoryAbsenceProbes(registry: registry, source: source,
+                                        subscriptions: subscriptions, work: work)
+        gates = InventoryPeriodicGates(captures: captures, source: source, subscriptions: subscriptions)
+        scanState = InventoryDiscoveryCache(source: source)
+        processLife = InventoryProcessLifecycle(attribution: attribution, captures: captures,
+                                                elementCache: elementCache, eligibility: eligibility,
+                                                focusTracker: focusTracker, gates: gates,
+                                                launches: launches, probes: probes,
+                                                publication: publication, readScheduler: readScheduler,
+                                                registry: registry, scanState: scanState,
+                                                source: source, subscriptions: subscriptions)
+        focusReads = InventoryFocusReads(focusTracker: focusTracker, foregroundState: foregroundState,
+                                         gates: gates, launches: launches, processLife: processLife,
+                                         publication: publication, registry: registry, source: source,
+                                         spaceInvalidations: spaceInvalidations,
+                                         subscriptions: subscriptions, work: work)
+        let tokens = WindowSeatTokens()
+        seats = InventorySeatReconciliation(tokens: tokens, attribution: attribution, elementCache: elementCache,
+                                            focusReads: focusReads, focusTracker: focusTracker,
+                                            gates: gates, publication: publication,
+                                            readScheduler: readScheduler, registry: registry,
+                                            source: source, subscriptions: subscriptions)
+        let creation = InventoryCreatedWindows(tokens: tokens, attribution: attribution, elementCache: elementCache,
+                                           eligibility: eligibility, focusTracker: focusTracker,
+                                           registry: registry, subscriptions: subscriptions)
+        finder = InventoryFinderRetries(creation: creation, history: history, launches: launches,
+                                        probes: probes, processLife: processLife,
+                                        publication: publication, readScheduler: readScheduler,
+                                        registry: registry, source: source, work: work)
+        let landing = InventoryReadResults(creation: creation, eligibility: eligibility,
+                                       focusReads: focusReads, focusTracker: focusTracker,
+                                       launches: launches, readScheduler: readScheduler,
+                                       registry: registry, seats: seats)
+        events = InventoryEventReads(captures: captures, finder: finder, focusTracker: focusTracker,
+                                     history: history, landing: landing, launches: launches,
+                                     probes: probes, processLife: processLife, publication: publication,
+                                     readScheduler: readScheduler, registry: registry, source: source,
+                                     work: work)
+        windowEvents = InventoryWindowEvents(attribution: attribution, elementCache: elementCache,
+                                             events: events, finder: finder, focusTracker: focusTracker,
+                                             gates: gates, launches: launches, overlap: overlap,
+                                             probes: probes, publication: publication,
+                                             readScheduler: readScheduler, registry: registry,
+                                             seats: seats, source: source,
+                                             spaceInvalidations: spaceInvalidations)
+        admission = InventoryAdmission(eligibility: eligibility, events: events, history: history,
+                                       processLife: processLife, publication: publication,
+                                       registry: registry, seats: seats, source: source, work: work)
+        discovery = InventoryDiscovery(admission: admission, eligibility: eligibility, history: history,
+                                       publication: publication, registry: registry,
+                                       scanState: scanState, source: source, work: work)
+        polling = InventoryPolling(attribution: attribution, discovery: discovery,
+                                   eligibility: eligibility, events: events, processLife: processLife,
+                                   publication: publication, readScheduler: readScheduler,
+                                   registry: registry, scanState: scanState, source: source, work: work)
+        let batch = PeriodicWindowBatch(events: events, gates: gates, history: history, landing: landing,
+                                        probes: probes, processLife: processLife, publication: publication,
+                                        readScheduler: readScheduler, registry: registry, source: source,
+                                        subscriptions: subscriptions, work: work)
+        periodic = InventoryPeriodicReads(attribution: attribution, discovery: discovery, focusReads: focusReads,
+                                          focusTracker: focusTracker, foregroundState: foregroundState,
+                                          history: history, processLife: processLife, publication: publication,
+                                          source: source, batch: batch)
+        let launching = InventoryApplicationEvents(admission: admission, attribution: attribution,
+                                               eligibility: eligibility, events: events,
+                                               focusReads: focusReads, gates: gates, launches: launches,
+                                               overlap: overlap, probes: probes,
+                                               processLife: processLife, publication: publication,
+                                               registry: registry, scanState: scanState, source: source,
+                                               subscriptions: subscriptions, work: work)
+        workspace = InventoryWorkspaceObservation(events: events, foregroundState: foregroundState,
+                                                  launching: launching, overlap: overlap,
+                                                  periodic: periodic, processLife: processLife,
+                                                  source: source, work: work)
+
+        launches.events = events
+        subscriptions.events = events
+        subscriptions.focusReads = focusReads
+        subscriptions.windowEvents = windowEvents
+        probes.events = events
+        processLife.events = events
+        processLife.finder = finder
+        processLife.focusReads = focusReads
+        focusReads.events = events
+        focusReads.windowEvents = windowEvents
+        seats.events = events
+        finder.events = events
+    }
+
+    func start() {
+        guard !workspace.isObserving else { return }
+        work.restart()
+        workspace.subscribeWorkspaceNotifications()
+        topology.start()
+        admission.seedRunningApps()
+    }
+
+    func stop() {
+        work.stop()
+        scanState.reset()
+        probes.stop()
+        captures.reset()
+        history.reset()
+        polling.resetOnScreenInventory()
+        for pid in registry.appOrder { elementCache.removeAll(pid: pid) }
+        topology.stop()
+        workspace.stop()
+        subscriptions.stop()
+        launches.reset()
+        registry.reset()
+        readScheduler.reset()
+        finder.reset()
+        overlap.reset()
+        publication.reset()
+        focusTracker.reset()
+        gates.reset()
+        foregroundState.cachedFrontmostPID = nil
+    }
 }

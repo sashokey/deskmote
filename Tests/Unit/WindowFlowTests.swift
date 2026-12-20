@@ -159,6 +159,55 @@ final class FinderP0Tests: XCTestCase {
         XCTAssertEqual(cgDecision.reason, "cg-bound-to-inventory")
     }
 
+    func testNativeNumberBindingRetiresWithoutForgettingTheOriginalOwner() {
+        var bindings = NativeWindowBindings()
+        let id = WindowID(rawValue: "first")
+        bindings.bind(id, pid: 24, number: 44)
+        XCTAssertEqual(bindings.windowID(pid: 24, number: 44), id)
+        XCTAssertNil(bindings.windowID(pid: 25, number: 44))
+        bindings.retire(windowID: id)
+        XCTAssertNil(bindings.windowID(pid: 24, number: 44))
+        bindings.bind(WindowID(rawValue: "second"), pid: 25, number: 44)
+        XCTAssertEqual(bindings.firstOwner(of: 44), 24)
+    }
+
+    func testConfirmationIsRecordedWithNativeIdentityAndRemovedOnRetirement() {
+        let engine = WindowIdentityEngine()
+        let seen = observation(timestamp: Date(timeIntervalSinceReferenceDate: 100), source: .coreGraphics,
+                               pid: 2501, cgWindowID: 9101, title: "Editor", bounds: CGRect(x: 0, y: 0, width: 900, height: 600))
+        let first = engine.identify(observation: seen)
+        XCTAssertEqual(first.kind, .newWindow)
+        XCTAssertTrue(first.isConfirmed)
+        XCTAssertEqual(engine.identify(observation: seen).kind, .knownWindow)
+        engine.retire(windowID: first.windowID)
+        XCTAssertEqual(engine.identify(observation: seen).kind, .newWindow)
+    }
+
+    func testRetirementForgetsInventoryBindingsAndMinimizedBridgesBeforeTheWindowNumberReturns() {
+        let engine = WindowIdentityEngine()
+        let now = Date(timeIntervalSinceReferenceDate: 100)
+        let bounds = CGRect(x: 10, y: 30, width: 800, height: 600)
+        let inventory = observation(timestamp: now, source: .appWindowInventory,
+                                    pid: 2501, title: "Editor", bounds: bounds)
+        let native = observation(timestamp: now.addingTimeInterval(0.1), source: .coreGraphics,
+                                 pid: 2501, cgWindowID: 9101, title: "Editor", bounds: bounds)
+        let minimized = observation(timestamp: now.addingTimeInterval(0.2), kind: .minimized, source: .accessibility,
+                                    pid: 2501, title: "Editor", bounds: bounds, isMinimized: true)
+        let retired = engine.identify(observation: inventory).windowID
+        XCTAssertEqual(engine.identify(observation: native).windowID, retired)
+        XCTAssertEqual(engine.identify(observation: minimized).windowID, retired)
+        engine.retire(windowID: retired)
+
+        let restored = observation(timestamp: now.addingTimeInterval(0.3), kind: .restored, source: .coreGraphics,
+                                   pid: 2501, cgWindowID: 9102, title: "Editor", bounds: bounds)
+        let newSeat = engine.identify(observation: restored)
+        XCTAssertEqual(newSeat.kind, .newWindow)
+        XCTAssertEqual(newSeat.windowID, WindowID(rawValue: "cg-9102"))
+        let returned = observation(timestamp: now.addingTimeInterval(0.4), source: .coreGraphics,
+                                   pid: 2501, cgWindowID: 9101, title: "Editor", bounds: bounds)
+        XCTAssertEqual(engine.identify(observation: returned).windowID, WindowID(rawValue: "cg-9101"))
+    }
+
     func testIdentityKeepsDifferentExplicitCGWindowsSeparateAfterInventoryBinding() {
         let identity = WindowIdentityEngine()
         let now = Date(timeIntervalSinceReferenceDate: 100)

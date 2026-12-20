@@ -92,7 +92,7 @@ final class WindowHeightFallbackTests: XCTestCase {
             let context = WindowHeightFallbackContext(epoch: 1, displays: displays, desktopIDs: desktopIDs)
             let inputs = InputStore(Inputs(context: context))
             self.inputs = inputs
-            let reader = AXWindowReader(accessibility: desktop)
+            let reader = AXWindowGeometry(accessibility: desktop)
             let read: @Sendable (AXElementKey) -> CGRect? = readOverride ?? { element in
                 let frame = desktop.heightCommitFrame(element)
                 let hook = inputs.withLock { state in
@@ -131,7 +131,7 @@ final class WindowHeightFallbackTests: XCTestCase {
                     state.resolutions.append(row)
                     return state.reuseFirst && row.windowID == 1001
                 }
-                guard let element = desktop.elements[row.windowID], let generation = desktop.generation(row.pid)
+                guard let element = desktop.elements[row.windowID], let generation = desktop.workspace.generation(row.pid)
                 else { return .unknown }
                 return .ready(HeightFallbackProof(
                     key: HeightWriteKey(pid: row.pid, generation: generation, windowID: row.windowID),
@@ -143,7 +143,7 @@ final class WindowHeightFallbackTests: XCTestCase {
                 }
                 hook?()
                 if inputs.withLock({ $0.reuseFirst }), proof.key.windowID == 1001 { return proof.element == replacement }
-                return desktop.generation(proof.key.pid) == proof.key.generation
+                return desktop.workspace.generation(proof.key.pid) == proof.key.generation
             }, isCurrentPosition: { proof in
                 inputs.withLock { $0.knownPositionElement.map { $0 == proof.element } ?? true }
             }, membership: { proof, uuid, desktop in
@@ -194,8 +194,8 @@ final class WindowHeightFallbackTests: XCTestCase {
             }
         }
 
-        var sizes: [CGSize] { desktop.state.withLock { $0.requestedSizes } }
-        var positions: [CGPoint] { desktop.state.withLock { $0.requestedPositions } }
+        var sizes: [CGSize] { desktop.state.withLock { $0.geometry.requestedSizes } }
+        var positions: [CGPoint] { desktop.state.withLock { $0.geometry.requestedPositions } }
     }
 
     func testPollGeometry() async {
@@ -289,7 +289,7 @@ final class WindowHeightFallbackTests: XCTestCase {
     func testPollRechecksOnEveryTick() async {
         let fixture = Fixture()
         defer { fixture.stop() }
-        fixture.desktop.state.withLock { $0.rejectSizeAsUnsupported = true }
+        fixture.desktop.state.withLock { $0.geometry.rejectSizeAsUnsupported = true }
         let both: [(CGWindowID, CGRect, CGRect)] = [(1001, Self.full, Self.full), (1002, Self.full, Self.full)]
         fixture.frames(both)
         await fixture.tick()
@@ -411,7 +411,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         let liveElement = Mutex(element)
         let confirmed = Mutex<Bool?>(false)
         let nativeReads = Mutex(0)
-        let resolver = NativeHeightFallbackResolver(accessibility: desktop, system: desktop, inventory: { _ in
+        let resolver = NativeHeightFallbackResolver(accessibility: desktop, system: desktop.workspace, inventory: { _ in
             .ordinary(identity, liveElement.withLock { $0 })
         }, confirmedDesktop: { _, _, _, _ in HeightFallbackMembership(confirmed: confirmed.withLock { $0 }) },
             spaceIDs: { _ in
@@ -607,12 +607,12 @@ final class WindowHeightFallbackTests: XCTestCase {
         await fixture.tick()
         XCTAssertEqual(fixture.inputs.withLock { $0.leftMouseButtonReads }, 0)
 
-        left.applySpaceFullscreen(false)
+        left.presentation.applySpaceFullscreen(false)
         await Self.flushPanelChanges()
         XCTAssertTrue(left.panelsAreVisible)
         XCTAssertEqual(fixture.clock.installs.withLock { $0 }, 1)
-        left.applySpaceFullscreen(true)
-        right.applySpaceFullscreen(false)
+        left.presentation.applySpaceFullscreen(true)
+        right.presentation.applySpaceFullscreen(false)
         await Self.flushPanelChanges()
         XCTAssertFalse(left.panelsAreVisible)
         XCTAssertTrue(right.panelsAreVisible)
@@ -630,7 +630,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         await fixture.tick()
         XCTAssertEqual(fixture.inputs.withLock { $0.resolutions.map(\.windowID) }, [1002])
 
-        right.applySpaceFullscreen(true)
+        right.presentation.applySpaceFullscreen(true)
         await Self.flushPanelChanges()
         XCTAssertEqual(fixture.clock.cancellations.withLock { $0 }, 1)
         let mouseReads = fixture.inputs.withLock { $0.leftMouseButtonReads }
@@ -639,12 +639,12 @@ final class WindowHeightFallbackTests: XCTestCase {
         XCTAssertEqual(fixture.inputs.withLock { $0.leftMouseButtonReads }, mouseReads)
         XCTAssertEqual(fixture.inputs.withLock { $0.snapshots }, captures)
 
-        right.applySpaceFullscreen(false)
+        right.presentation.applySpaceFullscreen(false)
         await Self.flushPanelChanges()
         XCTAssertEqual(fixture.clock.installs.withLock { $0 }, 2)
         orchestrator.stop()
-        right.applySpaceFullscreen(true)
-        right.applySpaceFullscreen(false)
+        right.presentation.applySpaceFullscreen(true)
+        right.presentation.applySpaceFullscreen(false)
         await Self.flushPanelChanges()
         XCTAssertEqual(fixture.clock.installs.withLock { $0 }, 2)
         XCTAssertEqual(fixture.clock.cancellations.withLock { $0 }, 2)
@@ -661,7 +661,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         runtime.start()
         orchestrator.start()
         let panel = try XCTUnwrap(orchestrator.units.first?.coordinator)
-        panel.applySpaceFullscreen(false)
+        panel.presentation.applySpaceFullscreen(false)
         await Self.flushPanelChanges()
         XCTAssertTrue(panel.panelsAreVisible)
         XCTAssertEqual(fixture.clock.installs.withLock { $0 }, 1)
@@ -683,9 +683,9 @@ final class WindowHeightFallbackTests: XCTestCase {
             let previousResolutions = fixture.inputs.withLock { $0.resolutions.count }
             let tick = Task { await fixture.clock.tick() }
             await fulfillment(of: [entered], timeout: 1)
-            panel.applySpaceFullscreen(true)
+            panel.presentation.applySpaceFullscreen(true)
             XCTAssertFalse(panel.panelsAreVisible)
-            panel.applySpaceFullscreen(false)
+            panel.presentation.applySpaceFullscreen(false)
             XCTAssertTrue(panel.panelsAreVisible)
             release.signal()
             await tick.value
@@ -721,17 +721,17 @@ final class WindowHeightFallbackTests: XCTestCase {
         orchestrator.start()
         let unit = try XCTUnwrap(orchestrator.units.first?.coordinator)
         let panel = try XCTUnwrap(unit.dockPanel as? PanelLifecycleTests.DetachedDockPanel)
-        unit.applySpaceFullscreen(false)
-        XCTAssertTrue(unit.hasPendingPanelShow)
+        unit.presentation.applySpaceFullscreen(false)
+        XCTAssertTrue(unit.presentation.hasPendingPanelShow)
         unit.dockPanel = nil
         await Self.flushPanelChanges()
-        XCTAssertFalse(unit.hasPendingPanelShow)
+        XCTAssertFalse(unit.presentation.hasPendingPanelShow)
         XCTAssertFalse(panel.ordered)
         XCTAssertEqual(fixture.clock.installs.withLock { $0 }, 0)
 
         unit.dockPanel = panel
-        unit.applyPanelVisibility()
-        XCTAssertTrue(unit.hasPendingPanelShow)
+        unit.presentation.applyPanelVisibility()
+        XCTAssertTrue(unit.presentation.hasPendingPanelShow)
         XCTAssertEqual(fixture.clock.installs.withLock { $0 }, 0)
         await Self.flushPanelChanges()
         XCTAssertTrue(panel.ordered)
@@ -751,7 +751,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         orchestrator.start()
         orchestrator.start()
         let panel = try XCTUnwrap(orchestrator.units.first?.coordinator)
-        panel.applySpaceFullscreen(false)
+        panel.presentation.applySpaceFullscreen(false)
         await Self.flushPanelChanges()
         XCTAssertTrue(panel.panelsAreVisible)
         XCTAssertEqual(fixture.clock.installs.withLock { $0 }, 1)
@@ -792,7 +792,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         guard let panel = orchestrator?.units.first?.coordinator else {
             return XCTFail("The application must start the detached height fixture")
         }
-        panel.applySpaceFullscreen(false)
+        panel.presentation.applySpaceFullscreen(false)
         await flushPanelChanges()
         XCTAssertTrue(panel.panelsAreVisible)
         await height.tick()
@@ -954,7 +954,7 @@ final class WindowHeightFallbackTests: XCTestCase {
     func testSizeUnsupportedDoesNotBlockFallbackPosition() async {
         let fixture = Fixture()
         defer { fixture.stop() }
-        fixture.desktop.state.withLock { $0.rejectSizeAsUnsupported = true }
+        fixture.desktop.state.withLock { $0.geometry.rejectSizeAsUnsupported = true }
         fixture.frames([(1001, Self.full, Self.full)])
         await fixture.tick()
         XCTAssertEqual(fixture.sizes, [Self.clear.size])
@@ -996,7 +996,7 @@ final class WindowHeightFallbackTests: XCTestCase {
         let existing = try XCTUnwrap(desktop.state.withLock { $0.windows[1001] })
         let element = AXElementKey(e: try XCTUnwrap(desktop.elements[1001]))
         let replacement = AXElementKey(e: AXUIElementCreateApplication(-40999))
-        let generation = try XCTUnwrap(desktop.generation(existing.pid))
+        let generation = try XCTUnwrap(desktop.workspace.generation(existing.pid))
         let key = HeightWriteKey(pid: existing.pid, generation: generation, windowID: 1001)
         let context = WindowHeightFallbackContext(epoch: 1, displays: [Self.display],
                                                   desktopIDs: ["left": 1])
@@ -1008,7 +1008,7 @@ final class WindowHeightFallbackTests: XCTestCase {
                 processGeneration: generation, actionTarget: WindowActionTarget(element: element))
         }
         let inventory = Mutex(HeightFallbackInventory.index([record(element: element, onDesktop: true)]))
-        let resolver = NativeHeightFallbackResolver(accessibility: desktop, system: desktop,
+        let resolver = NativeHeightFallbackResolver(accessibility: desktop, system: desktop.workspace,
             inventory: { key in inventory.withLock { $0[key] ?? .unknown } },
             confirmedDesktop: { _, _, _, _ in HeightFallbackMembership(confirmed: false) })
         XCTAssertTrue(resolver.isCurrentPosition(proof))

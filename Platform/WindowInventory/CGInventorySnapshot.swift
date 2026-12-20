@@ -142,8 +142,8 @@ struct AppTrackerCGWindowSnapshot: Equatable {
     let boundsByWindowID: [CGWindowID: CGRect]
     let belowNormalLayerWindowIDs: Set<CGWindowID>
     let captureFailed: Bool
-    private(set) var parentWindowIDs: [CGWindowID: CGWindowID]
-    private(set) var capturedAt: ContinuousClock.Instant?
+    fileprivate(set) var parentWindowIDs: [CGWindowID: CGWindowID]
+    fileprivate(set) var capturedAt: ContinuousClock.Instant?
 
     init(
         allWindowIDs: Set<CGWindowID>,
@@ -187,7 +187,13 @@ struct AppTrackerCGWindowSnapshot: Equatable {
         )
     }
 
-    static func timedCapture(_ capture: () -> Self) -> Self {
+    func isNormalRoot(windowID: CGWindowID, pid: pid_t) -> Bool {
+        !captureFailed && windowIDsByPID[pid]?.contains(windowID) == true && parentWindowIDs[windowID] == 0
+    }
+}
+
+enum CGWindowCapture {
+    static func timedCapture(_ capture: () -> AppTrackerCGWindowSnapshot) -> AppTrackerCGWindowSnapshot {
         let capturedAt = ContinuousClock.now
         var snapshot = capture()
         if snapshot.capturedAt == nil { snapshot.capturedAt = capturedAt }
@@ -278,10 +284,6 @@ struct AppTrackerCGWindowSnapshot: Equatable {
             belowNormalLayerWindowIDs: belowNormalLayerWindowIDs,
             parentWindowIDs: parentWindowIDs.filter { allWindowIDs.contains($0.key) }
         )
-    }
-
-    func isNormalRoot(windowID: CGWindowID, pid: pid_t) -> Bool {
-        !captureFailed && windowIDsByPID[pid]?.contains(windowID) == true && parentWindowIDs[windowID] == 0
     }
 
     private static func layerZeroWindowIDs(in windowInfo: [WindowDescription]) -> Set<CGWindowID> {

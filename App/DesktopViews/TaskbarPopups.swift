@@ -188,6 +188,53 @@ private final class TaskbarWindowTable: NSTableView {
 }
 
 @MainActor
+private final class WindowListPresence {
+    var canPerformActions: () -> Bool = { true }
+    var onHover: ((Bool) -> Void)?
+    var isPointerInside: Bool { isMouseInside || fileDragRow != nil }
+    private var isMouseInside = false
+    private weak var fileDragRow: TaskbarWindowListRow?
+    private var pointer = TaskbarPointerPosition()
+
+    func forgetFileDrag() { fileDragRow = nil }
+
+    private func updatePointerPresence(_ update: () -> Void) {
+        guard canPerformActions() else { return }
+        let wasInside = isPointerInside
+        update()
+        if isPointerInside != wasInside { onHover?(isPointerInside) }
+    }
+
+    func setDragPresence(for row: TaskbarWindowListRow, inside: Bool) {
+        updatePointerPresence {
+            if inside {
+                let previous = fileDragRow
+                fileDragRow = row
+                if previous !== row { previous?.cancelFileHover() }
+            } else if fileDragRow === row {
+                fileDragRow = nil
+            }
+        }
+    }
+
+    func receive(_ event: NSEvent, in view: NSView, tracking: NSTrackingArea?) {
+        guard pointer.receive(event, in: view, tracking: tracking) else { return }
+        updatePointerPresence {
+            isMouseInside = view.attachedWindow == nil ? event.type != .mouseExited : pointer.isInside(view)
+        }
+    }
+
+    func rebase(in view: NSView, to frame: NSRect) {
+        updatePointerPresence { isMouseInside = pointer.rebase(in: view, to: frame) }
+    }
+
+    func clearPointer() {
+        pointer.clear()
+        updatePointerPresence { isMouseInside = false }
+    }
+}
+
+@MainActor
 final class TaskbarWindowListView: NSGlassEffectView, NSTableViewDataSource, NSTableViewDelegate {
     private var windows: [TaskbarWindowPresentation]
     private let delay: TaskbarDelayedAction.Delay
@@ -198,13 +245,17 @@ final class TaskbarWindowListView: NSGlassEffectView, NSTableViewDataSource, NST
     private let cellIdentifier = NSUserInterfaceItemIdentifier("window-cell")
     let tableView: NSTableView = TaskbarWindowTable()
     let scrollView = NSScrollView()
-    var canPerformActions: () -> Bool = { true }
-    var onHover: ((Bool) -> Void)?
-    var isPointerInside: Bool { isMouseInside || fileDragRow != nil }
-    private var isMouseInside = false
-    private weak var fileDragRow: TaskbarWindowListRow?
+    private let presence = WindowListPresence()
+    var canPerformActions: () -> Bool {
+        get { presence.canPerformActions }
+        set { presence.canPerformActions = newValue }
+    }
+    var onHover: ((Bool) -> Void)? {
+        get { presence.onHover }
+        set { presence.onHover = newValue }
+    }
+    var isPointerInside: Bool { presence.isPointerInside }
     private var tracking: NSTrackingArea?
-    private var pointer = TaskbarPointerPosition()
 
     init(windows: [TaskbarWindowPresentation], availableHeight: CGFloat,
          delay: @escaping TaskbarDelayedAction.Delay = { try? await Task.sleep(for: $0) },
@@ -288,7 +339,7 @@ final class TaskbarWindowListView: NSGlassEffectView, NSTableViewDataSource, NST
                                        close: close, fileHover: fileHover)
             cell.identifier = cellIdentifier
         }
-        cell.onDragPresence = { [weak self] row, inside in self?.setDragPresence(for: row, inside: inside) }
+        cell.onDragPresence = { [weak self] row, inside in self?.presence.setDragPresence(for: row, inside: inside) }
         cell.onHighlightChanged = { [weak self] selected in
             self?.tableView.rowView(atRow: row, makeIfNecessary: false)?.isSelected = selected
         }
@@ -312,7 +363,7 @@ final class TaskbarWindowListView: NSGlassEffectView, NSTableViewDataSource, NST
     }
 
     func cancelPendingActions() {
-        fileDragRow = nil
+        presence.forgetFileDrag()
         tableView.enumerateAvailableRowViews { rowView, _ in
             (rowView.view(atColumn: 0) as? TaskbarWindowListRow)?.cancelFileHover()
         }
@@ -346,28 +397,8 @@ final class TaskbarWindowListView: NSGlassEffectView, NSTableViewDataSource, NST
         super.updateTrackingAreas()
     }
 
-    private func updatePointerPresence(_ update: () -> Void) {
-        guard canPerformActions() else { return }
-        let wasInside = isPointerInside
-        update()
-        if isPointerInside != wasInside { onHover?(isPointerInside) }
-    }
-
-    private func setDragPresence(for row: TaskbarWindowListRow, inside: Bool) {
-        updatePointerPresence {
-            if inside {
-                let previous = fileDragRow
-                fileDragRow = row
-                if previous !== row { previous?.cancelFileHover() }
-            } else if fileDragRow === row {
-                fileDragRow = nil
-            }
-        }
-    }
-
     private func receivePointer(_ event: NSEvent) {
-        guard pointer.receive(event, in: self, tracking: tracking) else { return }
-        updatePointerPresence { isMouseInside = attachedWindow == nil ? event.type != .mouseExited : pointer.isInside(self) }
+        presence.receive(event, in: self, tracking: tracking)
     }
 
     override func mouseEntered(with event: NSEvent) { receivePointer(event) }
@@ -376,30 +407,25 @@ final class TaskbarWindowListView: NSGlassEffectView, NSTableViewDataSource, NST
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        clearPointer()
+        presence.clearPointer()
     }
 
     override func viewDidHide() {
         super.viewDidHide()
-        clearPointer()
+        presence.clearPointer()
     }
 
     override var frame: NSRect {
-        didSet { if frame != oldValue { clearPointer() } }
+        didSet { if frame != oldValue { presence.clearPointer() } }
     }
 
     func panelWillMove(to frame: NSRect) {
-        updatePointerPresence { isMouseInside = pointer.rebase(in: self, to: frame) }
-    }
-
-    private func clearPointer() {
-        pointer.clear()
-        updatePointerPresence { isMouseInside = false }
+        presence.rebase(in: self, to: frame)
     }
 }
 
 @MainActor
-final class TaskbarWindowListRow: NSTableCellView {
+private final class WindowRowFileHover {
     private enum FileDragLocation {
         case screen(CGPoint)
         case detached(CGPoint)
@@ -413,6 +439,63 @@ final class TaskbarWindowListRow: NSTableCellView {
         }
     }
 
+    private let delayedActivation: TaskbarDelayedAction
+    private var fileDrag: (sequence: Int, location: FileDragLocation)?
+
+    init(delay: @escaping TaskbarDelayedAction.Delay) {
+        delayedActivation = TaskbarDelayedAction(delay: delay)
+    }
+
+    isolated deinit { delayedActivation.cancel() }
+
+    func update(_ sender: any NSDraggingInfo, in row: TaskbarWindowListRow) -> NSDragOperation {
+        guard sender.draggingPasteboard.availableType(from: [.fileURL]) != nil else {
+            end(sender, in: row)
+            return []
+        }
+        let sequence = sender.draggingSequenceNumber
+        let isNewDrag = fileDrag?.sequence != sequence
+        if isNewDrag { delayedActivation.cancel() }
+        let location = sender.draggingLocation
+        let destination = sender.draggingDestinationWindow ?? row.attachedWindow
+        fileDrag = (sequence, destination.map { .screen($0.convertPoint(toScreen: location)) } ?? .detached(location))
+        if isNewDrag { row.onDragPresence?(row, true) }
+        schedule(in: row)
+        return .generic
+    }
+
+    func schedule(in row: TaskbarWindowListRow) {
+        let target = row.item.id
+        delayedActivation.schedule(target: target, after: .milliseconds(600)) { [weak self, weak row] in
+            guard let self, let row else { return }
+            if let drag = self.fileDrag {
+                row.enclosingScrollView?.layoutSubtreeIfNeeded()
+                guard !Task.isCancelled else { return }
+                guard let location = drag.location.point(in: row.attachedWindow),
+                      row.visibleRect.contains(row.convert(location, from: nil)) else {
+                    self.cancel(in: row)
+                    return
+                }
+            }
+            row.fileHover()
+        }
+    }
+
+    func cancel(in row: TaskbarWindowListRow) {
+        delayedActivation.cancel()
+        guard fileDrag != nil else { return }
+        fileDrag = nil
+        row.onDragPresence?(row, false)
+    }
+
+    func end(_ sender: (any NSDraggingInfo)?, in row: TaskbarWindowListRow) {
+        if let sender, let fileDrag, sender.draggingSequenceNumber != fileDrag.sequence { return }
+        cancel(in: row)
+    }
+}
+
+@MainActor
+final class TaskbarWindowListRow: NSTableCellView {
     private(set) var item: TaskbarWindowPresentation
     var title: String {
         didSet {
@@ -430,15 +513,14 @@ final class TaskbarWindowListRow: NSTableCellView {
     var onHighlightChanged: ((Bool) -> Void)?
     private var hovered = false
     private var tracking: NSTrackingArea?
-    private let delayedActivation: TaskbarDelayedAction
-    private var fileDrag: (sequence: Int, location: FileDragLocation)?
+    private let hoverActivation: WindowRowFileHover
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     init(window: TaskbarWindowPresentation, icon: NSImage?,
          delay: @escaping TaskbarDelayedAction.Delay = { try? await Task.sleep(for: $0) },
          close: @escaping () -> Void, fileHover: @escaping () -> Void) {
-        delayedActivation = TaskbarDelayedAction(delay: delay)
+        hoverActivation = WindowRowFileHover(delay: delay)
         self.item = window
         self.title = window.title
         self.icon = icon
@@ -478,7 +560,6 @@ final class TaskbarWindowListRow: NSTableCellView {
     }
 
     required init?(coder: NSCoder) { nil }
-    isolated deinit { delayedActivation.cancel() }
 
     func updateIcon(_ image: NSImage?) {
         icon = image
@@ -498,7 +579,6 @@ final class TaskbarWindowListRow: NSTableCellView {
         self.close = close
         self.fileHover = fileHover
     }
-
 
     override func layout() {
         super.layout()
@@ -528,54 +608,16 @@ final class TaskbarWindowListRow: NSTableCellView {
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
 
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        guard sender.draggingPasteboard.availableType(from: [.fileURL]) != nil else {
-            endFileDrag(sender)
-            return []
-        }
-        let sequence = sender.draggingSequenceNumber
-        let isNewDrag = fileDrag?.sequence != sequence
-        if isNewDrag { delayedActivation.cancel() }
-        let location = sender.draggingLocation
-        let destination = sender.draggingDestinationWindow ?? attachedWindow
-        fileDrag = (sequence, destination.map { .screen($0.convertPoint(toScreen: location)) } ?? .detached(location))
-        if isNewDrag { onDragPresence?(self, true) }
-        scheduleFileHover()
-        return .generic
+        hoverActivation.update(sender, in: self)
     }
 
-    func scheduleFileHover() {
-        let target = item.id
-        delayedActivation.schedule(target: target, after: .milliseconds(600)) { [weak self] in
-            guard let self else { return }
-            if let drag = self.fileDrag {
-                self.enclosingScrollView?.layoutSubtreeIfNeeded()
-                guard !Task.isCancelled else { return }
-                guard let location = drag.location.point(in: self.attachedWindow),
-                      self.visibleRect.contains(self.convert(location, from: nil)) else {
-                    self.cancelFileHover()
-                    return
-                }
-            }
-            self.fileHover()
-        }
-    }
+    func scheduleFileHover() { hoverActivation.schedule(in: self) }
+    func cancelFileHover() { hoverActivation.cancel(in: self) }
 
-    func cancelFileHover() {
-        delayedActivation.cancel()
-        guard fileDrag != nil else { return }
-        fileDrag = nil
-        onDragPresence?(self, false)
-    }
-
-    private func endFileDrag(_ sender: (any NSDraggingInfo)?) {
-        if let sender, let fileDrag, sender.draggingSequenceNumber != fileDrag.sequence { return }
-        cancelFileHover()
-    }
-
-    override func draggingExited(_ sender: (any NSDraggingInfo)?) { endFileDrag(sender) }
-    override func draggingEnded(_ sender: any NSDraggingInfo) { endFileDrag(sender) }
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) { hoverActivation.end(sender, in: self) }
+    override func draggingEnded(_ sender: any NSDraggingInfo) { hoverActivation.end(sender, in: self) }
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        endFileDrag(sender)
+        hoverActivation.end(sender, in: self)
         return false
     }
 }

@@ -41,14 +41,14 @@ final class RuntimeTokenRegressionTests: XCTestCase {
         runtime.activate(windowID: records[0].id.rawValue)
         await waitUntil { executor.started.withLock { $0 } }
         for record in records.dropFirst() { runtime.close(windowID: record.id.rawValue) }
+        let retiredIDs = Set(records.dropFirst().map { $0.id.rawValue })
+        XCTAssertTrue(retiredIDs.isSubset(of: runtime.actionTokenWindowIDsForTesting))
         let tasks = runtime.pendingActionsForTesting
         inventory.values.send(snapshot([records[0]]))
         await waitUntil { runtime.snapshot.windows.count == 1 }
         executor.release.signal()
         for task in tasks { await task.value }
-        let tokens = Mirror(reflecting: runtime).children.first { $0.label == "actionTokens" }?.value as? [String: UUID]
-        let retained = tokens?.keys.filter { $0 != records[0].id.rawValue }.count
-        print("Runtime token repro: retired queued windows=40, retained tokens=\(retained ?? -1)")
+        let retained = runtime.actionTokenWindowIDsForTesting.subtracting([records[0].id.rawValue]).count
         XCTAssertEqual(retained, 0, "Retired jobs never execute the callback that deletes their action token")
     }
 

@@ -142,18 +142,8 @@ struct AppsCatalogGeometry {
 
 @MainActor
 final class AppsCatalogPresentation {
-    struct SearchPage {
-        let rows: [AppsMenuApplication]
-        let notice: String?
-        let status: String?
-        let width: CGFloat
-        let layout: AppsAlphabeticalLayout
-    }
-
     private(set) var snapshot: AppsMenuCatalog?
-    private(set) var query = ""
-    private(set) var page: SearchPage?
-    private var searchMatches: [AppsMenuApplication]?
+    let search = AppsCatalogSearch()
     private var read: Task<Void, Never>?
 
     var notice: String? {
@@ -180,6 +170,29 @@ final class AppsCatalogPresentation {
 
     func replace(with snapshot: AppsMenuCatalog) {
         self.snapshot = snapshot
+        search.replace(applications: snapshot.all, notice: notice)
+    }
+}
+
+@MainActor
+final class AppsCatalogSearch {
+    struct SearchPage {
+        let rows: [AppsMenuApplication]
+        let notice: String?
+        let status: String?
+        let width: CGFloat
+        let layout: AppsAlphabeticalLayout
+    }
+
+    private(set) var query = ""
+    private(set) var currentPage: SearchPage?
+    private var searchMatches: [AppsMenuApplication]?
+    private var applications: [AppsMenuApplication]?
+    private var notice: String?
+
+    func replace(applications: [AppsMenuApplication]?, notice: String?) {
+        self.applications = applications
+        self.notice = notice
         searchMatches = nil
     }
 
@@ -191,12 +204,11 @@ final class AppsCatalogPresentation {
 
     func clearSearch() {
         searchMatches = nil
-        page = nil
+        currentPage = nil
     }
 
-    func search(in geometry: AppsCatalogGeometry) -> SearchPage {
-        if let page, page.width == geometry.width, searchMatches != nil { return page }
-        let applications = snapshot?.all
+    func page(in geometry: AppsCatalogGeometry) -> SearchPage {
+        if let page = currentPage, page.width == geometry.width, searchMatches != nil { return page }
         let rows = searchMatches ?? applications?.filter { $0.name.localizedStandardContains(query) } ?? []
         searchMatches = rows
         let status: String?
@@ -215,7 +227,7 @@ final class AppsCatalogPresentation {
         let height = status == nil ? top + CGFloat(items.count) * AppsCatalogGeometry.rowPitch : 42 + offset
         let next = SearchPage(rows: rows, notice: visibleNotice, status: status, width: geometry.width,
                               layout: AppsAlphabeticalLayout(items: items, height: height + 12))
-        page = next
+        currentPage = next
         return next
     }
 }

@@ -29,9 +29,7 @@ import Synchronization
 
     private let hasPermission: () -> Bool
     private let makeTap: TapFactory
-    private let enableTap: (CFMachPort, Bool) -> Void
-    private let isTapEnabled: (CFMachPort) -> Bool
-    private let readTaps: @MainActor () -> [CGEventTapInformation]?
+    private let verification: ShortcutTapVerification
     private let readInput: () -> ShortcutRecognizer
     private let onShortcut: () -> Void
     var onInterruption: ((State) -> Void)?
@@ -47,15 +45,13 @@ import Synchronization
         makeTap: @escaping TapFactory = unsafe CGEvent.tapCreate,
         enableTap: @escaping (CFMachPort, Bool) -> Void = CGEvent.tapEnable,
         isTapEnabled: @escaping (CFMachPort) -> Bool = CGEvent.tapIsEnabled,
-        readTaps: @escaping @MainActor () -> [CGEventTapInformation]? = KeyboardMonitor.installedTaps,
+        readTaps: @escaping @MainActor () -> [CGEventTapInformation]? = ShortcutTapVerification.installedTaps,
         readInput: @escaping () -> ShortcutRecognizer = { .init() },
         onShortcut: @escaping () -> Void
     ) {
         self.hasPermission = hasPermission
         unsafe self.makeTap = makeTap
-        self.enableTap = enableTap
-        self.isTapEnabled = isTapEnabled
-        self.readTaps = readTaps
+        verification = ShortcutTapVerification(enableTap: enableTap, isTapEnabled: isTapEnabled, readTaps: readTaps)
         self.readInput = readInput
         self.onShortcut = onShortcut
     }
@@ -69,9 +65,9 @@ import Synchronization
             stop()
             return .permissionRequired
         }
-        if let tap, CFMachPortIsValid(tap), isTapEnabled(tap) { return .running }
+        if let tap, CFMachPortIsValid(tap), verification.isTapEnabled(tap) { return .running }
         stop()
-        guard let existingTaps = readTaps() else { return .unavailable }
+        guard let existingTaps = verification.readTaps() else { return .unavailable }
         let existingIDs = Set(existingTaps.map(\.eventTapID))
         let events: [CGEventType] = [
             .flagsChanged, .keyDown, .keyUp, .leftMouseDown, .leftMouseUp,
@@ -97,7 +93,7 @@ import Synchronization
         guard let tap = created else { return .unavailable }
         self.tap = tap
         callbackContext = context
-        let installedMask = installedMask(of: tap, excluding: existingIDs)
+        let installedMask = verification.installedMask(of: tap, excluding: existingIDs)
         guard let installedMask, installedMask & mask == mask,
               let source = CFMachPortCreateRunLoopSource(nil, tap, 0) else {
             stop()
@@ -147,7 +143,7 @@ import Synchronization
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == generation, let tap = self.tap,
                       self.checkPermission() else { return }
-                guard CFMachPortIsValid(tap), self.isTapEnabled(tap) else {
+                guard CFMachPortIsValid(tap), self.verification.isTapEnabled(tap) else {
                     self.recover(tap)
                     return
                 }
@@ -169,11 +165,11 @@ import Synchronization
             stopForInterruption(.unavailable)
             return
         }
-        guard !isTapEnabled(tap) else { return }
+        guard !verification.isTapEnabled(tap) else { return }
         generation &+= 1
         shortcut = ShortcutRecognizer()
-        enableTap(tap, true)
-        guard CFMachPortIsValid(tap), isTapEnabled(tap) else {
+        verification.enableTap(tap, true)
+        guard CFMachPortIsValid(tap), verification.isTapEnabled(tap) else {
             stopForInterruption(.unavailable)
             return
         }
@@ -186,7 +182,19 @@ import Synchronization
         shortcut.markInputSample(startedAt: startedAt, completedAt: DispatchTime.now().uptimeNanoseconds)
     }
 
-    private func installedMask(of tap: CFMachPort, excluding existingIDs: Set<UInt32>) -> CGEventMask? {
+    private func stopForInterruption(_ state: State) {
+        stop()
+        onInterruption?(state)
+    }
+}
+
+@MainActor
+private struct ShortcutTapVerification {
+    let enableTap: (CFMachPort, Bool) -> Void
+    let isTapEnabled: (CFMachPort) -> Bool
+    let readTaps: @MainActor () -> [CGEventTapInformation]?
+
+    func installedMask(of tap: CFMachPort, excluding existingIDs: Set<UInt32>) -> CGEventMask? {
         guard CFMachPortIsValid(tap) else { return nil }
         if isTapEnabled(tap) { enableTap(tap, false) }
         guard !isTapEnabled(tap), let disabled = matchingTaps(excluding: existingIDs),
@@ -210,7 +218,7 @@ import Synchronization
         }
     }
 
-    private static func installedTaps() -> [CGEventTapInformation]? {
+    static func installedTaps() -> [CGEventTapInformation]? {
         var count: UInt32 = 0
         guard unsafe CGGetEventTapList(0, nil, &count) == .success else { return nil }
         for _ in 0..<3 {
@@ -221,11 +229,6 @@ import Synchronization
             if count < capacity { return Array(taps.prefix(Int(count))) }
         }
         return nil
-    }
-
-    private func stopForInterruption(_ state: State) {
-        stop()
-        onInterruption?(state)
     }
 }
 

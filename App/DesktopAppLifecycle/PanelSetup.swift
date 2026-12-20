@@ -8,9 +8,7 @@ extension PanelCoordinator {
                                  backing: .buffered, defer: false)
         }
     ) -> Bool {
-        let fallback = fixedUnitDisplayUUID == nil ? screenProvider().first ?? mainScreenProvider()
-            : mainScreenProvider() ?? screenProvider().first
-        guard let screen = resolvedPinnedScreen() ?? fallback else { return false }
+        guard let screen = placement.initialScreen() else { return false }
         let frame = TaskbarMetrics.panelFrame(on: screen.frame)
         let panel = makeDockPanel(frame)
         configurePanel(panel, backgroundColor: .clear)
@@ -46,8 +44,12 @@ extension PanelCoordinator {
         dockPanel?.orderFrontRegardless()
     }
 
-    func orderDockSurfaceOut() {
+    func dismissInteractions() {
         taskbarView?.taskbarContent.prepareForHiding()
+    }
+
+    func orderDockSurfaceOut() {
+        dismissInteractions()
         dockPanel?.orderOut(nil)
     }
 
@@ -56,7 +58,7 @@ extension PanelCoordinator {
         dock.layoutIfNeeded()
         relayout()
         dockContentHost?.layoutContent()
-        applyPanelVisibility()
+        presentation.applyPanelVisibility()
     }
 
     func configurePanel(_ panel: NSPanel, backgroundColor: NSColor) {

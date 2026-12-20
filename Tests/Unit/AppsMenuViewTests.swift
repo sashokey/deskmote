@@ -5,20 +5,45 @@ import XCTest
 
 @MainActor
 final class AppsMenuViewTests: XCTestCase {
+    func testFooterLayoutClampsScrollAndKeepsFileManagerOutsideTheDocument() {
+        let apps = (0..<12).map { AppsRunningFooter.Key.application(String($0)) }
+        let layout = AppsRunningFooterLayout(bounds: CGRect(x: 0, y: 0, width: 642, height: 65))
+        let overflow = layout.geometry(for: [.fileManager] + apps, preferredClipOriginX: 1000)
+        XCTAssertEqual(overflow.clipOriginX, 64)
+        XCTAssertEqual(overflow.scrollFrame.width, 488)
+        XCTAssertEqual(overflow.buttonFrames[.fileManager]?.maxX, overflow.scrollFrame.minX)
+        XCTAssertEqual(overflow.buttonFrames[apps[0]]?.minX, 0)
+        let shrunk = layout.geometry(for: [.fileManager, apps[0]], preferredClipOriginX: overflow.clipOriginX)
+        XCTAssertEqual(shrunk.clipOriginX, 0)
+        XCTAssertEqual(shrunk.documentFrame.width, 46)
+    }
+
+    func testSearchRecomputesSameQueryAndWidthWhenCatalogURLChanges() {
+        let catalog = AppsCatalogPresentation()
+        let geometry = AppsCatalogGeometry(width: 642)
+        let first = AppsMenuApplication(id: "editor", name: "Editor", url: URL(fileURLWithPath: "/one.app"), category: "other")
+        let second = AppsMenuApplication(id: "editor", name: "Editor", url: URL(fileURLWithPath: "/two.app"), category: "other")
+        catalog.replace(with: .init(installed: [first], all: [first], allUnavailable: false))
+        catalog.search.setQuery("edi")
+        XCTAssertEqual(catalog.search.page(in: geometry).rows, [first])
+        catalog.replace(with: .init(installed: [second], all: [second], allUnavailable: false))
+        XCTAssertEqual(catalog.search.page(in: geometry).rows, [second])
+    }
+
     func testRetainedReorderCannotMoveANewFolderWithTheOriginalPinID() async throws {
         let fixture = try makeCatalog()
         defer { fixture.cleanUp() }
         let snapshot = await fixture.store.loadCatalog()
-        for app in snapshot.installed { fixture.store.pin(app) }
-        let id = fixture.store.pins[0].id
+        for app in snapshot.installed { fixture.store.pinboard.pin(app) }
+        let id = fixture.store.pinboard.pins[0].id
         let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
             frame: CGRect(x: 0, y: 0, width: 642, height: 676), store: fixture.store, reduceMotion: { true }) {}
         view.prepareForPresentation(size: view.frame.size)
         let tile = try XCTUnwrap(viewWithIdentifier("pin-\(id)", in: view) as? NSButton)
         let move = try runningMenuItem("Move Later", on: tile)
-        _ = fixture.store.createFolder(from: id)
+        _ = fixture.store.pinboard.createFolder(from: id)
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(move.action), to: move.target, from: move))
-        XCTAssertEqual(fixture.store.pins.first?.id, id)
+        XCTAssertEqual(fixture.store.pinboard.pins.first?.id, id)
     }
 
     private final class FocusView: NSView {
@@ -139,16 +164,16 @@ final class AppsMenuViewTests: XCTestCase {
         let second = try XCTUnwrap(catalog.installed.first { $0.name == "Second" })
         func pinMissing(_ id: String) {
             let url = first.url.deletingLastPathComponent().appendingPathComponent(id + ".app")
-            store.pin(.init(id: id, name: id, url: url, category: "other"))
+            store.pinboard.pin(.init(id: id, name: id, url: url, category: "other"))
         }
         pinMissing("before")
-        store.pin(first)
+        store.pinboard.pin(first)
         pinMissing("between")
-        store.pin(second)
+        store.pinboard.pin(second)
         pinMissing("after")
-        let firstID = store.pins[1].id
-        let folderID = try XCTUnwrap(store.createFolder(from: store.pins[3].id))
-        let original = store.pins
+        let firstID = store.pinboard.pins[1].id
+        let folderID = try XCTUnwrap(store.pinboard.createFolder(from: store.pinboard.pins[3].id))
+        let original = store.pinboard.pins
         let frame = CGRect(x: 0, y: 0, width: 642, height: 676)
         let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
                                 frame: frame, store: store, reduceMotion: { true }) {}
@@ -165,10 +190,10 @@ final class AppsMenuViewTests: XCTestCase {
         XCTAssertNil(try menu(folderID).item(withTitle: "Move Later"))
         try choose("Move Earlier", in: menu(folderID))
         XCTAssertLessThan(try tile(folderID).frame.minX, try tile(firstID).frame.minX)
-        XCTAssertEqual(store.pins.flatMap(\.applicationIDs), ["before", second.id, "between", first.id, "after"])
+        XCTAssertEqual(store.pinboard.pins.flatMap(\.applicationIDs), ["before", second.id, "between", first.id, "after"])
         try choose("Move Later", in: menu(folderID))
         XCTAssertLessThan(try tile(firstID).frame.minX, try tile(folderID).frame.minX)
-        XCTAssertEqual(store.pins, original)
+        XCTAssertEqual(store.pinboard.pins, original)
     }
 
     func testDraggedPinsKeepMissingSlotsAndMatchThePreview() async throws {
@@ -178,27 +203,27 @@ final class AppsMenuViewTests: XCTestCase {
         let snapshot = await store.loadCatalog()
         let first = try XCTUnwrap(snapshot.installed.first)
         let last = try XCTUnwrap(snapshot.installed.last)
-        store.pin(first)
-        store.pin(.init(id: "missing", name: "Missing", url: first.url.appendingPathExtension("disabled"), category: "other"))
-        store.pin(last)
+        store.pinboard.pin(first)
+        store.pinboard.pin(.init(id: "missing", name: "Missing", url: first.url.appendingPathExtension("disabled"), category: "other"))
+        store.pinboard.pin(last)
         let catalog = AppsCatalogPresentation()
         catalog.replace(with: snapshot)
         let pins = AppsPinnedItems(store: store, catalog: catalog, commands: AppsMenuCommands(factory: TaskbarNativeMenuFactory.actionItem))
-        let original = store.pins
+        let original = store.pinboard.pins
         let drag = try XCTUnwrap(pins.beginDrag(original[2].id, frames: [original[0].id: .zero, original[2].id: .zero]))
         pins.finishDrag(drag, drop: .insert(beside: original[0].id, after: true))
-        XCTAssertEqual(store.pins, original)
+        XCTAssertEqual(store.pinboard.pins, original)
         let drop = AppsPinnedItems.Drop.insert(beside: original[0].id, after: false)
-        XCTAssertEqual(pins.preview(drag, drop: drop), [original[2].id, original[0].id])
+        XCTAssertEqual(drag.preview(drop: drop), [original[2].id, original[0].id])
         pins.finishDrag(drag, drop: drop)
-        XCTAssertEqual(store.pins, [original[2], original[1], original[0]])
+        XCTAssertEqual(store.pinboard.pins, [original[2], original[1], original[0]])
     }
 
     func testDraggingPinnedTilePersistsItsNewPositionWithoutLaunchingIt() async throws {
         let fixture = try makeCatalog(names: ["One", "Three", "Two"])
         defer { fixture.cleanUp() }
-        fixture.store.installedApplications().forEach(fixture.store.pin)
-        let original = fixture.store.pins.map(\.id)
+        fixture.store.installedApplications().forEach(fixture.store.pinboard.pin)
+        let original = fixture.store.pinboard.pins.map(\.id)
         let frame = CGRect(x: 0, y: 0, width: 642, height: 676)
         let panel = PointerPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
@@ -224,7 +249,7 @@ final class AppsMenuViewTests: XCTestCase {
         XCTAssertNil(destination.layer?.animation(forKey: "apps-pin-shift"))
         source.mouseUp(with: up)
         _ = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true)
-        XCTAssertEqual(fixture.store.pins.map(\.id), [original[1], original[2], original[0]])
+        XCTAssertEqual(fixture.store.pinboard.pins.map(\.id), [original[1], original[2], original[0]])
     }
 
     func testDroppingPinnedAppOnIconCreatesFolderAndDroppingOnFolderAddsApp() async throws {
@@ -234,8 +259,8 @@ final class AppsMenuViewTests: XCTestCase {
         let applications = try ["One", "Two", "Three", "Four"].map { name in
             try XCTUnwrap(catalog.first { $0.name == name })
         }
-        applications.forEach(fixture.store.pin)
-        let original = fixture.store.pins
+        applications.forEach(fixture.store.pinboard.pin)
+        let original = fixture.store.pinboard.pins
         let frame = CGRect(x: 0, y: 0, width: 642, height: 676)
         let panel = PointerPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
@@ -267,19 +292,19 @@ final class AppsMenuViewTests: XCTestCase {
         }
 
         try drop(original[0].id, on: original[2].id)
-        XCTAssertEqual(fixture.store.pins.map(\.id), [original[1].id, original[2].id, original[3].id])
-        XCTAssertEqual(fixture.store.pins[1].applicationIDs, [applications[2].id, applications[0].id])
-        XCTAssertEqual(fixture.store.pins[1].name, "")
+        XCTAssertEqual(fixture.store.pinboard.pins.map(\.id), [original[1].id, original[2].id, original[3].id])
+        XCTAssertEqual(fixture.store.pinboard.pins[1].applicationIDs, [applications[2].id, applications[0].id])
+        XCTAssertEqual(fixture.store.pinboard.pins[1].name, "")
         try drop(original[3].id, on: original[2].id)
-        XCTAssertEqual(fixture.store.pins.map(\.id), [original[1].id, original[2].id])
-        XCTAssertEqual(fixture.store.pins[1].applicationIDs, [applications[2].id, applications[0].id, applications[3].id])
-        XCTAssertEqual(makeAppsFixtureStore(defaults: fixture.defaults).pins, fixture.store.pins)
+        XCTAssertEqual(fixture.store.pinboard.pins.map(\.id), [original[1].id, original[2].id])
+        XCTAssertEqual(fixture.store.pinboard.pins[1].applicationIDs, [applications[2].id, applications[0].id, applications[3].id])
+        XCTAssertEqual(makeAppsFixtureStore(defaults: fixture.defaults).pinboard.pins, fixture.store.pinboard.pins)
     }
 
     func testDraggingPinnedTileSlidesItsNeighborIntoTheVacatedSlot() async throws {
         let fixture = try makeCatalog(names: ["One", "Three", "Two"])
         defer { fixture.cleanUp() }
-        fixture.store.installedApplications().forEach(fixture.store.pin)
+        fixture.store.installedApplications().forEach(fixture.store.pinboard.pin)
         let frame = CGRect(x: 0, y: 0, width: 642, height: 676)
         let panel = PointerPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
@@ -317,8 +342,8 @@ final class AppsMenuViewTests: XCTestCase {
     func testDraggingPinnedTileOverAClippedSlotCancelsReorder() async throws {
         let fixture = try makeCatalog(names: (0..<12).map { "App " + String(("00" + String($0)).suffix(2)) })
         defer { fixture.cleanUp() }
-        fixture.store.installedApplications().forEach(fixture.store.pin)
-        let order = fixture.store.pins.map(\.id)
+        fixture.store.installedApplications().forEach(fixture.store.pinboard.pin)
+        let order = fixture.store.pinboard.pins.map(\.id)
         let frame = CGRect(x: 0, y: 0, width: 642, height: 676)
         let panel = PointerPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
@@ -344,7 +369,7 @@ final class AppsMenuViewTests: XCTestCase {
         source.mouseDown(with: try event(.leftMouseDown, start))
         source.mouseDragged(with: try event(.leftMouseDragged, end))
         source.mouseUp(with: try event(.leftMouseUp, end))
-        XCTAssertEqual(fixture.store.pins.map(\.id), order)
+        XCTAssertEqual(fixture.store.pinboard.pins.map(\.id), order)
     }
 
     func testAppSelectionDismissesBeforeForegroundRequest() async throws {
@@ -352,7 +377,7 @@ final class AppsMenuViewTests: XCTestCase {
         running.identifier = "test.apps.0"
         running.location = nil
         var opened: [URL] = []
-        var intents: [AppsMenuStore.OpenIntent] = []
+        var intents: [AppsLauncher.OpenIntent] = []
         var effects: [String] = []
         let fixture = try makeCatalog(runningApplications: [running], openApplication: { url, intent in
             opened.append(url)
@@ -363,11 +388,11 @@ final class AppsMenuViewTests: XCTestCase {
         let applications = fixture.store.installedApplications()
         let viewer = try XCTUnwrap(applications.first { $0.id == running.identifier })
         let calculator = try XCTUnwrap(applications.first { $0.id == "test.apps.1" })
-        fixture.store.pin(viewer)
-        fixture.store.pin(calculator)
-        let pin = try XCTUnwrap(fixture.store.pins.first { $0.applicationIDs == [viewer.id] })
-        let folder = try XCTUnwrap(fixture.store.createFolder(from: XCTUnwrap(fixture.store.pins.last?.id)))
-        fixture.store.renameFolder(folder, to: "Tools")
+        fixture.store.pinboard.pin(viewer)
+        fixture.store.pinboard.pin(calculator)
+        let pin = try XCTUnwrap(fixture.store.pinboard.pins.first { $0.applicationIDs == [viewer.id] })
+        let folder = try XCTUnwrap(fixture.store.pinboard.createFolder(from: XCTUnwrap(fixture.store.pinboard.pins.last?.id)))
+        fixture.store.pinboard.renameFolder(folder, to: "Tools")
         var dismissals = 0
         let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem, frame: CGRect(x: 0, y: 0, width: 642, height: 676), store: fixture.store,
                                 reduceMotion: { true }) { dismissals += 1; effects.append("dismiss") }
@@ -864,9 +889,9 @@ final class AppsMenuViewTests: XCTestCase {
         view.prepareForPresentation(size: NSSize(width: 620, height: 676))
         XCTAssertEqual(footer.convert(a.bounds, from: a).midX, 287, accuracy: 0.01)
 
-        fixture.store.pin(fixture.finder)
-        let folderID = try XCTUnwrap(fixture.store.createFolder(from: XCTUnwrap(fixture.store.pins.last?.id)))
-        fixture.store.renameFolder(folderID, to: "Footer Fixture Folder")
+        fixture.store.pinboard.pin(fixture.finder)
+        let folderID = try XCTUnwrap(fixture.store.pinboard.createFolder(from: XCTUnwrap(fixture.store.pinboard.pins.last?.id)))
+        fixture.store.pinboard.renameFolder(folderID, to: "Footer Fixture Folder")
         view.prepareForPresentation(size: view.frame.size)
         view.presentedOpeningFinished()
         try await waitForButton("Footer Fixture Folder", in: view)
@@ -921,6 +946,69 @@ final class AppsMenuViewTests: XCTestCase {
         XCTAssertTrue(button(manager.name, in: view) === fixed)
     }
 
+    func testFixedManagerRejectsRetainedProcessCommandsWithoutChangingItsLaunchBinding() throws {
+        let original = RunningFixture()
+        original.identifier = "test.manager"
+        original.name = "Manager"
+        let manager = AppsMenuApplication(id: original.identifier, name: original.name,
+            url: try XCTUnwrap(original.location), category: "utilities")
+        let replacement = RunningFixture()
+        replacement.identifier = original.identifier
+        replacement.pid = original.pid + 1
+        var running = [original]
+        let store = makeAppsFixtureStore(applicationDirectories: [], runningApplicationSnapshot: { running },
+                                         systemFileManager: manager)
+        let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
+            frame: CGRect(x: 0, y: 0, width: 430, height: 676), store: store, reduceMotion: { true }) {}
+        let tile = try XCTUnwrap(button(original.name, in: view) as? AppsMenuButton)
+        let revision = tile.catalogBindingRevision
+        for other in [[replacement], []] {
+            let stale = try runningMenuItem("Hide", on: tile)
+            running = other
+            view.refreshRunningApps()
+            running = [original]
+            view.refreshRunningApps()
+            XCTAssertTrue(button(original.name, in: view) === tile)
+            XCTAssertEqual(tile.catalogBindingRevision, revision)
+            XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(stale.action), to: stale.target, from: stale))
+            XCTAssertEqual(original.hideRequests, 0)
+        }
+        let current = try runningMenuItem("Hide", on: tile)
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(current.action), to: current.target, from: current))
+        XCTAssertEqual(original.hideRequests, 1)
+    }
+
+    func testRetainedHideStaysInvalidAfterScrolledTileRebindsBackToOriginalProcess() throws {
+        var running = makeRunningFixtures(count: 12)
+        let original = running[3]
+        let replacement = RunningFixture()
+        replacement.identifier = original.identifier
+        replacement.pid = original.pid
+        replacement.location = nil
+        let store = makeAppsFixtureStore(runningApplicationSnapshot: { running })
+        let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
+            frame: CGRect(x: 0, y: 0, width: 430, height: 676), store: store, reduceMotion: { true }) {}
+        let tile = try XCTUnwrap(button(original.name, in: view))
+        let scroll = try XCTUnwrap(tile.enclosingScrollView)
+        scroll.contentView.scroll(to: CGPoint(x: 60, y: 0))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        let stale = try runningMenuItem("Hide", on: tile)
+
+        running[3] = replacement
+        view.refreshRunningApps()
+        XCTAssertTrue(button(replacement.name, in: view) === tile)
+        running[3] = original
+        view.refreshRunningApps()
+        XCTAssertTrue(button(original.name, in: view) === tile)
+        XCTAssertEqual(scroll.contentView.bounds.minX, 60)
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(stale.action), to: stale.target, from: stale))
+        XCTAssertEqual(original.hideRequests, 0)
+        XCTAssertEqual(replacement.hideRequests, 0)
+        let current = try runningMenuItem("Hide", on: tile)
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(current.action), to: current.target, from: current))
+        XCTAssertEqual(original.hideRequests, 1)
+    }
+
     func testRunningFooterRebindsDuplicateToCurrentProcess() throws {
         let first = RunningFixture()
         first.name = "First copy"
@@ -968,9 +1056,9 @@ final class AppsMenuViewTests: XCTestCase {
         let fixture = try makeCatalog()
         defer { fixture.cleanUp() }
         let catalog = await fixture.store.loadCatalog()
-        for app in catalog.installed { fixture.store.pin(app) }
-        _ = fixture.store.createFolder(from: fixture.store.pins[1].id)
-        let original = fixture.store.pins
+        for app in catalog.installed { fixture.store.pinboard.pin(app) }
+        _ = fixture.store.pinboard.createFolder(from: fixture.store.pinboard.pins[1].id)
+        let original = fixture.store.pinboard.pins
         let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
             frame: CGRect(x: 0, y: 0, width: 642, height: 676), store: fixture.store, reduceMotion: { true }) {}
         view.prepareForPresentation(size: view.frame.size)
@@ -980,11 +1068,11 @@ final class AppsMenuViewTests: XCTestCase {
         view.stopMenuActions()
         let first = unpins[0]
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(first.action), to: first.target, from: first))
-        XCTAssertEqual(fixture.store.pins, original)
+        XCTAssertEqual(fixture.store.pinboard.pins, original)
         view.prepareForPresentation(size: view.frame.size)
         let second = unpins[1]
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(second.action), to: second.target, from: second))
-        XCTAssertEqual(fixture.store.pins, original)
+        XCTAssertEqual(fixture.store.pinboard.pins, original)
     }
 
     func testStaleFooterMenuCannotQuitReplacement() throws {
@@ -1328,9 +1416,9 @@ final class AppsMenuViewTests: XCTestCase {
             let search = try XCTUnwrap(descendants(of: fixture.view, as: NSSearchField.self).first)
             let searchEditor = try XCTUnwrap(search.currentEditor())
             if scenario == "rename" {
-                fixture.store.pin(try XCTUnwrap(fixture.store.systemFileManager))
-                let folder = try XCTUnwrap(fixture.store.createFolder(from: XCTUnwrap(fixture.store.pins.last?.id)))
-                fixture.store.renameFolder(folder, to: "Quit Fixture Folder")
+                fixture.store.pinboard.pin(try XCTUnwrap(fixture.store.systemFileManager))
+                let folder = try XCTUnwrap(fixture.store.pinboard.createFolder(from: XCTUnwrap(fixture.store.pinboard.pins.last?.id)))
+                fixture.store.pinboard.renameFolder(folder, to: "Quit Fixture Folder")
                 fixture.view.prepareForPresentation(size: fixture.view.frame.size)
                 fixture.view.presentedOpeningFinished()
                 try await waitForButton("Quit Fixture Folder", in: fixture.view)
@@ -1503,7 +1591,7 @@ final class AppsMenuViewTests: XCTestCase {
             url: try XCTUnwrap(manager.location), category: "utilities")
         var runningApplications = [other, manager]
         var opened: [URL] = []
-        var intents: [AppsMenuStore.OpenIntent] = []
+        var intents: [AppsLauncher.OpenIntent] = []
         let store = makeAppsFixtureStore(defaults: defaults, applicationDirectories: [],
                                   runningApplicationSnapshot: { runningApplications },
                                   systemFileManager: application, openApplication: { url, intent in
@@ -1533,7 +1621,7 @@ final class AppsMenuViewTests: XCTestCase {
         app.location = URL(fileURLWithPath: "/nonexistent/DeskMote Test Fixture.app")
         var dismissed = false
         var opened: [URL] = []
-        var intents: [AppsMenuStore.OpenIntent] = []
+        var intents: [AppsLauncher.OpenIntent] = []
         let store = makeAppsFixtureStore(applicationDirectories: [], runningApplicationSnapshot: { [app] },
                                   openApplication: { url, intent in
             opened.append(url)
@@ -1594,7 +1682,7 @@ final class AppsMenuViewTests: XCTestCase {
         let finderIcon = try XCTUnwrap(NSImage(contentsOfFile: "/System/Library/CoreServices/Finder.app/Contents/Resources/Finder.icns"))
         let fixture = try makeCatalog(names: ["Pinned Fixture"], runningApplications: [app], readIcon: { _ in finderIcon })
         defer { fixture.cleanUp() }
-        fixture.store.installedApplications().forEach(fixture.store.pin)
+        fixture.store.installedApplications().forEach(fixture.store.pinboard.pin)
         let frame = CGRect(x: 0, y: 0, width: 642, height: 676)
         let panel = PointerPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
@@ -1721,7 +1809,7 @@ final class AppsMenuViewTests: XCTestCase {
         ]
         let modes: [(mode: AppsMenuCatalogMode, title: String)] = [(.list, "List"), (.grid, "Grid"), (.category, "Category")]
         for (appearance, scale, width) in configurations {
-            fixture.store.catalogMode = .list
+            fixture.store.preferences.catalogMode = .list
             let frame = CGRect(x: 0, y: 0, width: width, height: 676)
             let panel = PointerPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
             panel.isReleasedWhenClosed = false
@@ -1894,7 +1982,7 @@ final class AppsMenuViewTests: XCTestCase {
         let names = (0..<30).map { "Test App " + String(("00" + String($0)).suffix(2)) }
         let fixture = try makeCatalog(names: names)
         defer { fixture.cleanUp() }
-        fixture.store.installedApplications().suffix(16).forEach(fixture.store.pin)
+        fixture.store.installedApplications().suffix(16).forEach(fixture.store.pinboard.pin)
         let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem, frame: CGRect(x: 0, y: 0, width: 642, height: 676), store: fixture.store) {}
         let name = names[0]
         try await waitForButton(name, in: view)
@@ -1912,10 +2000,10 @@ final class AppsMenuViewTests: XCTestCase {
         let pin = try XCTUnwrap(menu.items.first { $0.title == "Pin" })
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(pin.action), to: pin.target, from: pin))
         let deadline = ContinuousClock.now + .seconds(1)
-        while fixture.store.pins.count < 17, ContinuousClock.now < deadline {
+        while fixture.store.pinboard.pins.count < 17, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
-        XCTAssertEqual(fixture.store.pins.count, 17)
+        XCTAssertEqual(fixture.store.pinboard.pins.count, 17)
         let allRow = descendants(of: view, as: NSButton.self).first {
             $0.title == name && $0.identifier?.rawValue.hasPrefix("catalog-app-") == true
         }
@@ -1936,7 +2024,7 @@ final class AppsMenuViewTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertEqual(view.preparedViewModes, expected)
-        XCTAssertEqual(fixture.store.catalogMode, .list)
+        XCTAssertEqual(fixture.store.preferences.catalogMode, .list)
         XCTAssertTrue(button("Test App 000", in: view) === listRow)
         XCTAssertNil(button("Test App 179", in: view))
     }
@@ -2002,7 +2090,7 @@ final class AppsMenuViewTests: XCTestCase {
                 let control = try modePopup(in: view)
                 let start = ContinuousClock.now
                 try selectMode(mode, in: control)
-                XCTAssertEqual(fixture.store.catalogMode, mode)
+                XCTAssertEqual(fixture.store.preferences.catalogMode, mode)
                 view.layoutSubtreeIfNeeded()
                 let duration = start.duration(to: .now).components
                 XCTAssertEqual(try modePopup(in: view).titleOfSelectedItem, selected)
@@ -2025,8 +2113,8 @@ final class AppsMenuViewTests: XCTestCase {
         let apps = fixture.store.installedApplications()
         let first = try XCTUnwrap(apps.first { $0.name == names[0] })
         let last = try XCTUnwrap(apps.first { $0.name == names[89] })
-        fixture.store.pin(first)
-        let pin = try XCTUnwrap(fixture.store.pins.first)
+        fixture.store.pinboard.pin(first)
+        let pin = try XCTUnwrap(fixture.store.pinboard.pins.first)
         let frame = CGRect(x: 0, y: 0, width: 642, height: 676)
         let panel = PointerPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: true)
         panel.isReleasedWhenClosed = false
@@ -2104,7 +2192,7 @@ final class AppsMenuViewTests: XCTestCase {
 
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(stalePin.action), to: stalePin.target, from: stalePin))
         await Task.yield()
-        XCTAssertTrue(fixture.store.pins.isEmpty)
+        XCTAssertTrue(fixture.store.pinboard.pins.isEmpty)
         let revealedPosition = clip.bounds.origin
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(current.action), to: current.target, from: current))
         XCTAssertEqual(opened, [application.url])
@@ -2115,8 +2203,8 @@ final class AppsMenuViewTests: XCTestCase {
         let currentPin = try runningMenuItem("Pin", on: reopenedRow)
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(currentPin.action), to: currentPin.target, from: currentPin))
         let pinDeadline = ContinuousClock.now + .seconds(1)
-        while fixture.store.pins.isEmpty, ContinuousClock.now < pinDeadline { await Task.yield() }
-        XCTAssertEqual(fixture.store.pins.first?.applicationIDs, [application.id])
+        while fixture.store.pinboard.pins.isEmpty, ContinuousClock.now < pinDeadline { await Task.yield() }
+        XCTAssertEqual(fixture.store.pinboard.pins.first?.applicationIDs, [application.id])
     }
 
     private func catalogButton(_ id: String, in view: NSView) -> NSButton? {
@@ -2298,7 +2386,7 @@ final class AppsMenuViewTests: XCTestCase {
         let names = (0..<20).map { "Test App " + String(("00" + String($0)).suffix(2)) }
         let fixture = try makeCatalog(names: names)
         defer { fixture.cleanUp() }
-        fixture.store.installedApplications().prefix(16).forEach(fixture.store.pin)
+        fixture.store.installedApplications().prefix(16).forEach(fixture.store.pinboard.pin)
         let frame = CGRect(x: 0, y: 0, width: 642, height: 676)
         let panel = NSPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
@@ -2354,7 +2442,7 @@ final class AppsMenuViewTests: XCTestCase {
         XCTAssertEqual(pin.duration, 0.35, accuracy: 0.001)
         XCTAssertNil(tile.parentView?.layer?.animation(forKey: "apps-catalog-fade"))
         try choose("Unpin", from: tile)
-        XCTAssertTrue(fixture.store.pins.isEmpty)
+        XCTAssertTrue(fixture.store.pinboard.pins.isEmpty)
         XCTAssertFalse(tile.isEnabled)
         let unpin = try XCTUnwrap(tile.layer?.animation(forKey: "apps-pin-fade"))
         XCTAssertEqual(unpin.duration, 0.13, accuracy: 0.001)
@@ -2384,13 +2472,13 @@ final class AppsMenuViewTests: XCTestCase {
     func testPreparedAppsMenuUsesModeChangedBeforeFirstPresentation() async throws {
         let fixture = try makeCatalog()
         defer { fixture.cleanUp() }
-        fixture.store.catalogMode = .list
+        fixture.store.preferences.catalogMode = .list
         let frame = CGRect(x: 0, y: 0, width: 642, height: 676)
         let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem, frame: frame, store: fixture.store) {}
         try await waitForButton("Calculator", in: view)
         XCTAssertEqual(try modePopup(in: view).titleOfSelectedItem, "List")
 
-        fixture.store.catalogMode = .grid
+        fixture.store.preferences.catalogMode = .grid
         view.prepareForPresentation(size: frame.size)
         XCTAssertEqual(try modePopup(in: view).titleOfSelectedItem, "Grid")
     }
@@ -2419,7 +2507,7 @@ final class AppsMenuViewTests: XCTestCase {
         let before = view.catalogClipReconciliationCount
         #endif
         try selectMode(.grid, in: list)
-        XCTAssertEqual(fixture.store.catalogMode, .grid)
+        XCTAssertEqual(fixture.store.preferences.catalogMode, .grid)
         XCTAssertEqual(fixture.defaults.string(forKey: "deskmote.appsMenu.catalogMode"), "grid")
         #if DESKMOTE_APPS_TEST_HOOKS
         XCTAssertEqual(view.catalogClipReconciliationCount - before, 1)
@@ -2446,8 +2534,8 @@ final class AppsMenuViewTests: XCTestCase {
         try selectMode(.list, in: grid)
         XCTAssertTrue(originalRow === button("Café Viewer", in: view))
 
-        fixture.store.pin(try XCTUnwrap(fixture.store.installedApplications().first))
-        let pins = fixture.store.pins
+        fixture.store.pinboard.pin(try XCTUnwrap(fixture.store.installedApplications().first))
+        let pins = fixture.store.pinboard.pins
         try selectMode(.grid, in: modePopup(in: view))
         XCTAssertTrue(descendants(of: view, as: NSButton.self).contains {
             $0.identifier?.rawValue.hasPrefix("pin-") == true
@@ -2461,11 +2549,11 @@ final class AppsMenuViewTests: XCTestCase {
         try selectMode(.category, in: modePopup(in: view))
         XCTAssertNil(viewWithIdentifier("category-back", in: view))
         XCTAssertNotNil(button("Other", in: view))
-        XCTAssertEqual(fixture.store.catalogMode, .category)
+        XCTAssertEqual(fixture.store.preferences.catalogMode, .category)
         #if DESKMOTE_APPS_TEST_HOOKS
         XCTAssertEqual(view.catalogClipReconciliationCount - beforeCategory, 1)
         #endif
-        XCTAssertEqual(fixture.store.pins, pins)
+        XCTAssertEqual(fixture.store.pinboard.pins, pins)
         XCTAssertTrue(launched.isEmpty)
     }
 
@@ -2493,23 +2581,23 @@ final class AppsMenuViewTests: XCTestCase {
         let beforeReplay = view.catalogClipReconciliationCount
         #endif
         try replayMode(old)
-        XCTAssertEqual(fixture.store.catalogMode, .list)
+        XCTAssertEqual(fixture.store.preferences.catalogMode, .list)
         XCTAssertEqual(fixture.defaults.string(forKey: "deskmote.appsMenu.catalogMode"), previousPreference)
         XCTAssertTrue(button("Calculator", in: view) === list)
         #if DESKMOTE_APPS_TEST_HOOKS
         XCTAssertEqual(view.catalogClipReconciliationCount, beforeReplay)
         #endif
         try selectMode(.grid, in: fresh)
-        XCTAssertEqual(fixture.store.catalogMode, .grid)
+        XCTAssertEqual(fixture.store.preferences.catalogMode, .grid)
         XCTAssertEqual(try modePopup(in: view).titleOfSelectedItem, "Grid")
     }
 
     func testNativeViewModeRestoresSelectorOnWarmReopenAndFolderClose() async throws {
         let fixture = try makeCatalog()
         defer { fixture.cleanUp() }
-        fixture.store.catalogMode = .grid
-        fixture.store.pin(try XCTUnwrap(fixture.store.installedApplications().first))
-        let folder = try XCTUnwrap(fixture.store.createFolder(from: XCTUnwrap(fixture.store.pins.first?.id)))
+        fixture.store.preferences.catalogMode = .grid
+        fixture.store.pinboard.pin(try XCTUnwrap(fixture.store.installedApplications().first))
+        let folder = try XCTUnwrap(fixture.store.pinboard.createFolder(from: XCTUnwrap(fixture.store.pinboard.pins.first?.id)))
         _ = await fixture.store.loadCatalog()
         let frame = CGRect(x: 0, y: 0, width: 642, height: 676)
         let panel = PointerPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: true)
@@ -2557,7 +2645,7 @@ final class AppsMenuViewTests: XCTestCase {
         XCTAssertEqual(view.catalogClipReconciliationCount, beforeFolderClose)
         #endif
         try selectMode(.list, in: restored)
-        XCTAssertEqual(fixture.store.catalogMode, .list)
+        XCTAssertEqual(fixture.store.preferences.catalogMode, .list)
         XCTAssertEqual(try modePopup(in: view).titleOfSelectedItem, "List")
     }
 
@@ -2602,7 +2690,7 @@ final class AppsMenuViewTests: XCTestCase {
             cancellations += 1
             XCTAssertTrue(original.attachedWindow === panel, "Cancel tracking before detaching the native control")
             do { try self.replayMode(old) } catch { XCTFail("Retired item could not be replayed: \(error)") }
-            XCTAssertEqual(fixture.store.catalogMode, .list)
+            XCTAssertEqual(fixture.store.preferences.catalogMode, .list)
         }
         defer { tracking.onCancel = nil }
         NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: tracking)
@@ -2621,17 +2709,17 @@ final class AppsMenuViewTests: XCTestCase {
         let fresh = try modePopup(in: view)
         XCTAssertEqual(fresh.titleOfSelectedItem, "List")
         try replayMode(old)
-        XCTAssertEqual(fixture.store.catalogMode, .list)
+        XCTAssertEqual(fixture.store.preferences.catalogMode, .list)
         try selectMode(.grid, in: fresh)
-        XCTAssertEqual(fixture.store.catalogMode, .grid)
+        XCTAssertEqual(fixture.store.preferences.catalogMode, .grid)
     }
 
     func testNativeViewModeRetiresTrackingForSearchFolderAndCatalogRebuild() async throws {
         let fixture = try makeCatalog()
         defer { fixture.cleanUp() }
         let applications = fixture.store.installedApplications()
-        fixture.store.pin(try XCTUnwrap(applications.first { $0.name == "Café Viewer" }))
-        let folder = try XCTUnwrap(fixture.store.createFolder(from: XCTUnwrap(fixture.store.pins.first?.id)))
+        fixture.store.pinboard.pin(try XCTUnwrap(applications.first { $0.name == "Café Viewer" }))
+        let folder = try XCTUnwrap(fixture.store.pinboard.createFolder(from: XCTUnwrap(fixture.store.pinboard.pins.first?.id)))
         let frame = CGRect(x: 0, y: 0, width: 642, height: 676)
         let panel = PointerPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: true)
         panel.isReleasedWhenClosed = false
@@ -2650,12 +2738,12 @@ final class AppsMenuViewTests: XCTestCase {
         tracking.onCancel = {
             cancellations += 1
             do { try self.replayMode(old) } catch { XCTFail("Retired item could not be replayed: \(error)") }
-            XCTAssertEqual(fixture.store.catalogMode, .list)
+            XCTAssertEqual(fixture.store.preferences.catalogMode, .list)
             XCTAssertTrue(panel.firstResponder === searchFocus)
         }
         defer { tracking.onCancel = nil }
         NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: tracking)
-        XCTAssertEqual(fixture.store.catalogMode, .list)
+        XCTAssertEqual(fixture.store.preferences.catalogMode, .list)
         search.stringValue = "cafe"
         view.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))
         XCTAssertEqual(cancellations, 1)
@@ -2672,9 +2760,9 @@ final class AppsMenuViewTests: XCTestCase {
         let pinItem = try runningMenuItem("Pin", on: row)
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(pinItem.action), to: pinItem.target, from: pinItem))
         let deadline = ContinuousClock.now + .seconds(1)
-        while !fixture.store.pins.contains(where: { $0.applicationIDs == [another.id] }),
+        while !fixture.store.pinboard.pins.contains(where: { $0.applicationIDs == [another.id] }),
               ContinuousClock.now < deadline { await Task.yield() }
-        XCTAssertTrue(fixture.store.pins.contains { $0.applicationIDs == [another.id] })
+        XCTAssertTrue(fixture.store.pinboard.pins.contains { $0.applicationIDs == [another.id] })
         XCTAssertNil(beforePin.attachedWindow)
 
         let beforeFolder = try modePopup(in: view)
@@ -2683,7 +2771,7 @@ final class AppsMenuViewTests: XCTestCase {
         XCTAssertNil(beforeFolder.attachedWindow)
         try closeModeTestFolder(in: view, panel: panel)
         try replayMode(stale)
-        XCTAssertEqual(fixture.store.catalogMode, .list)
+        XCTAssertEqual(fixture.store.preferences.catalogMode, .list)
         let fresh = try modePopup(in: view)
         let freshMenu = try XCTUnwrap(fresh.menu)
         #if DESKMOTE_APPS_TEST_HOOKS
@@ -2691,12 +2779,12 @@ final class AppsMenuViewTests: XCTestCase {
         #endif
         NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: freshMenu)
         NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: freshMenu)
-        XCTAssertEqual(fixture.store.catalogMode, .list)
+        XCTAssertEqual(fixture.store.preferences.catalogMode, .list)
         #if DESKMOTE_APPS_TEST_HOOKS
         XCTAssertEqual(view.catalogClipReconciliationCount, beforeCancel)
         #endif
         try selectMode(.grid, in: fresh)
-        XCTAssertEqual(fixture.store.catalogMode, .grid)
+        XCTAssertEqual(fixture.store.preferences.catalogMode, .grid)
     }
 
     private func closeModeTestFolder(in view: AppsMenuView, panel: NSPanel) throws {
@@ -2757,7 +2845,7 @@ final class AppsMenuViewTests: XCTestCase {
         for (from, to) in transitions {
             let before = view.catalogClipReconciliationCount
             try selectMode(to, in: modePopup(in: view))
-            XCTAssertEqual(fixture.store.catalogMode, to)
+            XCTAssertEqual(fixture.store.preferences.catalogMode, to)
             let current = try modePopup(in: view)
             XCTAssertEqual(current.titleOfSelectedItem, to.rawValue.capitalized)
             XCTAssertTrue(current.convert(current.bounds, to: scroll.documentView).intersects(scroll.documentVisibleRect))
@@ -2824,10 +2912,10 @@ final class AppsMenuViewTests: XCTestCase {
         let catalog = await fixture.store.loadCatalog()
         let moved = try XCTUnwrap(catalog.installed.first { $0.name == "Moved" })
         let removed = try XCTUnwrap(catalog.installed.first { $0.name == "Removed" })
-        fixture.store.pin(moved)
-        fixture.store.pin(removed)
-        let folder = fixture.store.pins[0].id
-        fixture.store.groupPin(fixture.store.pins[1].id, into: folder)
+        fixture.store.pinboard.pin(moved)
+        fixture.store.pinboard.pin(removed)
+        let folder = fixture.store.pinboard.pins[0].id
+        fixture.store.pinboard.groupPin(fixture.store.pinboard.pins[1].id, into: folder)
         let frame = CGRect(x: 0, y: 0, width: 642, height: 676)
         let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
                                 frame: frame, store: fixture.store, reduceMotion: { true }) {}
@@ -2865,8 +2953,8 @@ final class AppsMenuViewTests: XCTestCase {
         defer { fixture.cleanUp() }
         let catalog = await fixture.store.loadCatalog()
         let removed = try XCTUnwrap(catalog.installed.first)
-        fixture.store.pin(removed)
-        let folder = try XCTUnwrap(fixture.store.createFolder(from: fixture.store.pins[0].id))
+        fixture.store.pinboard.pin(removed)
+        let folder = try XCTUnwrap(fixture.store.pinboard.createFolder(from: fixture.store.pinboard.pins[0].id))
         let frame = CGRect(x: 0, y: 0, width: 642, height: 676)
         let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
                                 frame: frame, store: fixture.store, reduceMotion: { true }) {}
@@ -2885,7 +2973,7 @@ final class AppsMenuViewTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(5))
         }
         XCTAssertNil(viewWithIdentifier("folder-title", in: view))
-        XCTAssertEqual(fixture.store.pins.first?.id, folder)
+        XCTAssertEqual(fixture.store.pinboard.pins.first?.id, folder)
     }
 
     func testSearchCannotLaunchARemovedApplicationAfterSharedRefresh() async throws {
@@ -2975,12 +3063,12 @@ final class AppsMenuViewTests: XCTestCase {
         let stalePin = try XCTUnwrap(menu.items.first { $0.title == "Pin" })
         try editSearch("calculator", in: view)
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(stalePin.action), to: stalePin.target, from: stalePin))
-        XCTAssertTrue(fixture.store.pins.isEmpty)
+        XCTAssertTrue(fixture.store.pinboard.pins.isEmpty)
         let current = try XCTUnwrap(button("Calculator", in: view))
         let currentMenu = try XCTUnwrap(current.menu(for: event))
         let currentPin = try XCTUnwrap(currentMenu.items.first { $0.title == "Pin" })
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(currentPin.action), to: currentPin.target, from: currentPin))
-        XCTAssertEqual(fixture.store.pins.flatMap(\.applicationIDs), view.searchResults.map(\.id))
+        XCTAssertEqual(fixture.store.pinboard.pins.flatMap(\.applicationIDs), view.searchResults.map(\.id))
     }
 
     private func editSearch(_ value: String, in view: AppsMenuView) throws {
@@ -3114,7 +3202,7 @@ final class AppsMenuViewTests: XCTestCase {
     func testCategoryBackCentersTheChevronAboveTheHoverGlass() async throws {
         let fixture = try makeCatalog(names: (1...22).map { "App \($0)" })
         defer { fixture.cleanUp() }
-        fixture.store.catalogMode = .category
+        fixture.store.preferences.catalogMode = .category
         let frame = CGRect(x: 0, y: 0, width: 642, height: 676)
         let panel = PointerPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
@@ -3185,8 +3273,8 @@ final class AppsMenuViewTests: XCTestCase {
             (16, false, 271, "Show all"), (16, true, 355, "Show less"),
         ]
         for entry in cases {
-            apps.prefix(entry.pins).forEach(fixture.store.pin)
-            fixture.store.expanded = entry.expanded
+            apps.prefix(entry.pins).forEach(fixture.store.pinboard.pin)
+            fixture.store.preferences.expanded = entry.expanded
             let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem, frame: CGRect(x: 0, y: 0, width: 642, height: 676), store: fixture.store) {}
             try await waitForButton("Test App 1", in: view)
             let labels = descendants(of: view, as: NSTextField.self)
@@ -3205,7 +3293,7 @@ final class AppsMenuViewTests: XCTestCase {
     func testPinnedTileUsesExpansionTooltipOnlyWhenItsTitleIsClipped() async throws {
         let fixture = try makeCatalog(names: ["TV"])
         defer { fixture.cleanUp() }
-        fixture.store.installedApplications().forEach(fixture.store.pin)
+        fixture.store.installedApplications().forEach(fixture.store.pinboard.pin)
         let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem, frame: CGRect(x: 0, y: 0, width: 642, height: 676), store: fixture.store) {}
         try await waitForButton("TV", in: view)
         let tile = try XCTUnwrap(button("TV", in: view))
@@ -3270,7 +3358,7 @@ final class AppsMenuViewTests: XCTestCase {
         let fixture = try makeCatalog()
         defer { fixture.cleanUp() }
         let app = try XCTUnwrap(fixture.store.installedApplications().first)
-        fixture.store.pin(app)
+        fixture.store.pinboard.pin(app)
         let frame = CGRect(x: 0, y: 0, width: 642, height: 676)
         let window = PointerPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -3308,7 +3396,7 @@ final class AppsMenuViewTests: XCTestCase {
                              runningApplications: [NSRunningApplication] = [],
                              readIcon: (@MainActor (URL) async -> NSImage)? = nil,
                              catalogNow: @escaping () -> ContinuousClock.Instant = { .now },
-                             openApplication: (@MainActor (URL, AppsMenuStore.OpenIntent) -> Void)? = nil)
+                             openApplication: (@MainActor (URL, AppsLauncher.OpenIntent) -> Void)? = nil)
         throws -> (store: AppsMenuStore, defaults: UserDefaults, cleanUp: () -> Void) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let suite = "DeskMote.AppsMenuViewTests.\(UUID())"

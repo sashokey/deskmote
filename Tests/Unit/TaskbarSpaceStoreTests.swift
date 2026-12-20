@@ -178,6 +178,18 @@ private final class StampRefreshFixture {
 
 @MainActor
 final class TaskbarSpaceStoreTests: XCTestCase {
+    func testOnlyUnenteredTransferCanBeWithdrawnAndRetried() {
+        let withdrawn = TransferAdmission()
+        XCTAssertTrue(withdrawn.withdraw())
+        XCTAssertFalse(withdrawn.enter())
+        XCTAssertFalse(withdrawn.hasEntered)
+        let running = TransferAdmission()
+        XCTAssertTrue(running.enter())
+        XCTAssertFalse(running.withdraw())
+        XCTAssertFalse(running.enter())
+        XCTAssertTrue(running.hasEntered)
+    }
+
     func testMinimizeAndRestoreEachReadMembershipOnceWithTheUpdatedState() async {
         let desktop = BehaviorDesktop()
         let tracker = BehaviorInventory(desktop)
@@ -228,6 +240,33 @@ final class TaskbarSpaceStoreTests: XCTestCase {
         defer { store.stop() }
         await waitUntil { store.snapshot.memberships.count == 2 }
         XCTAssertEqual(reads.withLock { $0 }, [[1, 2], [2]])
+    }
+
+    func testStopRevokesProjectionAndDisconnectsWindowAndSpaceEvents() async {
+        let center = NotificationCenter()
+        let changes = PassthroughSubject<CGWindowID, Never>()
+        let reads = Mutex(0)
+        let store = TaskbarSpaceStore(notifications: center, readLayouts: {
+            .success(["left": .init(orderedSpaceIDs: [1], fullscreenSpaceIDs: [], currentSpaceID: 1)])
+        }, readMemberships: { requests, _, _ in
+            reads.withLock { $0 += 1 }
+            return .success(.init(memberships: Dictionary(uniqueKeysWithValues: requests.map { ($0.identity, [1]) }),
+                                  failures: []))
+        })
+        store.start(snapshots: Just(inventory()).eraseToAnyPublisher(),
+                    windowInvalidations: changes.eraseToAnyPublisher())
+        await waitUntil { store.snapshot.memberships.count == 2 && store.pendingWorkForTesting.isEmpty }
+        let revision = store.confirmedSpaceRevision
+        XCTAssertTrue(store.canUseProjection(on: "left", renderedSpaceRevision: revision))
+        let count = reads.withLock { $0 }
+        store.stop()
+        changes.send(1)
+        center.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        await flushSnapshotDelivery()
+        XCTAssertFalse(store.canUseProjection(on: "left", renderedSpaceRevision: revision))
+        XCTAssertTrue(store.activeLayouts.isEmpty)
+        XCTAssertTrue(store.pendingWorkForTesting.isEmpty)
+        XCTAssertEqual(reads.withLock { $0 }, count)
     }
 
     func testPersistentMembershipFailureStopsRetryingAndStopCancelsRecovery() async {

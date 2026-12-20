@@ -94,7 +94,7 @@ final class InventoryReadRegression: XCTestCase {
         })
         let reader = AXWindowReader(accessibility: fixture).withOperationBudget(
             OperationReadBudget(maximumDuration: 1, cancellation: cancellation))
-        XCTAssertNil(reader.captureHandle(for: .init(pid: pid, title: nil, bounds: nil, cgWindowID: 88), attempts: 3, messagingTimeout: 0.1))
+        XCTAssertNil(AXWindowCapture(session: reader.session).captureHandle(for: .init(pid: pid, title: nil, bounds: nil, cgWindowID: 88), attempts: 3, messagingTimeout: 0.1))
         XCTAssertEqual(fixture.windowReadCount.withLock { $0 }, 1)
     }
 
@@ -106,7 +106,7 @@ final class InventoryReadRegression: XCTestCase {
         })
         let reader = AXWindowReader(accessibility: fixture).withOperationBudget(
             OperationReadBudget(maximumDuration: 0.05, cancellation: OperationCancellation(), uptime: { now.withLock { $0 } }))
-        XCTAssertNil(reader.captureHandle(for: .init(pid: pid, title: nil, bounds: nil, cgWindowID: 88), attempts: 3, messagingTimeout: 0.1))
+        XCTAssertNil(AXWindowCapture(session: reader.session).captureHandle(for: .init(pid: pid, title: nil, bounds: nil, cgWindowID: 88), attempts: 3, messagingTimeout: 0.1))
         XCTAssertEqual(fixture.windowReadCount.withLock { $0 }, 2)
     }
 
@@ -118,7 +118,7 @@ final class InventoryReadRegression: XCTestCase {
         })
         let reader = AXWindowReader(accessibility: fixture).withOperationBudget(
             OperationReadBudget(maximumDuration: 0.05, cancellation: OperationCancellation(), uptime: { now.withLock { $0 } }))
-        XCTAssertNil(reader.captureHandle(for: .init(pid: pid, title: nil, bounds: nil, cgWindowID: 88), attempts: 3, messagingTimeout: 0.1))
+        XCTAssertNil(AXWindowCapture(session: reader.session).captureHandle(for: .init(pid: pid, title: nil, bounds: nil, cgWindowID: 88), attempts: 3, messagingTimeout: 0.1))
         XCTAssertEqual(fixture.windowReadCount.withLock { $0 }, 1)
     }
 
@@ -144,7 +144,7 @@ final class InventoryReadRegression: XCTestCase {
         })
         let reader = AXWindowReader(accessibility: fixture).withOperationBudget(
             OperationReadBudget(maximumDuration: 0.05, cancellation: OperationCancellation(), uptime: { now.withLock { $0 } }))
-        XCTAssertNotNil(reader.captureHandle(for: .init(pid: pid, title: nil, bounds: nil, cgWindowID: 88), attempts: 3, messagingTimeout: 0.1))
+        XCTAssertNotNil(AXWindowCapture(session: reader.session).captureHandle(for: .init(pid: pid, title: nil, bounds: nil, cgWindowID: 88), attempts: 3, messagingTimeout: 0.1))
         XCTAssertEqual(fixture.windowReadCount.withLock { $0 }, 3)
     }
 

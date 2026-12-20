@@ -34,6 +34,20 @@ private final class PanelActionRecorder: WindowActionExecuting {
 
 @MainActor
 final class PanelLifecycleTests: XCTestCase {
+    func testSharedSpaceLayoutIsUsedOnlyForUnambiguousPanelFallbacks() {
+        let local = SpaceLayoutSnapshot(orderedSpaceIDs: [2], fullscreenSpaceIDs: [], currentSpaceID: 2)
+        let main = SpaceLayoutSnapshot(orderedSpaceIDs: [1], fullscreenSpaceIDs: [1], currentSpaceID: 1)
+        let single = PanelSpaceLayouts(layouts: ["A": local], panelCount: 1)
+        XCTAssertEqual(single.layout(for: nil), local)
+        XCTAssertNil(single.layout(for: "B"))
+        let shared = PanelSpaceLayouts(layouts: ["Main": main], panelCount: 2)
+        XCTAssertEqual(shared.layout(for: "B"), main)
+        let separate = PanelSpaceLayouts(layouts: ["A": local, "Main": main], panelCount: 2)
+        XCTAssertEqual(separate.layout(for: "A"), local)
+        XCTAssertNil(separate.layout(for: "B"))
+        XCTAssertNil(separate.layout(for: nil))
+    }
+
     final class DetachedDockPanel: NSPanel {
         var onOrderOut: (() -> Void)?
         var onOrderFront: (() -> Void)?
@@ -84,7 +98,7 @@ final class PanelLifecycleTests: XCTestCase {
 
         XCTAssertEqual(frontOrders, 0)
         XCTAssertFalse(coordinator.panelsAreVisible)
-        XCTAssertEqual(coordinator.visibilityState, .unknown)
+        XCTAssertEqual(coordinator.presentation.visibilityState, .unknown)
     }
 
     func testBorderlessWindowOnlyHidesItsDisplayUntilResizeOrFocusLoss() async throws {
@@ -118,9 +132,9 @@ final class PanelLifecycleTests: XCTestCase {
         orchestrator.start()
         let left = try XCTUnwrap(orchestrator.units.first { $0.key == "left" }?.coordinator)
         let right = try XCTUnwrap(orchestrator.units.first { $0.key == "right" }?.coordinator)
-        await waitUntil { left.visibilityState == .desktop && right.visibilityState == .desktop }
-        XCTAssertEqual(left.visibilityState, .desktop)
-        XCTAssertEqual(right.visibilityState, .desktop)
+        await waitUntil { left.presentation.visibilityState == .desktop && right.presentation.visibilityState == .desktop }
+        XCTAssertEqual(left.presentation.visibilityState, .desktop)
+        XCTAssertEqual(right.presentation.visibilityState, .desktop)
 
         let bundle = "test.presentation"
         var game = WindowRecord(id: .init(rawValue: "cgw-4687"), appID: .init(rawValue: bundle), pid: 42,
@@ -129,45 +143,45 @@ final class PanelLifecycleTests: XCTestCase {
                                 borderlessFullscreenFrame: leftFrame)
         inventory.subject.send(.init(windows: [game.id: game], orderedWindowIDs: [game.id]))
         await waitUntil { runtime.snapshot.windows[game.id] == game }
-        XCTAssertEqual(left.visibilityState, .desktop)
+        XCTAssertEqual(left.presentation.visibilityState, .desktop)
         for options: NSApplication.PresentationOptions in [.hideDock, [.autoHideDock, .autoHideMenuBar]] {
             presentation.send(.init(pid: 42, options: options))
-            XCTAssertEqual(left.visibilityState, .desktop)
+            XCTAssertEqual(left.presentation.visibilityState, .desktop)
         }
         let immersive = SystemPresentation(pid: 42, options: [.hideDock, .hideMenuBar])
         presentation.send(.init(pid: 23, options: [.hideDock, .hideMenuBar]))
-        XCTAssertEqual(left.visibilityState, .desktop)
+        XCTAssertEqual(left.presentation.visibilityState, .desktop)
         presentation.send(immersive)
-        XCTAssertEqual(left.visibilityState, .fullscreen)
-        XCTAssertEqual(right.visibilityState, .desktop)
+        XCTAssertEqual(left.presentation.visibilityState, .fullscreen)
+        XCTAssertEqual(right.presentation.visibilityState, .desktop)
         presentation.send(.init(pid: 42, options: []))
-        XCTAssertEqual(left.visibilityState, .desktop)
+        XCTAssertEqual(left.presentation.visibilityState, .desktop)
         presentation.send(immersive)
-        XCTAssertEqual(left.visibilityState, .fullscreen)
+        XCTAssertEqual(left.presentation.visibilityState, .fullscreen)
 
         game.bounds = CGRect(x: 0, y: 30, width: 2560, height: 1410)
         game.borderlessFullscreenFrame = game.bounds
         inventory.subject.send(.init(windows: [game.id: game], orderedWindowIDs: [game.id]))
         await waitUntil { runtime.snapshot.windows[game.id] == game }
-        XCTAssertEqual(left.visibilityState, .desktop)
+        XCTAssertEqual(left.presentation.visibilityState, .desktop)
 
         game.bounds = rightFrame
         game.displayUUID = "right"
         game.borderlessFullscreenFrame = rightFrame
         inventory.subject.send(.init(windows: [game.id: game], orderedWindowIDs: [game.id]))
         await waitUntil { runtime.snapshot.windows[game.id] == game }
-        XCTAssertEqual(left.visibilityState, .desktop)
-        XCTAssertEqual(right.visibilityState, .fullscreen)
+        XCTAssertEqual(left.presentation.visibilityState, .desktop)
+        XCTAssertEqual(right.presentation.visibilityState, .fullscreen)
 
         presentation.send(.init(pid: 23, options: [.hideDock, .hideMenuBar]))
-        XCTAssertEqual(right.visibilityState, .desktop)
+        XCTAssertEqual(right.presentation.visibilityState, .desktop)
         presentation.send(.init(pid: 42, options: .fullScreen))
-        XCTAssertEqual(right.visibilityState, .fullscreen)
+        XCTAssertEqual(right.presentation.visibilityState, .fullscreen)
 
         game.status = .inactive
         inventory.subject.send(.init(windows: [game.id: game], orderedWindowIDs: [game.id]))
         await waitUntil { runtime.snapshot.windows[game.id] == game }
-        XCTAssertEqual(right.visibilityState, .desktop)
+        XCTAssertEqual(right.presentation.visibilityState, .desktop)
     }
 
     func testConfirmedDesktopRestoresOnlyItsPanelWhileMembershipReadIsBlocked() async throws {
@@ -214,19 +228,19 @@ final class PanelLifecycleTests: XCTestCase {
         orchestrator.start()
         let left = try XCTUnwrap(orchestrator.units.first { $0.key == "left" }?.coordinator)
         let right = try XCTUnwrap(orchestrator.units.first { $0.key == "right" }?.coordinator)
-        await waitUntil { left.visibilityState == .fullscreen && right.visibilityState == .fullscreen }
-        XCTAssertEqual(left.visibilityState, .fullscreen)
-        XCTAssertEqual(right.visibilityState, .fullscreen)
+        await waitUntil { left.presentation.visibilityState == .fullscreen && right.presentation.visibilityState == .fullscreen }
+        XCTAssertEqual(left.presentation.visibilityState, .fullscreen)
+        XCTAssertEqual(right.presentation.visibilityState, .fullscreen)
         XCTAssertFalse(layoutReadOnMain.withLock { $0 })
 
         shouldBlock.withLock { $0 = true }
         layouts.withLock { $0["left"] = .init(orderedSpaceIDs: [1], fullscreenSpaceIDs: [], currentSpaceID: 1) }
         notifications.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
-        await waitUntil { left.visibilityState == .desktop && blocked.withLock { $0 } }
+        await waitUntil { left.presentation.visibilityState == .desktop && blocked.withLock { $0 } }
 
         XCTAssertTrue(blocked.withLock { $0 })
-        XCTAssertEqual(left.visibilityState, .desktop)
-        XCTAssertEqual(right.visibilityState, .fullscreen)
+        XCTAssertEqual(left.presentation.visibilityState, .desktop)
+        XCTAssertEqual(right.presentation.visibilityState, .fullscreen)
         XCTAssertEqual(inventory.frontmostRefreshes, 1)
         XCTAssertFalse(layoutReadOnMain.withLock { $0 })
     }
@@ -297,9 +311,9 @@ final class PanelLifecycleTests: XCTestCase {
         layouts.withLock { $0[display] = fullscreen }
         notifications.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         await waitUntil {
-            coordinator.visibilityState == .fullscreen && !panel.ordered && store.snapshot.layouts[display] == fullscreen
+            coordinator.presentation.visibilityState == .fullscreen && !panel.ordered && store.snapshot.layouts[display] == fullscreen
         }
-        XCTAssertEqual(coordinator.visibilityState, .fullscreen)
+        XCTAssertEqual(coordinator.presentation.visibilityState, .fullscreen)
         XCTAssertFalse(panel.ordered)
         XCTAssertEqual(store.snapshot.layouts[display], fullscreen)
 
@@ -351,7 +365,7 @@ final class PanelLifecycleTests: XCTestCase {
         var frontOrders = 0
         panel.onOrderFront = { frontOrders += 1 }
 
-        coordinator.applySpaceFullscreen(false)
+        coordinator.presentation.applySpaceFullscreen(false)
         connected.value.removeAll()
         await flushPanelPresentation()
         XCTAssertEqual(frontOrders, 0)
@@ -359,14 +373,14 @@ final class PanelLifecycleTests: XCTestCase {
         XCTAssertFalse(panel.ordered)
 
         connected.value = [screen]
-        coordinator.applyPanelVisibility()
+        coordinator.presentation.applyPanelVisibility()
         await flushPanelPresentation()
         XCTAssertEqual(frontOrders, 1)
         XCTAssertTrue(panel.ordered)
 
-        coordinator.applySpaceFullscreen(true)
-        coordinator.applySpaceFullscreen(false)
-        coordinator.applySpaceFullscreen(true)
+        coordinator.presentation.applySpaceFullscreen(true)
+        coordinator.presentation.applySpaceFullscreen(false)
+        coordinator.presentation.applySpaceFullscreen(true)
         await flushPanelPresentation()
         XCTAssertEqual(frontOrders, 1)
         XCTAssertFalse(panel.ordered)
@@ -404,10 +418,10 @@ final class PanelLifecycleTests: XCTestCase {
                 stripOrderStore: StripOrderStore(defaults: TaskbarMemoryDefaults()),
                 displayTopologyStore: DisplayTopologyStore(initialSnapshot: topology), spaceStore: store,
                 topologySnapshotProvider: { topology }, startCoordinator: { unit in
-                    let existing = unit.onPanelPresentationChanged
-                    unit.onPanelPresentationChanged = { [weak unit] in
+                    let existing = unit.presentation.onPanelPresentationChanged
+                    unit.presentation.onPanelPresentationChanged = { [weak unit] in
                         existing?()
-                        guard unit?.hasPendingPanelShow == true, injectEvent else { return }
+                        guard unit?.presentation.hasPendingPanelShow == true, injectEvent else { return }
                         injectEvent = false
                         DispatchQueue.main.async {
                             layout.withLock { $0 = freshLayout }
@@ -430,8 +444,8 @@ final class PanelLifecycleTests: XCTestCase {
             runtime.start()
             orchestrator.start()
             let unit = try XCTUnwrap(orchestrator.units.first?.coordinator)
-            await waitUntil { unit.visibilityState == .fullscreen }
-            XCTAssertEqual(unit.visibilityState, .fullscreen)
+            await waitUntil { unit.presentation.visibilityState == .fullscreen }
+            XCTAssertEqual(unit.presentation.visibilityState, .fullscreen)
             for task in store.pendingWorkForTesting { await task.value }
 
             layout.withLock { $0 = desktop }
@@ -439,7 +453,7 @@ final class PanelLifecycleTests: XCTestCase {
             await waitUntil { reading.withLock { $0 } && !injectEvent }
             XCTAssertTrue(reading.withLock { $0 })
             XCTAssertFalse(injectEvent)
-            unit.applyPanelVisibility()
+            unit.presentation.applyPanelVisibility()
             await flushPanelPresentation()
             XCTAssertEqual(frontOrders, 0)
             XCTAssertFalse(unit.panelsAreVisible)
@@ -450,8 +464,8 @@ final class PanelLifecycleTests: XCTestCase {
                 XCTAssertEqual(frontOrders, 1)
                 XCTAssertTrue(unit.panelsAreVisible)
             } else {
-                await waitUntil { unit.visibilityState == .fullscreen }
-                XCTAssertEqual(unit.visibilityState, .fullscreen)
+                await waitUntil { unit.presentation.visibilityState == .fullscreen }
+                XCTAssertEqual(unit.presentation.visibilityState, .fullscreen)
                 XCTAssertEqual(frontOrders, 0)
                 XCTAssertFalse(unit.panelsAreVisible)
             }
@@ -517,7 +531,7 @@ final class PanelLifecycleTests: XCTestCase {
         defer { coordinator.tearDown() }
         XCTAssertTrue(coordinator.setupDockPanel(makeDockPanel: detached))
         coordinator.presentInitialPanels()
-        coordinator.applySpaceFullscreen(false)
+        coordinator.presentation.applySpaceFullscreen(false)
         await flushPanelPresentation()
         XCTAssertTrue(coordinator.panelsAreVisible)
         let content = try XCTUnwrap(coordinator.taskbarView?.taskbarContent)
@@ -556,21 +570,21 @@ final class PanelLifecycleTests: XCTestCase {
         let firstMenu = try XCTUnwrap(firstTrigger.menu)
         NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: firstMenu)
         let beforeHide = firstPanel.responderRequests.count
-        coordinator.applySpaceFullscreen(true)
+        coordinator.presentation.applySpaceFullscreen(true)
         XCTAssertFalse(content.hasExplicitPopup)
         XCTAssertFalse(popup.isPresented)
         XCTAssertNil(firstTrigger.attachedWindow)
         XCTAssertFalse(firstPanel.responderRequests.dropFirst(beforeHide).contains(ObjectIdentifier(searchFocus)))
         XCTAssertFalse(firstPanel.responderRequests.dropFirst(beforeHide).contains(ObjectIdentifier(search)))
 
-        coordinator.applySpaceFullscreen(false)
+        coordinator.presentation.applySpaceFullscreen(false)
         await flushPanelPresentation()
         let (reopened, panel, trigger) = try await openApps()
         XCTAssertTrue(reopened === first)
         XCTAssertEqual(trigger.titleOfSelectedItem, "List")
         XCTAssertEqual(trigger.selectedItem?.state, .on)
         try replay(old)
-        XCTAssertEqual(store.catalogMode, .list)
+        XCTAssertEqual(store.preferences.catalogMode, .list)
         XCTAssertEqual(trigger.titleOfSelectedItem, "List")
 
         let current = try XCTUnwrap(trigger.item(withTitle: "Category"))
@@ -584,35 +598,35 @@ final class PanelLifecycleTests: XCTestCase {
         XCTAssertFalse(panel.responderRequests.dropFirst(beforeStop).contains(ObjectIdentifier(restoredFocus)))
         XCTAssertFalse(panel.responderRequests.dropFirst(beforeStop).contains(ObjectIdentifier(search)))
         try replay(current)
-        XCTAssertEqual(store.catalogMode, .list)
-        XCTAssertTrue(store.pins.isEmpty)
+        XCTAssertEqual(store.preferences.catalogMode, .list)
+        XCTAssertTrue(store.pinboard.pins.isEmpty)
         XCTAssertTrue(launches.isEmpty)
     }
     #endif
 
     func testSuspendedPanelRejectsLaterSpaceVerdict() {
         let coordinator = coordinator()
-        coordinator.applySpaceFullscreen(true)
-        XCTAssertEqual(coordinator.visibilityState, .fullscreen)
+        coordinator.presentation.applySpaceFullscreen(true)
+        XCTAssertEqual(coordinator.presentation.visibilityState, .fullscreen)
 
         coordinator.tearDown()
-        coordinator.applySpaceFullscreen(false)
+        coordinator.presentation.applySpaceFullscreen(false)
 
-        XCTAssertEqual(coordinator.visibilityState, .unknown)
+        XCTAssertEqual(coordinator.presentation.visibilityState, .unknown)
         XCTAssertFalse(coordinator.panelsAreVisible)
     }
 
     func testUnavailableSpaceCannotShowPanelAndFreshDesktopRestoresDecision() {
         let coordinator = coordinator()
-        coordinator.applySpaceFullscreen(false)
-        XCTAssertEqual(coordinator.visibilityState, .desktop)
+        coordinator.presentation.applySpaceFullscreen(false)
+        XCTAssertEqual(coordinator.presentation.visibilityState, .desktop)
 
-        coordinator.applySpaceUnavailable()
-        XCTAssertEqual(coordinator.visibilityState, .unknown)
-        XCTAssertFalse(coordinator.visibilityState.isVisible)
+        coordinator.presentation.applySpaceUnavailable()
+        XCTAssertEqual(coordinator.presentation.visibilityState, .unknown)
+        XCTAssertFalse(coordinator.presentation.visibilityState.isVisible)
 
-        coordinator.applySpaceFullscreen(false)
-        XCTAssertEqual(coordinator.visibilityState, .desktop)
+        coordinator.presentation.applySpaceFullscreen(false)
+        XCTAssertEqual(coordinator.presentation.visibilityState, .desktop)
     }
 
     func testVisibilityHideCancelsInteractionsOnceBeforeOrderingOut() {
@@ -622,13 +636,13 @@ final class PanelLifecycleTests: XCTestCase {
         let popup = BehaviorPopup()
         coordinator.dockPanel = panel
         coordinator.taskbarView = TaskbarView(frame: .zero, popup: popup, contextMenu: BehaviorMenu())
-        coordinator.panelsAreVisible = true
+        coordinator.presentation.assumeVisibleForTesting()
         var effects: [String] = []
         popup.onDismiss = { effects.append("cancel interaction") }
         panel.onOrderOut = { effects.append("order out") }
 
-        coordinator.applySpaceFullscreen(true)
-        coordinator.applySpaceFullscreen(true)
+        coordinator.presentation.applySpaceFullscreen(true)
+        coordinator.presentation.applySpaceFullscreen(true)
 
         XCTAssertEqual(effects, ["cancel interaction", "order out"])
     }
@@ -655,7 +669,7 @@ final class PanelLifecycleTests: XCTestCase {
         XCTAssertNil(coordinator.dockPanel)
         XCTAssertNil(coordinator.currentScreen)
         let panel = DetachedDockPanel(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: true)
-        XCTAssertNil(coordinator.panelCurrentScreen(panel: panel))
+        XCTAssertNil(coordinator.placement.panelCurrentScreen(panel: panel))
         coordinator.dockPanel = panel
         coordinator.relayout()
         XCTAssertFalse(panel.isVisible)
@@ -673,9 +687,9 @@ final class PanelLifecycleTests: XCTestCase {
         coordinator.relayout()
         XCTAssertEqual(coordinator.currentScreen, screen)
 
-        coordinator.applySpaceFullscreen(false)
+        coordinator.presentation.applySpaceFullscreen(false)
 
-        XCTAssertEqual(coordinator.visibilityState, .desktop)
+        XCTAssertEqual(coordinator.presentation.visibilityState, .desktop)
         XCTAssertFalse(panel.ordered)
         XCTAssertFalse(coordinator.panelsAreVisible)
     }
@@ -699,14 +713,14 @@ final class PanelLifecycleTests: XCTestCase {
         let coordinator = coordinator()
         let popup = BehaviorPopup()
         coordinator.taskbarView = TaskbarView(frame: .zero, popup: popup, contextMenu: BehaviorMenu())
-        coordinator.applySpaceFullscreen(false)
+        coordinator.presentation.applySpaceFullscreen(false)
         popup.present(content: NSView(), frame: .zero, anchorWindow: nil)
         XCTAssertTrue(popup.isPresented)
 
-        coordinator.spaceWillChange()
+        coordinator.presentation.spaceWillChange()
 
         XCTAssertFalse(popup.isPresented)
-        XCTAssertEqual(coordinator.visibilityState, .desktop)
+        XCTAssertEqual(coordinator.presentation.visibilityState, .desktop)
         coordinator.tearDown()
     }
 
@@ -716,8 +730,8 @@ final class PanelLifecycleTests: XCTestCase {
         let frame = CGRect(x: 0, y: 0, width: 800, height: TaskbarMetrics.height)
         let panel = DetachedDockPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: true)
         coordinator.dockPanel = panel
-        coordinator.applySpaceFullscreen(false)
-        coordinator.panelsAreVisible = true
+        coordinator.presentation.applySpaceFullscreen(false)
+        coordinator.presentation.assumeVisibleForTesting()
         panel.ordered = true
 
         XCTAssertEqual(coordinator.visibleTaskbarFrame, frame)
@@ -729,7 +743,7 @@ final class PanelLifecycleTests: XCTestCase {
         panel.activeSpace = false
         XCTAssertNil(coordinator.visibleTaskbarFrame)
         panel.activeSpace = true
-        coordinator.applySpaceFullscreen(true)
+        coordinator.presentation.applySpaceFullscreen(true)
         XCTAssertNil(coordinator.visibleTaskbarFrame)
     }
 
@@ -754,7 +768,7 @@ final class PanelLifecycleTests: XCTestCase {
             return id == 7 ? "B" : nil
         }
 
-        let cached = TaskbarScreenOrchestrator.adjustmentDisplays(
+        let cached = TaskbarHeightContext.adjustmentDisplays(
             screens: readings.lazy, panelFrames: [panelFrame], topology: topology,
             identity: .appliedTopology, resolveNativeUUID: resolve
         )
@@ -775,7 +789,7 @@ final class PanelLifecycleTests: XCTestCase {
         XCTAssertNil(context.heightScanDisplay(for: overlapping))
 
         lookups.removeAll()
-        let native = TaskbarScreenOrchestrator.adjustmentDisplays(
+        let native = TaskbarHeightContext.adjustmentDisplays(
             screens: readings.lazy, panelFrames: [panelFrame], topology: topology,
             identity: .native, resolveNativeUUID: resolve
         )
@@ -854,6 +868,25 @@ final class PanelLifecycleTests: XCTestCase {
         XCTAssertEqual(Array(modesAtPresentation.dropFirst(beforeReconnect)), [false])
         let restored = try XCTUnwrap(orchestrator.units.first(where: { $0.key == display })?.coordinator.dockPanel)
         XCTAssertFalse(firstPanels.contains { $0 === restored })
+    }
+
+    func testStoppedDisplaySetIgnoresReconnectAndRepeatedStarts() {
+        let snapshot = ScreenTopologySnapshot(physicalDisplayCount: 2,
+            identifiedDisplayUUIDs: ["A", "B"], attributionTable: .empty)
+        var starts = 0
+        let panels = TaskbarScreenOrchestrator(runtime: AppRuntime(tracker: PanelInventory()),
+            stripOrderStore: StripOrderStore(defaults: TaskbarMemoryDefaults()),
+            displayTopologyStore: DisplayTopologyStore(initialSnapshot: snapshot),
+            spaceStore: TaskbarSpaceStore(read: { _ in nil }, notifications: NotificationCenter()),
+            topologySnapshotProvider: { snapshot }, startCoordinator: { _ in starts += 1; return true })
+        panels.start()
+        panels.start()
+        XCTAssertEqual(starts, 2)
+        panels.stop()
+        panels.start()
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        XCTAssertTrue(panels.units.isEmpty)
+        XCTAssertEqual(starts, 2)
     }
 
     func testDisplayDisconnectAndReconnectRebuildUnitsWithoutShowingPanels() {

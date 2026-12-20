@@ -720,14 +720,14 @@ final class AppsTaskbarTests: XCTestCase {
         XCTAssertFalse(secondPanel.isVisible)
         XCTAssertEqual(fresh.titleOfSelectedItem, "List")
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(old.action), to: old.target, from: old))
-        XCTAssertEqual(store.catalogMode, .list)
+        XCTAssertEqual(store.preferences.catalogMode, .list)
         #if DESKMOTE_APPS_TEST_HOOKS
         XCTAssertEqual(menu.catalogClipReconciliationCount, before)
         #endif
         let freshMenu = try XCTUnwrap(fresh.menu)
         let grid = try XCTUnwrap(fresh.item(withTitle: "Grid"))
         freshMenu.performActionForItem(at: fresh.index(of: grid))
-        XCTAssertEqual(store.catalogMode, .grid)
+        XCTAssertEqual(store.preferences.catalogMode, .grid)
         XCTAssertEqual(findTrigger(in: menu)?.titleOfSelectedItem, "Grid")
         XCTAssertTrue(controller.isPresented)
     }
@@ -755,11 +755,11 @@ final class AppsTaskbarTests: XCTestCase {
         XCTAssertTrue(fresh.parentView === header)
         XCTAssertTrue(fresh.attachedWindow === controller.panel)
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(old.action), to: old.target, from: old))
-        XCTAssertEqual(store.catalogMode, .list)
+        XCTAssertEqual(store.preferences.catalogMode, .list)
         let freshMenu = try XCTUnwrap(fresh.menu)
         let grid = try XCTUnwrap(fresh.item(withTitle: "Grid"))
         freshMenu.performActionForItem(at: fresh.index(of: grid))
-        XCTAssertEqual(store.catalogMode, .grid)
+        XCTAssertEqual(store.preferences.catalogMode, .grid)
     }
 
     func testAppsPopupClipsItsMaterialToRoundedCornersInHiddenPanel() throws {

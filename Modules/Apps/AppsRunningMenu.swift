@@ -124,33 +124,29 @@ private final class AppsPendingQuitFocus {
 @MainActor
 final class AppsRunningMenu {
     private let commands: AppsMenuCommands
-    private let environment: AppsQuitFocusEnvironment
-    private let searchField: NSSearchField
-    private let pins: AppsPinnedItems
+    private let focus: AppsQuitFocusSession
+    let presentMenu: (NSMenu, CGPoint, NSView) -> Bool
     private let runningWindows: (pid_t) -> [AppsWindowAction]
     private let dismiss: () -> Void
-    private var runningRootIdentity: UUID?
-    private var pendingQuitFocus: AppsPendingQuitFocus?
 
     init(commands: AppsMenuCommands, environment: AppsQuitFocusEnvironment,
          searchField: NSSearchField, pins: AppsPinnedItems,
          runningWindows: @escaping (pid_t) -> [AppsWindowAction], dismiss: @escaping () -> Void) {
         self.commands = commands
-        self.environment = environment
-        self.searchField = searchField
-        self.pins = pins
+        presentMenu = environment.presentMenu
+        focus = AppsQuitFocusSession(commands: commands, environment: environment, searchField: searchField, pins: pins)
         self.runningWindows = runningWindows
         self.dismiss = dismiss
     }
 
-    var presentMenu: (NSMenu, CGPoint, NSView) -> Bool { environment.presentMenu }
+    func invalidate() { focus.invalidate() }
 
     func menu(for app: NSRunningApplication, allowsQuit: Bool, isCurrent: @escaping () -> Bool) -> NSMenu? {
         guard commands.isActive, isCurrent() else { return nil }
         let menu = AppsRunningRootMenu()
         menu.autoenablesItems = false
-        menu.onOpen = { [weak self] menu in self?.runningMenuOpened(menu) }
-        menu.onClose = { [weak self] menu in self?.runningMenuClosed(menu) }
+        menu.onOpen = { [weak self] menu in self?.focus.runningMenuOpened(menu) }
+        menu.onClose = { [weak self] menu in self?.focus.runningMenuClosed(menu) }
         let windows = runningWindows(app.processIdentifier)
         for window in windows {
             let entry = commands.item(window.title) { [weak self] in
@@ -184,13 +180,32 @@ final class AppsRunningMenu {
         if allowsQuit {
             menu.addItem(commands.item(String(localized: "Quit", table: "Apps")) { [weak self, weak menu] in
                 guard let self, isCurrent() else { return }
-                quitRunningApplication(app, from: menu)
+                focus.quitRunningApplication(app, from: menu)
             })
         }
         return menu
     }
 
-    private func runningMenuOpened(_ menu: AppsRunningRootMenu) {
+}
+
+@MainActor
+private final class AppsQuitFocusSession {
+    private let commands: AppsMenuCommands
+    private let environment: AppsQuitFocusEnvironment
+    private let searchField: NSSearchField
+    private let pins: AppsPinnedItems
+    private var runningRootIdentity: UUID?
+    private var pendingQuitFocus: AppsPendingQuitFocus?
+
+    init(commands: AppsMenuCommands, environment: AppsQuitFocusEnvironment,
+         searchField: NSSearchField, pins: AppsPinnedItems) {
+        self.commands = commands
+        self.environment = environment
+        self.searchField = searchField
+        self.pins = pins
+    }
+
+    func runningMenuOpened(_ menu: AppsRunningRootMenu) {
         invalidate()
         runningRootIdentity = menu.identity
         menu.isClosed = false
@@ -202,13 +217,13 @@ final class AppsRunningMenu {
         menu.presentationRevision = commands.revision
     }
 
-    private func runningMenuClosed(_ menu: AppsRunningRootMenu) {
+    func runningMenuClosed(_ menu: AppsRunningRootMenu) {
         menu.isClosed = true
         guard let attempt = pendingQuitFocus, attempt.menuIdentity == menu.identity else { return }
         receiveQuitFocus(.menuClosed, for: attempt)
     }
 
-    private func quitRunningApplication(_ app: NSRunningApplication, from menu: AppsRunningRootMenu?) {
+    func quitRunningApplication(_ app: NSRunningApplication, from menu: AppsRunningRootMenu?) {
         guard let menu, runningRootIdentity == menu.identity, menu.presentationRevision == commands.revision,
               let panel = menu.intendedPanel, panel === searchField.attachedWindow, panel.isVisible, canRestoreSearch(in: panel),
               environment.frontmost()?.isEqual(app) == true else {

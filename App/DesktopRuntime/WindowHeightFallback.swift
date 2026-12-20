@@ -179,17 +179,41 @@ final class WindowHeightFallback: Sendable {
         }
     }
 
+    private struct Adjustment: Sendable {
+        let readFrame: @Sendable (AXElementKey) -> CGRect?
+        let write: @Sendable (HeightWriteAction, AXElementKey) -> AXError
+        let context: @Sendable () -> WindowHeightFallbackContext?
+        let finalContext: @Sendable () -> WindowHeightFallbackContext?
+        let resolve: @Sendable (OnScreenWindow, WindowHeightFallbackContext) -> HeightFallbackResolution
+        let isCurrent: @Sendable (HeightFallbackProof) -> Bool
+        let isCurrentPosition: @Sendable (HeightFallbackProof) -> Bool
+        let membership: @Sendable (HeightFallbackProof, String, Int) -> HeightFallbackMembership
+        let readNativeDesktop: @Sendable (HeightFallbackProof, Int) -> Bool?
+        let isLeftMouseButtonDown: @Sendable () -> Bool
 
-    private let readFrame: @Sendable (AXElementKey) -> CGRect?
-    private let write: @Sendable (HeightWriteAction, AXElementKey) -> AXError
-    private let context: @Sendable () -> WindowHeightFallbackContext?
-    private let finalContext: @Sendable () -> WindowHeightFallbackContext?
-    private let resolve: @Sendable (OnScreenWindow, WindowHeightFallbackContext) -> HeightFallbackResolution
-    private let isCurrent: @Sendable (HeightFallbackProof) -> Bool
-    private let isCurrentPosition: @Sendable (HeightFallbackProof) -> Bool
-    private let membership: @Sendable (HeightFallbackProof, String, Int) -> HeightFallbackMembership
-    private let readNativeDesktop: @Sendable (HeightFallbackProof, Int) -> Bool?
-    private let isLeftMouseButtonDown: @Sendable () -> Bool
+        func commit(_ work: Work, isPending: () -> Bool) {
+            let display = work.candidate.display
+            guard let uuid = display.displayUUID, let desktop = work.context.desktopIDs[uuid],
+                  isPending(),
+                  !isLeftMouseButtonDown(),
+                  case let .ready(proof) = resolve(work.candidate.row, work.context),
+                  isPending(), isCurrentPosition(proof) else { return }
+            let admitted = membership(proof, uuid, desktop)
+            guard admitted.permits(using: { readNativeDesktop(proof, desktop) }),
+                  let frame = readFrame(proof.element),
+                  let current = context(), current.epoch == work.context.epoch,
+                  current.desktopIDs[uuid] == desktop, current.display(for: frame) == display,
+                  let action = pollAdjustment(for: frame, on: display), isCurrent(proof),
+                  let latest = finalContext(), latest.epoch == current.epoch,
+                  latest.desktopIDs[uuid] == desktop, latest.display(for: frame) == display,
+                  admitted.stillPermits(membership(proof, uuid, desktop)),
+                  isPending(),
+                  !isLeftMouseButtonDown() else { return }
+            _ = write(action, proof.element)
+        }
+    }
+
+    private let adjustment: Adjustment
     private let state = Mutex(State())
     private let checks = DispatchQueue(label: "io.github.sashokey.deskmote.height-fallback.ax", qos: .utility)
 
@@ -205,16 +229,10 @@ final class WindowHeightFallback: Sendable {
              CGEventSource.buttonState(.combinedSessionState, button: .left)
          },
          readNativeDesktop: @escaping @Sendable (HeightFallbackProof, Int) -> Bool?) {
-        self.readFrame = readFrame
-        self.write = write
-        self.context = context
-        self.finalContext = finalContext ?? context
-        self.resolve = resolve
-        self.isCurrent = isCurrent
-        self.isCurrentPosition = isCurrentPosition
-        self.membership = membership
-        self.readNativeDesktop = readNativeDesktop
-        self.isLeftMouseButtonDown = isLeftMouseButtonDown
+        adjustment = Adjustment(readFrame: readFrame, write: write, context: context, finalContext: finalContext ?? context,
+                                resolve: resolve, isCurrent: isCurrent, isCurrentPosition: isCurrentPosition,
+                                membership: membership, readNativeDesktop: readNativeDesktop,
+                                isLeftMouseButtonDown: isLeftMouseButtonDown)
     }
 
     func start() {
@@ -250,7 +268,7 @@ final class WindowHeightFallback: Sendable {
             return (state.run, state.tick, state.eligibilityRevision)
         }
         guard let reservation else { return }
-        guard !isLeftMouseButtonDown(), let current = context(), current.displays.contains(where: current.permits),
+        guard !adjustment.isLeftMouseButtonDown(), let current = adjustment.context(), current.displays.contains(where: current.permits),
               let windows = sample.windows else {
             state.withLock {
                 if $0.acceptsScan(run: reservation.run, eligibilityRevision: reservation.revision) { $0.discard() }
@@ -285,31 +303,9 @@ final class WindowHeightFallback: Sendable {
 
     private func drain() {
         while let work = state.withLock({ $0.next() }) {
-            adjust(work)
+            adjustment.commit(work) { state.withLock { $0.accepts(work) } }
             state.withLock { $0.finish(work) }
         }
-    }
-
-    private func adjust(_ work: Work) {
-        let display = work.candidate.display
-        guard let uuid = display.displayUUID, let desktop = work.context.desktopIDs[uuid],
-              state.withLock({ $0.accepts(work) }),
-              !isLeftMouseButtonDown(),
-              case let .ready(proof) = resolve(work.candidate.row, work.context),
-              state.withLock({ $0.accepts(work) }), isCurrentPosition(proof) else { return }
-        let admitted = membership(proof, uuid, desktop)
-        guard admitted.permits(using: { readNativeDesktop(proof, desktop) }),
-              let frame = readFrame(proof.element),
-              let current = context(), current.epoch == work.context.epoch,
-              current.desktopIDs[uuid] == desktop, current.display(for: frame) == display,
-              let action = pollAdjustment(for: frame, on: display), isCurrent(proof),
-              let latest = finalContext(), latest.epoch == current.epoch,
-              latest.desktopIDs[uuid] == desktop, latest.display(for: frame) == display,
-              admitted.stillPermits(membership(proof, uuid, desktop)),
-              state.withLock({ $0.accepts(work) }),
-              !isLeftMouseButtonDown() else { return }
-        let result = write(action, proof.element)
-        _ = result
     }
 
     #if DESKMOTE_TEST
@@ -378,7 +374,7 @@ struct NativeHeightFallbackResolver: Sendable {
         case .ordinary, .unknown, .unavailable:
             guard let parent = NativeWindowParentReader.parents(for: [row.windowID])[row.windowID] else { return .unknown }
             guard parent == 0 else { return .excluded }
-            let reader = AXWindowReader(accessibility: accessibility)
+            let reader = AXWindowCapture(accessibility: accessibility)
             guard let handle = reader.captureHandle(forPID: row.pid, cgWindowID: row.windowID) else { return .unknown }
             let (roleStatus, role) = accessibility.copy(handle.element, kAXRoleAttribute as CFString)
             guard roleStatus == .success, let role = role as? String else { return .unknown }
@@ -395,7 +391,7 @@ struct NativeHeightFallbackResolver: Sendable {
     private func matches(_ element: AXElementKey, key: HeightWriteKey) -> Bool {
         guard accessibility.pid(element.e) == key.pid else { return false }
         if let id = accessibility.windowID(element.e) { return id == key.windowID }
-        return AXWindowReader(accessibility: accessibility).captureHandle(
+        return AXWindowCapture(accessibility: accessibility).captureHandle(
             forPID: key.pid, cgWindowID: key.windowID, expectedElement: element) != nil
     }
 

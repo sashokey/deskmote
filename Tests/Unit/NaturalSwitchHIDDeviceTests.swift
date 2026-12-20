@@ -1,5 +1,7 @@
 import Foundation
 import IOKit
+import IOKit.hid
+import IOKit.hidsystem
 import XCTest
 import Testing
 @testable import NaturalSwitch
@@ -57,6 +59,20 @@ func internalAndVirtualTransportsAreExcluded(_ transport: String) {
 }
 
 final class NaturalSwitchDeviceMonitorTests: XCTestCase {
+    func testMissingHIDFieldsUseOnlyTheRequiredRegistryDirections() {
+        let properties: NSMutableDictionary = [kIOHIDTransportKey: "USB"]
+        var reads: [String: UInt32] = [:]
+        HIDRegistrySnapshot.fillMissingProperties(properties) { key, options in
+            reads[key] = options
+            return "inherited" as CFString
+        }
+        let ancestors = UInt32(kIORegistryIterateParents | kIORegistryIterateRecursively)
+        XCTAssertEqual(reads, [kIOHIDBuiltInKey: ancestors, kIOHIDVirtualHIDevice: ancestors,
+                               kIOHIDPointerAccelerationTypeKey: UInt32(kIORegistryIterateRecursively)])
+        XCTAssertEqual(properties[kIOHIDTransportKey] as? String, "USB")
+        XCTAssertEqual(properties[kIOHIDPointerAccelerationTypeKey] as? String, "inherited")
+    }
+
     func testStoppedMonitorIgnoresRetiredIterator() throws {
         try MainActor.assumeIsolated {
             let fixture = try NotificationFixture()

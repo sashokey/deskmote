@@ -108,38 +108,7 @@ private func naturalSwitchRegistryChanged(_ context: UnsafeMutableRawPointer?, _
         unsafe port = nil
     }
 
-    func snapshot() throws -> [HIDDevice] {
-        var iterator: io_iterator_t = 0
-        let status = unsafe IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching(kIOHIDDeviceKey), &iterator)
-        guard status == KERN_SUCCESS else { throw NaturalSwitchError.registry(status) }
-        defer { IOObjectRelease(iterator) }
-        var devices: [HIDDevice] = []
-        while case let service = IOIteratorNext(iterator), service != 0 {
-            defer { IOObjectRelease(service) }
-            var raw: Unmanaged<CFMutableDictionary>?
-            let propertyStatus = unsafe IORegistryEntryCreateCFProperties(service, &raw, kCFAllocatorDefault, 0)
-            if propertyStatus == kIOReturnNoDevice || propertyStatus == kIOReturnNotFound { continue }
-            guard propertyStatus == KERN_SUCCESS, let properties = unsafe raw?.takeRetainedValue() as NSMutableDictionary? else {
-                throw NaturalSwitchError.registry(propertyStatus)
-            }
-            for key in [kIOHIDTransportKey, kIOHIDBuiltInKey, kIOHIDVirtualHIDevice] where properties[key] == nil {
-                properties[key] = registryProperty(
-                    key, of: service, options: UInt32(kIORegistryIterateParents | kIORegistryIterateRecursively)
-                )
-            }
-            if properties[kIOHIDPointerAccelerationTypeKey] == nil {
-                properties[kIOHIDPointerAccelerationTypeKey] = registryProperty(
-                    kIOHIDPointerAccelerationTypeKey, of: service, options: UInt32(kIORegistryIterateRecursively)
-                )
-            }
-            devices.append(HIDDevice(properties: properties))
-        }
-        return devices
-    }
-
-    private func registryProperty(_ key: String, of service: io_service_t, options: UInt32) -> CFTypeRef? {
-        unsafe IORegistryEntrySearchCFProperty(service, kIOServicePlane, key as CFString, kCFAllocatorDefault, options)
-    }
+    func snapshot() throws -> [HIDDevice] { try HIDRegistrySnapshot.read() }
 
     private func registryChanged(_ iterator: io_iterator_t) {
         drain(iterator)
@@ -161,5 +130,44 @@ private func naturalSwitchRegistryChanged(_ context: UnsafeMutableRawPointer?, _
         }
         pending = work
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100), execute: work)
+    }
+}
+
+enum HIDRegistrySnapshot {
+    @MainActor
+    static func read() throws -> [HIDDevice] {
+        var iterator: io_iterator_t = 0
+        let status = unsafe IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching(kIOHIDDeviceKey), &iterator)
+        guard status == KERN_SUCCESS else { throw NaturalSwitchError.registry(status) }
+        defer { IOObjectRelease(iterator) }
+        var devices: [HIDDevice] = []
+        while case let service = IOIteratorNext(iterator), service != 0 {
+            defer { IOObjectRelease(service) }
+            var raw: Unmanaged<CFMutableDictionary>?
+            let propertyStatus = unsafe IORegistryEntryCreateCFProperties(service, &raw, kCFAllocatorDefault, 0)
+            if propertyStatus == kIOReturnNoDevice || propertyStatus == kIOReturnNotFound { continue }
+            guard propertyStatus == KERN_SUCCESS, let properties = unsafe raw?.takeRetainedValue() as NSMutableDictionary? else {
+                throw NaturalSwitchError.registry(propertyStatus)
+            }
+            fillMissingProperties(properties) { key, options in
+                registryProperty(key, of: service, options: options)
+            }
+            devices.append(HIDDevice(properties: properties))
+        }
+        return devices
+    }
+
+    static func fillMissingProperties(_ properties: NSMutableDictionary, read: (String, UInt32) -> CFTypeRef?) {
+        for key in [kIOHIDTransportKey, kIOHIDBuiltInKey, kIOHIDVirtualHIDevice] where properties[key] == nil {
+            properties[key] = read(key, UInt32(kIORegistryIterateParents | kIORegistryIterateRecursively))
+        }
+        if properties[kIOHIDPointerAccelerationTypeKey] == nil {
+            properties[kIOHIDPointerAccelerationTypeKey] = read(kIOHIDPointerAccelerationTypeKey, UInt32(kIORegistryIterateRecursively))
+        }
+    }
+
+    @MainActor
+    private static func registryProperty(_ key: String, of service: io_service_t, options: UInt32) -> CFTypeRef? {
+        unsafe IORegistryEntrySearchCFProperty(service, kIOServicePlane, key as CFString, kCFAllocatorDefault, options)
     }
 }

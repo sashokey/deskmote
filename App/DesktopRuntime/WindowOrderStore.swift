@@ -5,69 +5,39 @@ import Foundation
 final class StripOrderStore: ObservableObject {
     @Published private(set) var liveOrder: [String] = []
 
-    private let orderKey = "deskmote.windowOrder"
-    private let bootKey = "deskmote.windowOrderBootTime"
-    private let bootSessionKey = "deskmote.windowOrderBootSession"
-    private let applicationsKey = "deskmote.windowOrderApplications"
-    private let retiredAbsenceKey = "deskmote.windowOrderRetiredAbsence"
-    private let retiredElapsedKey = "deskmote.windowOrderRetiredElapsed"
-    private let bootSession: UUID?
+    private let persistence: StripOrderPersistence
 
     private var absentSince: [String: TimeInterval] = [:]
     var hasAbsentRankMemory: Bool { !absentSince.isEmpty }
     private static let rankRetentionGrace: TimeInterval = 5.0
-    private static let retiredSeatPrefix = "tabgrp-retired-"
+    private static let retiredSeatPrefix = StripOrderPersistence.retiredSeatPrefix
 
     private var stickyAppKeys: [String: String] = [:]
     private var unconfirmedSavedSeats: Set<String> = []
 
-    private let defaults: UserDefaults
     private let elapsed: () -> TimeInterval
-
 
     init(defaults: UserDefaults = .standard,
          now: @escaping () -> Date = Date.init,
          bootTimeProvider: () -> Int? = StripOrderStore.bootTimeSeconds,
          bootSessionProvider: () -> UUID? = StripOrderStore.bootSessionUUID,
          elapsed: @escaping () -> TimeInterval = StripOrderStore.elapsedTime) {
-        self.defaults = defaults
         self.elapsed = elapsed
-        bootSession = bootSessionProvider()
-
-        guard let saved = defaults.stringArray(forKey: orderKey) else { return }
-        let storedSession = (defaults.object(forKey: bootSessionKey) as? String).flatMap(UUID.init(uuidString:))
-        let sameSession = bootSession != nil && storedSession == bootSession
-        let legacy = storedSession == nil && defaults.object(forKey: bootSessionKey) == nil
-            && defaults.object(forKey: bootKey) != nil
-            && bootTimeProvider() == defaults.integer(forKey: bootKey)
-        guard sameSession || legacy else { return }
-
-        liveOrder = saved
-        stickyAppKeys = defaults.dictionary(forKey: applicationsKey) as? [String: String] ?? [:]
-        let timestamp = elapsed()
-        let retiredAbsences: [String: TimeInterval]
-        if legacy {
-            let wallNow = now()
-            var elapsedByID: [String: TimeInterval] = [:]
-            if let stored = defaults.dictionary(forKey: retiredAbsenceKey) as NSDictionary? {
-                for case let id as String in stored.allKeys {
-                    if let date = stored[id] as? Date { elapsedByID[id] = timestamp - wallNow.timeIntervalSince(date) }
-                }
-            }
-            retiredAbsences = elapsedByID
-        } else {
-            retiredAbsences = defaults.dictionary(forKey: retiredElapsedKey) as? [String: TimeInterval] ?? [:]
-        }
-        for id in saved where id.hasPrefix(Self.retiredSeatPrefix) {
-            if let since = retiredAbsences[id], since >= 0, since <= timestamp {
+        persistence = StripOrderPersistence(defaults: defaults, bootSession: bootSessionProvider())
+        guard let saved = persistence.load(now: now, elapsed: elapsed, bootTime: bootTimeProvider) else { return }
+        liveOrder = saved.ids
+        stickyAppKeys = saved.appKeys
+        let timestamp = saved.timestamp
+        for id in saved.ids where id.hasPrefix(Self.retiredSeatPrefix) {
+            if let since = saved.retiredAbsences[id], since >= 0, since <= timestamp {
                 absentSince[id] = since
             } else {
                 absentSince[id] = timestamp - Self.rankRetentionGrace - 1
             }
         }
-        if legacy { liveOrder = orderRetainingRanks(at: timestamp) }
+        if saved.legacy { liveOrder = orderRetainingRanks(at: timestamp) }
         unconfirmedSavedSeats = Set(liveOrder)
-        if legacy { persistLiveOrder() }
+        if saved.legacy { persistLiveOrder() }
     }
 
     func trackInventory(snapshots: AnyPublisher<DockSnapshot, Never>,
@@ -195,13 +165,7 @@ final class StripOrderStore: ObservableObject {
     }
 
     private func persistLiveOrder() {
-        guard let bootSession else { return }
-        let liveIDs = Set(liveOrder)
-        let retiredAbsences = absentSince.filter { liveIDs.contains($0.key) && $0.key.hasPrefix(Self.retiredSeatPrefix) }
-        defaults.set(retiredAbsences, forKey: retiredElapsedKey)
-        defaults.set(StripOrdering.persistableLiveOrder(liveOrder), forKey: orderKey)
-        defaults.set(stickyAppKeys.filter { liveIDs.contains($0.key) }, forKey: applicationsKey)
-        defaults.set(bootSession.uuidString, forKey: bootSessionKey)
+        persistence.save(liveOrder, appKeys: stickyAppKeys, absentSince: absentSince)
     }
 
     private nonisolated static func bootTimeSeconds() -> Int? {
@@ -227,5 +191,64 @@ final class StripOrderStore: ObservableObject {
 
     private nonisolated static func elapsedTime() -> TimeInterval {
         Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000
+    }
+}
+
+@MainActor
+private struct StripOrderPersistence {
+    static let retiredSeatPrefix = "tabgrp-retired-"
+    let defaults: UserDefaults
+    let bootSession: UUID?
+    private let orderKey = "deskmote.windowOrder"
+    private let bootKey = "deskmote.windowOrderBootTime"
+    private let bootSessionKey = "deskmote.windowOrderBootSession"
+    private let applicationsKey = "deskmote.windowOrderApplications"
+    private let retiredAbsenceKey = "deskmote.windowOrderRetiredAbsence"
+    private let retiredElapsedKey = "deskmote.windowOrderRetiredElapsed"
+
+    struct Record {
+        let ids: [String]
+        let appKeys: [String: String]
+        let timestamp: TimeInterval
+        let retiredAbsences: [String: TimeInterval]
+        let legacy: Bool
+    }
+
+    func load(now: () -> Date, elapsed: () -> TimeInterval, bootTime: () -> Int?) -> Record? {
+        guard let saved = defaults.stringArray(forKey: orderKey) else { return nil }
+        let storedSession = (defaults.object(forKey: bootSessionKey) as? String).flatMap(UUID.init(uuidString:))
+        let sameSession = bootSession != nil && storedSession == bootSession
+        let legacy = storedSession == nil && defaults.object(forKey: bootSessionKey) == nil
+            && defaults.object(forKey: bootKey) != nil
+            && bootTime() == defaults.integer(forKey: bootKey)
+        guard sameSession || legacy else { return nil }
+
+        let appKeys = defaults.dictionary(forKey: applicationsKey) as? [String: String] ?? [:]
+        let timestamp = elapsed()
+        let retiredAbsences: [String: TimeInterval]
+        if legacy {
+            let wallNow = now()
+            var elapsedByID: [String: TimeInterval] = [:]
+            if let stored = defaults.dictionary(forKey: retiredAbsenceKey) as NSDictionary? {
+                for case let id as String in stored.allKeys {
+                    if let date = stored[id] as? Date { elapsedByID[id] = timestamp - wallNow.timeIntervalSince(date) }
+                }
+            }
+            retiredAbsences = elapsedByID
+        } else {
+            retiredAbsences = defaults.dictionary(forKey: retiredElapsedKey) as? [String: TimeInterval] ?? [:]
+        }
+        return Record(ids: saved, appKeys: appKeys, timestamp: timestamp,
+                      retiredAbsences: retiredAbsences, legacy: legacy)
+    }
+
+    func save(_ liveOrder: [String], appKeys: [String: String], absentSince: [String: TimeInterval]) {
+        guard let bootSession else { return }
+        let liveIDs = Set(liveOrder)
+        let retiredAbsences = absentSince.filter { liveIDs.contains($0.key) && $0.key.hasPrefix(Self.retiredSeatPrefix) }
+        defaults.set(retiredAbsences, forKey: retiredElapsedKey)
+        defaults.set(StripOrdering.persistableLiveOrder(liveOrder), forKey: orderKey)
+        defaults.set(appKeys.filter { liveIDs.contains($0.key) }, forKey: applicationsKey)
+        defaults.set(bootSession.uuidString, forKey: bootSessionKey)
     }
 }

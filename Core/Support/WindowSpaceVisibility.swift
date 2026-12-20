@@ -55,12 +55,39 @@ struct HeightMembershipStamp: Equatable, Sendable {
     let isMember: Bool
 }
 
-struct WindowSpaceSnapshot: Equatable, Sendable {
-    private struct VisiblePlacement: Equatable, Sendable {
-        let display: String
-        let spaceID: Int
+private struct WindowNumberHistory: Equatable, Sendable {
+    private var requestedIdentities: [UInt32: Set<WindowSpaceIdentity>] = [:]
+    private var retiredWindowNumbers: [UInt32] = []
+
+    mutating func track(_ identities: Set<WindowSpaceIdentity>, hasLayouts: Bool,
+                        memberships: [WindowSpaceIdentity: Set<Int>], unconfirmedMemberships: Set<WindowSpaceIdentity>) {
+        let previouslyRequested = !hasLayouts ? Set<WindowSpaceIdentity>() :
+            Set(requestedIdentities.values.flatMap { $0 })
+        let retired = Set(memberships.keys).union(unconfirmedMemberships).union(previouslyRequested).subtracting(identities)
+        let added = Set(retired.map(\.windowID))
+        retiredWindowNumbers.removeAll(where: added.contains)
+        retiredWindowNumbers.append(contentsOf: added.sorted())
+        retiredWindowNumbers = Array(retiredWindowNumbers.suffix(4096))
+        requestedIdentities = Dictionary(grouping: identities, by: \.windowID).mapValues(Set.init)
     }
 
+    mutating func confirm(_ identity: WindowSpaceIdentity) {
+        retiredWindowNumbers.removeAll { $0 == identity.windowID }
+    }
+
+    func reuses(_ identity: WindowSpaceIdentity, hasEvidence: (WindowSpaceIdentity) -> Bool) -> Bool {
+        retiredWindowNumbers.contains(identity.windowID) || (requestedIdentities[identity.windowID]?.contains { prior in
+            prior != identity && hasEvidence(prior)
+        } ?? false)
+    }
+}
+
+private struct VisiblePlacement: Equatable, Sendable {
+    let display: String
+    let spaceID: Int
+}
+
+private struct SpaceDisplayTransfers: Equatable, Sendable {
     private struct DisplayTransfer: Equatable, Sendable {
         let source: String
         let destination: String
@@ -68,23 +95,205 @@ struct WindowSpaceSnapshot: Equatable, Sendable {
         var retainedPlacement: VisiblePlacement?
     }
 
+    private var displayTransfers: [WindowSpaceIdentity: DisplayTransfer] = [:]
+
+    func isConfirmed(_ identity: WindowSpaceIdentity) -> Bool? { displayTransfers[identity]?.confirmed }
+
+    func hasRetainedPlacement(where isCurrent: (VisiblePlacement) -> Bool) -> Bool {
+        displayTransfers.values.contains { !$0.confirmed && $0.retainedPlacement.map(isCurrent) == true }
+    }
+
+    func placement(for identity: WindowSpaceIdentity) -> VisiblePlacement? {
+        guard let transfer = displayTransfers[identity], !transfer.confirmed else { return nil }
+        return transfer.retainedPlacement
+    }
+
+    mutating func releasePlacements() {
+        for identity in displayTransfers.keys { displayTransfers[identity]?.retainedPlacement = nil }
+    }
+
+    mutating func releaseUnconfirmedTransferPlacement(for identity: WindowSpaceIdentity) {
+        guard displayTransfers[identity]?.confirmed == false else { return }
+        displayTransfers[identity]?.retainedPlacement = nil
+    }
+
+    func pending(in requests: [WindowSpaceRequest], attachedDisplays: Set<String>? = nil) -> [WindowSpaceRequest] {
+        requests.filter { request in
+            guard !request.isParked, let transfer = displayTransfers[request.identity], !transfer.confirmed else { return false }
+            return request.displayUUID == transfer.destination && attachedDisplays?.contains(transfer.destination) != false
+        }
+    }
+
+    mutating func clearConfirmed() {
+        displayTransfers = displayTransfers.filter { !$0.value.confirmed }
+    }
+
+    mutating func remove(_ identity: WindowSpaceIdentity) {
+        displayTransfers.removeValue(forKey: identity)
+    }
+
+    mutating func retain(for requests: [WindowSpaceRequest], canRetainConfirmedTransfer: Bool) {
+        let priorTransfers = displayTransfers
+        displayTransfers = Dictionary(requests.compactMap { request in
+            guard var transfer = priorTransfers[request.identity],
+                  transfer.destination == request.displayUUID else { return nil }
+            if request.isParked || !request.isOnDesktop || !canRetainConfirmedTransfer {
+                transfer.retainedPlacement = nil
+            }
+            return (request.identity, transfer)
+        }, uniquingKeysWith: { first, _ in first })
+    }
+
+    mutating func begin(_ identity: WindowSpaceIdentity, from source: String, to destination: String,
+                        retaining placement: VisiblePlacement?) {
+        displayTransfers[identity] = DisplayTransfer(source: source, destination: destination, retainedPlacement: placement)
+    }
+
+    mutating func accepts(_ identity: WindowSpaceIdentity, spaces: Set<Int>?, attachedDisplays: Set<String>?,
+                          targetedTransferRead: Bool, layouts: [String: SpaceLayoutSnapshot]) -> Bool {
+        if let transfer = displayTransfers[identity] {
+            let reachesDestination = spaces.map { membership in
+                (layouts[transfer.destination] ?? layouts["Main"]).map { !membership.isDisjoint(with: $0.orderedSpaceIDs) } == true
+            } == true && attachedDisplays?.contains(transfer.destination) != false
+            if reachesDestination {
+                if targetedTransferRead {
+                    displayTransfers[identity]?.confirmed = true
+                } else {
+                    displayTransfers.removeValue(forKey: identity)
+                }
+            } else {
+                guard transfer.confirmed else { return false }
+                if let spaces, !spaces.isEmpty, let source = layouts[transfer.source] ?? layouts["Main"],
+                   spaces.isSubset(of: source.orderedSpaceIDs) { return false }
+            }
+        }
+        return true
+    }
+}
+
+private struct SpaceOverlapPlacements: Equatable, Sendable {
     private struct OverlapMembership: Equatable, Sendable {
         let proof: WindowDisplayOverlap
         let spaces: Set<Int>
     }
 
-    var layouts: [String: SpaceLayoutSnapshot]
-    var memberships: [WindowSpaceIdentity: Set<Int>]
-    var heightMembershipStamps: [WindowSpaceIdentity: HeightMembershipStamp] = [:]
-    private var requestedIdentities: [UInt32: Set<WindowSpaceIdentity>] = [:]
-    private var retiredWindowNumbers: [UInt32] = []
-    private var requiresFreshMembership = false
-    private var unconfirmedMemberships: Set<WindowSpaceIdentity> = []
-    private var externalDisplayUUIDs: [WindowSpaceIdentity: String] = [:]
-    private var displayTransfers: [WindowSpaceIdentity: DisplayTransfer] = [:]
     private var overlapMemberships: [WindowSpaceIdentity: OverlapMembership] = [:]
     private var retainedOverlapPlacements: [WindowSpaceIdentity: VisiblePlacement] = [:]
     private var retainedEarlyMembershipPlacements: [WindowSpaceIdentity: VisiblePlacement] = [:]
+
+    var hasMembership: Bool { !overlapMemberships.isEmpty }
+    func early(_ identity: WindowSpaceIdentity) -> VisiblePlacement? { retainedEarlyMembershipPlacements[identity] }
+
+    func placement(for identity: WindowSpaceIdentity) -> VisiblePlacement? {
+        return retainedOverlapPlacements[identity] ?? retainedEarlyMembershipPlacements[identity]
+    }
+
+    func hasPlacement(where isCurrent: (VisiblePlacement) -> Bool) -> Bool {
+        retainedOverlapPlacements.values.contains(where: isCurrent)
+            || retainedEarlyMembershipPlacements.values.contains(where: isCurrent)
+    }
+
+    func retainsOverlapPlacement(for identity: WindowSpaceIdentity) -> Bool {
+        retainedOverlapPlacements[identity] != nil
+    }
+
+    mutating func forget(_ identity: WindowSpaceIdentity) {
+        retainedOverlapPlacements[identity] = nil
+        retainedEarlyMembershipPlacements[identity] = nil
+    }
+
+    mutating func retain(for requests: [WindowSpaceRequest], identities: Set<WindowSpaceIdentity>) {
+        if !overlapMemberships.isEmpty {
+            overlapMemberships = overlapMemberships.filter { identity, observation in
+                requests.contains { $0.identity == identity && !$0.isParked && $0.displayOverlap == observation.proof }
+            }
+        }
+        retainedOverlapPlacements = retainedOverlapPlacements.filter { identities.contains($0.key) }
+        retainedEarlyMembershipPlacements = retainedEarlyMembershipPlacements.filter { identities.contains($0.key) }
+    }
+
+    mutating func revoke() {
+        overlapMemberships.removeAll()
+        retainedOverlapPlacements.removeAll()
+        retainedEarlyMembershipPlacements.removeAll()
+    }
+
+    func alternateDisplay(for identity: WindowSpaceIdentity?, owner: String?,
+                          overlap: WindowDisplayOverlap, attachedDisplays: Set<String>,
+                          layouts: [String: SpaceLayoutSnapshot], confirmed: Bool) -> String? {
+        guard let identity, let owner, overlap.displays.contains(owner),
+              overlap.displays.isSubset(of: attachedDisplays), attachedDisplays.contains(owner),
+              !confirmed,
+              let observation = overlapMemberships[identity], observation.proof == overlap,
+              observation.spaces.count == 1 else { return nil }
+        var memberDisplay: String?
+        for display in attachedDisplays {
+            guard display != "Main", let layout = layouts[display],
+                  layout.orderedSpaceIDs.contains(layout.currentSpaceID) else { return nil }
+            guard !observation.spaces.isDisjoint(with: layout.orderedSpaceIDs) else { continue }
+            guard memberDisplay == nil, display != owner, overlap.displays.contains(display),
+                  observation.spaces.contains(layout.currentSpaceID),
+                  !layout.fullscreenSpaceIDs.contains(layout.currentSpaceID) else { return nil }
+            memberDisplay = display
+        }
+        return memberDisplay
+    }
+
+    mutating func recordOverlapMembership(for request: WindowSpaceRequest, spaces: Set<Int>?,
+                                          attachedDisplays: Set<String>?, layouts: [String: SpaceLayoutSnapshot],
+                                          confirmed: Bool) {
+        guard !request.isParked, let proof = request.displayOverlap,
+              let spaces, !spaces.isEmpty else {
+            overlapMemberships[request.identity] = nil
+            return
+        }
+        overlapMemberships[request.identity] = OverlapMembership(proof: proof, spaces: spaces)
+        if request.isOnDesktop, let attachedDisplays,
+           let display = alternateDisplay(for: request.identity, owner: request.displayUUID,
+                                          overlap: proof, attachedDisplays: attachedDisplays,
+                                          layouts: layouts, confirmed: confirmed),
+           let layout = layouts[display] ?? layouts["Main"] {
+            retainedOverlapPlacements[request.identity] = VisiblePlacement(display: display, spaceID: layout.currentSpaceID)
+            retainedEarlyMembershipPlacements[request.identity] = nil
+        }
+    }
+
+    mutating func reconcile(_ request: WindowSpaceRequest, spaces: Set<Int>?, layouts: [String: SpaceLayoutSnapshot],
+                            canRetain: Bool, placement: (Set<Int>) -> VisiblePlacement?) {
+        let identity = request.identity
+        if let placement = retainedOverlapPlacements[identity] {
+            let geometryPermitsPlacement = request.isRecheckingDisplayOverlap
+                || request.displayOverlap?.displays.contains(placement.display) == true
+            if request.isParked || !request.isOnDesktop || request.displayUUID == nil || !geometryPermitsPlacement {
+                retainedOverlapPlacements[identity] = nil
+            } else if let spaces {
+                let layout = request.displayUUID.flatMap { layouts[$0] ?? layouts["Main"] }
+                let confirmsOwner = layout.map {
+                    !spaces.isDisjoint(with: $0.orderedSpaceIDs)
+                } == true
+                if confirmsOwner || !spaces.contains(placement.spaceID) {
+                    retainedOverlapPlacements[identity] = nil
+                }
+            }
+        }
+        if request.isParked || !request.isOnDesktop || request.displayUUID == nil {
+            retainedEarlyMembershipPlacements[identity] = nil
+        } else if let spaces, canRetain {
+            retainedEarlyMembershipPlacements[identity] = placement(spaces)
+        }
+    }
+}
+
+struct WindowSpaceSnapshot: Equatable, Sendable {
+    var layouts: [String: SpaceLayoutSnapshot]
+    var memberships: [WindowSpaceIdentity: Set<Int>]
+    var heightMembershipStamps: [WindowSpaceIdentity: HeightMembershipStamp] = [:]
+    private var numbers = WindowNumberHistory()
+    private var transfers = SpaceDisplayTransfers()
+    private var overlaps = SpaceOverlapPlacements()
+    private var requiresFreshMembership = false
+    private var unconfirmedMemberships: Set<WindowSpaceIdentity> = []
+    private var externalDisplayUUIDs: [WindowSpaceIdentity: String] = [:]
 
     init(layouts: [String: SpaceLayoutSnapshot] = [:], memberships: [WindowSpaceIdentity: Set<Int>] = [:]) {
         self.layouts = layouts
@@ -94,7 +303,7 @@ struct WindowSpaceSnapshot: Equatable, Sendable {
     func confirmedMembership(for identity: WindowSpaceIdentity, on displayUUID: String,
                              active: SpaceLayoutSnapshot) -> Bool? {
         guard let stamp = heightMembershipStamps[identity], stamp.displayUUID == displayUUID,
-              displayTransfers[identity]?.confirmed != false,
+              transfers.isConfirmed(identity) != false,
               (layouts[displayUUID] ?? (layouts.count == 1 ? layouts["Main"] : nil)) == active,
               stamp.spaceID == active.currentSpaceID else { return nil }
         return active.orderedSpaceIDs.contains(active.currentSpaceID)
@@ -102,21 +311,18 @@ struct WindowSpaceSnapshot: Equatable, Sendable {
             && stamp.isMember
     }
 
-    var hasProjectionMembership: Bool { !memberships.isEmpty || !overlapMemberships.isEmpty }
+    var hasProjectionMembership: Bool { !memberships.isEmpty || overlaps.hasMembership }
 
     var hasRetainedTransferPlacement: Bool {
-        retainedOverlapPlacements.values.contains(where: isCurrent)
-            || retainedEarlyMembershipPlacements.values.contains(where: isCurrent)
-            || displayTransfers.values.contains { !$0.confirmed && $0.retainedPlacement.map(isCurrent) == true }
+        overlaps.hasPlacement(where: isCurrent) || transfers.hasRetainedPlacement(where: isCurrent)
     }
 
     func retainsOverlapPlacement(for identity: WindowSpaceIdentity) -> Bool {
-        retainedOverlapPlacements[identity] != nil
+        overlaps.retainsOverlapPlacement(for: identity)
     }
 
     mutating func releaseUnconfirmedTransferPlacement(for identity: WindowSpaceIdentity) {
-        guard displayTransfers[identity]?.confirmed == false else { return }
-        displayTransfers[identity]?.retainedPlacement = nil
+        transfers.releaseUnconfirmedTransferPlacement(for: identity)
     }
 
     func permitsProjection(on displayUUID: String?) -> Bool {
@@ -140,15 +346,12 @@ struct WindowSpaceSnapshot: Equatable, Sendable {
     }
 
     func transfers(in requests: [WindowSpaceRequest], attachedDisplays: Set<String>? = nil) -> [WindowSpaceRequest] {
-        requests.filter { request in
-            guard !request.isParked, let transfer = displayTransfers[request.identity], !transfer.confirmed else { return false }
-            return request.displayUUID == transfer.destination && attachedDisplays?.contains(transfer.destination) != false
-        }
+        transfers.pending(in: requests, attachedDisplays: attachedDisplays)
     }
 
     func clearingConfirmedTransfers() -> Self {
         var next = self
-        next.displayTransfers = displayTransfers.filter { !$0.value.confirmed }
+        next.transfers.clearConfirmed()
         return next
     }
 
@@ -170,54 +373,28 @@ struct WindowSpaceSnapshot: Equatable, Sendable {
 
     func alternateDisplay(for identity: WindowSpaceIdentity?, owner: String?,
                           overlap: WindowDisplayOverlap, attachedDisplays: Set<String>) -> String? {
-        guard let identity, let owner, overlap.displays.contains(owner),
-              overlap.displays.isSubset(of: attachedDisplays), attachedDisplays.contains(owner),
-              displayTransfers[identity]?.confirmed != true,
-              let observation = overlapMemberships[identity], observation.proof == overlap,
-              observation.spaces.count == 1 else { return nil }
-        var memberDisplay: String?
-        for display in attachedDisplays {
-            guard display != "Main", let layout = layouts[display],
-                  layout.orderedSpaceIDs.contains(layout.currentSpaceID) else { return nil }
-            guard !observation.spaces.isDisjoint(with: layout.orderedSpaceIDs) else { continue }
-            guard memberDisplay == nil, display != owner, overlap.displays.contains(display),
-                  observation.spaces.contains(layout.currentSpaceID),
-                  !layout.fullscreenSpaceIDs.contains(layout.currentSpaceID) else { return nil }
-            memberDisplay = display
-        }
-        return memberDisplay
+        guard let identity else { return nil }
+        return overlaps.alternateDisplay(for: identity, owner: owner, overlap: overlap, attachedDisplays: attachedDisplays,
+                                         layouts: layouts, confirmed: transfers.isConfirmed(identity) == true)
     }
 
     mutating func recordOverlapMembership(for request: WindowSpaceRequest, spaces: Set<Int>?,
                                           attachedDisplays: Set<String>? = nil) {
-        guard !request.isParked, let proof = request.displayOverlap,
-              let spaces, !spaces.isEmpty else {
-            overlapMemberships[request.identity] = nil
-            return
-        }
-        overlapMemberships[request.identity] = OverlapMembership(proof: proof, spaces: spaces)
-        if request.isOnDesktop, let attachedDisplays,
-           let display = alternateDisplay(for: request.identity, owner: request.displayUUID,
-                                          overlap: proof, attachedDisplays: attachedDisplays),
-           let layout = layout(on: display) {
-            retainedOverlapPlacements[request.identity] = VisiblePlacement(display: display, spaceID: layout.currentSpaceID)
-            retainedEarlyMembershipPlacements[request.identity] = nil
-        }
+        overlaps.recordOverlapMembership(for: request, spaces: spaces, attachedDisplays: attachedDisplays,
+                                         layouts: layouts, confirmed: transfers.isConfirmed(request.identity) == true)
     }
 
     mutating func resolveAlternateTransfer(for request: WindowSpaceRequest, attachedDisplays: Set<String>) -> Bool {
-        guard displayTransfers[request.identity]?.confirmed == false, let overlap = request.displayOverlap,
+        guard transfers.isConfirmed(request.identity) == false, let overlap = request.displayOverlap,
               alternateDisplay(for: request.identity, owner: request.displayUUID, overlap: overlap,
                                attachedDisplays: attachedDisplays) != nil else { return false }
-        displayTransfers.removeValue(forKey: request.identity)
+        transfers.remove(request.identity)
         return true
     }
 
     mutating func revokeOverlapMemberships() {
-        overlapMemberships.removeAll()
-        retainedOverlapPlacements.removeAll()
-        retainedEarlyMembershipPlacements.removeAll()
-        for identity in displayTransfers.keys { displayTransfers[identity]?.retainedPlacement = nil }
+        overlaps.revoke()
+        transfers.releasePlacements()
     }
 
     func uniqueDisplay(for identity: WindowSpaceIdentity?, among displays: Set<String>) -> String? {
@@ -237,48 +414,26 @@ struct WindowSpaceSnapshot: Equatable, Sendable {
         let canRetainConfirmedTransfer = !afterSpaceChange && (observation.map { $0.layouts == layouts } ?? true)
         var next = canRetainConfirmedTransfer ? self : clearingConfirmedTransfers()
         if !canRetainConfirmedTransfer { next.revokeOverlapMemberships() }
-        if !next.overlapMemberships.isEmpty {
-            next.overlapMemberships = next.overlapMemberships.filter { identity, observation in
-                requests.contains { $0.identity == identity && !$0.isParked && $0.displayOverlap == observation.proof }
-            }
-        }
-        let previouslyRequested = layouts.isEmpty ? Set<WindowSpaceIdentity>() :
-            Set(requestedIdentities.values.flatMap { $0 })
-        let retired = Set(memberships.keys).union(unconfirmedMemberships).union(previouslyRequested).subtracting(identities)
-        let added = Set(retired.map(\.windowID))
-        next.retiredWindowNumbers.removeAll(where: added.contains)
-        next.retiredWindowNumbers.append(contentsOf: added.sorted())
-        next.retiredWindowNumbers = Array(next.retiredWindowNumbers.suffix(4096))
+        next.overlaps.retain(for: requests, identities: identities)
+        next.numbers.track(identities, hasLayouts: !layouts.isEmpty, memberships: memberships,
+                           unconfirmedMemberships: unconfirmedMemberships)
         next.memberships = memberships.filter { identities.contains($0.key) }
         next.heightMembershipStamps = next.heightMembershipStamps.filter { identities.contains($0.key) }
-        next.retainedOverlapPlacements = next.retainedOverlapPlacements.filter { identities.contains($0.key) }
-        next.retainedEarlyMembershipPlacements = next.retainedEarlyMembershipPlacements.filter { identities.contains($0.key) }
-        next.requestedIdentities = Dictionary(grouping: identities, by: \.windowID).mapValues(Set.init)
         next.unconfirmedMemberships.formIntersection(identities)
         next.unconfirmedMemberships.formUnion(identities.filter(reusesWindowNumber))
         next.externalDisplayUUIDs = Dictionary(requests.compactMap { request in
             guard !request.isParked, let displayUUID = request.displayUUID else { return nil }
             return (request.identity, displayUUID)
         }, uniquingKeysWith: { first, _ in first })
-        let priorTransfers = next.displayTransfers
-        next.displayTransfers = Dictionary(requests.compactMap { request in
-            guard var transfer = priorTransfers[request.identity],
-                  transfer.destination == request.displayUUID else { return nil }
-            if request.isParked || !request.isOnDesktop || !canRetainConfirmedTransfer {
-                transfer.retainedPlacement = nil
-            }
-            return (request.identity, transfer)
-        }, uniquingKeysWith: { first, _ in first })
+        next.transfers.retain(for: requests, canRetainConfirmedTransfer: canRetainConfirmedTransfer)
         for request in requests where !request.isParked {
             let identity = request.identity
             guard let destination = request.displayUUID else { continue }
             if let source = externalDisplayUUIDs[identity], source != destination {
                 let placement = request.isOnDesktop && canRetainConfirmedTransfer
                     ? retainedPlacement(for: identity) ?? confirmedPlacement(for: identity, on: source) : nil
-                next.displayTransfers[identity] = DisplayTransfer(source: source, destination: destination,
-                                                                  retainedPlacement: placement)
-                next.retainedOverlapPlacements[identity] = nil
-                next.retainedEarlyMembershipPlacements[identity] = nil
+                next.transfers.begin(identity, from: source, to: destination, retaining: placement)
+                next.overlaps.forget(identity)
                 next.memberships.removeValue(forKey: identity)
                 next.unconfirmedMemberships.insert(identity)
             }
@@ -288,43 +443,12 @@ struct WindowSpaceSnapshot: Equatable, Sendable {
         for request in requests {
             let identity = request.identity
             let spaces = observation?.memberships[identity]
-            if let placement = next.retainedOverlapPlacements[identity] {
-                let geometryPermitsPlacement = request.isRecheckingDisplayOverlap
-                    || request.displayOverlap?.displays.contains(placement.display) == true
-                if request.isParked || !request.isOnDesktop || request.displayUUID == nil || !geometryPermitsPlacement {
-                    next.retainedOverlapPlacements[identity] = nil
-                } else if let spaces {
-                    let confirmsOwner = next.layout(on: request.displayUUID).map {
-                        !spaces.isDisjoint(with: $0.orderedSpaceIDs)
-                    } == true
-                    if confirmsOwner || !spaces.contains(placement.spaceID) {
-                        next.retainedOverlapPlacements[identity] = nil
-                    }
-                }
+            let canRetain = canRetainConfirmedTransfer && next.transfers.isConfirmed(identity) == nil
+            next.overlaps.reconcile(request, spaces: spaces, layouts: next.layouts, canRetain: canRetain) { shown in
+                placementBeforeDisplayAttribution(request, shownSpaces: shown, attachedDisplays: attachedDisplays)
             }
-            if request.isParked || !request.isOnDesktop || request.displayUUID == nil {
-                next.retainedEarlyMembershipPlacements[identity] = nil
-            } else if let spaces, canRetainConfirmedTransfer,
-                      next.displayTransfers[identity] == nil {
-                next.retainedEarlyMembershipPlacements[identity] = placementBeforeDisplayAttribution(
-                    request, shownSpaces: spaces, attachedDisplays: attachedDisplays)
-            }
-            if let transfer = next.displayTransfers[identity] {
-                let reachesDestination = spaces.map { membership in
-                    next.layout(on: transfer.destination).map { !membership.isDisjoint(with: $0.orderedSpaceIDs) } == true
-                } == true && attachedDisplays?.contains(transfer.destination) != false
-                if reachesDestination {
-                    if targetedTransferRead {
-                        next.displayTransfers[identity]?.confirmed = true
-                    } else {
-                        next.displayTransfers.removeValue(forKey: identity)
-                    }
-                } else {
-                    guard transfer.confirmed else { continue }
-                    if let spaces, !spaces.isEmpty, let source = next.layout(on: transfer.source),
-                       spaces.isSubset(of: source.orderedSpaceIDs) { continue }
-                }
-            }
+            guard next.transfers.accepts(identity, spaces: spaces, attachedDisplays: attachedDisplays,
+                                        targetedTransferRead: targetedTransferRead, layouts: next.layouts) else { continue }
             if (request.isParked || next.requiresFreshMembership),
                !next.layouts.isEmpty, next.memberships[identity]?.isEmpty != false {
                 next.unconfirmedMemberships.insert(identity)
@@ -337,7 +461,7 @@ struct WindowSpaceSnapshot: Equatable, Sendable {
             if let spaces, !request.isParked || !spaces.isEmpty {
                 next.memberships[identity] = spaces
                 next.unconfirmedMemberships.remove(identity)
-                next.retiredWindowNumbers.removeAll { $0 == identity.windowID }
+                next.numbers.confirm(identity)
             } else if (!request.isParked || next.memberships[identity]?.isEmpty != false),
                       displayChanged || unresolvedSpaceChange {
                 next.memberships.removeValue(forKey: identity)
@@ -348,10 +472,7 @@ struct WindowSpaceSnapshot: Equatable, Sendable {
     }
 
     private func retainedPlacement(for identity: WindowSpaceIdentity) -> VisiblePlacement? {
-        if let transfer = displayTransfers[identity], !transfer.confirmed, let placement = transfer.retainedPlacement {
-            return placement
-        }
-        return retainedOverlapPlacements[identity] ?? retainedEarlyMembershipPlacements[identity]
+        transfers.placement(for: identity) ?? overlaps.placement(for: identity)
     }
 
     private func placementBeforeDisplayAttribution(_ request: WindowSpaceRequest, shownSpaces: Set<Int>,
@@ -359,7 +480,7 @@ struct WindowSpaceSnapshot: Equatable, Sendable {
         guard let display = request.displayUUID, externalDisplayUUIDs[request.identity] == display,
               let attachedDisplays, attachedDisplays.contains(display), let sourceLayout = layouts[display],
               shownSpaces.isDisjoint(with: sourceLayout.orderedSpaceIDs),
-              let prior = retainedEarlyMembershipPlacements[request.identity]
+              let prior = overlaps.early(request.identity)
                 ?? confirmedPlacement(for: request.identity, on: display),
               attachedDisplays.contains(where: { destination in
                   guard destination != display, let layout = layouts[destination] else { return false }
@@ -381,9 +502,9 @@ struct WindowSpaceSnapshot: Equatable, Sendable {
     }
 
     private func reusesWindowNumber(_ identity: WindowSpaceIdentity) -> Bool {
-        retiredWindowNumbers.contains(identity.windowID) || (requestedIdentities[identity.windowID]?.contains { prior in
-            prior != identity && (!layouts.isEmpty || memberships[prior] != nil || unconfirmedMemberships.contains(prior))
-        } ?? false)
+        numbers.reuses(identity) { prior in
+            !layouts.isEmpty || memberships[prior] != nil || unconfirmedMemberships.contains(prior)
+        }
     }
 
     private func layout(on displayUUID: String?) -> SpaceLayoutSnapshot? {

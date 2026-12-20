@@ -6,6 +6,30 @@ import XCTest
 @testable import FnCommand
 
 final class FnCommandModuleTests: XCTestCase {
+    func testInstalledTapCandidatesExcludeOtherProcessesLocationsOptionsAndOlderIDs() {
+        var tap = CGEventTapInformation()
+        tap.eventTapID = 1
+        tap.tappingProcess = getpid()
+        tap.tapPoint = .cgSessionEventTap
+        tap.options = .listenOnly
+        var rows = [tap]
+        for id: UInt32 in 2...6 {
+            var other = tap
+            other.eventTapID = id
+            switch id {
+            case 2: other.tappingProcess = -1
+            case 3: other.processBeingTapped = 2
+            case 4: other.tapPoint = .cgAnnotatedSessionEventTap
+            case 5: other.options = .defaultTap
+            default: break
+            }
+            rows.append(other)
+        }
+        let matched = EventTapInventory.matching(rows, location: .cgSessionEventTap,
+                                                 options: .listenOnly, excluding: [6])
+        XCTAssertEqual(matched.map(\.eventTapID), [1])
+    }
+
     func testTimeoutOnlyReactivatesTheDisabledHandlerAndVerifiesBoth() throws {
         let system = TapResources()
         let pair = FnCommandTapPair()

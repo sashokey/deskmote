@@ -41,6 +41,21 @@ private final class LifecycleProcess: AppTrackerProcessProviding, Sendable {
 
 @MainActor
 final class InventoryLifecycleTests: XCTestCase {
+    func testInventoryCaptureHistoryUsesTheNewestTimedEvidenceOnlyWithinTheCurrentSession() {
+        let history = InventoryCaptureHistory()
+        let now = ContinuousClock.now
+        let earlier = AppTrackerCGWindowSnapshot(allWindowIDs: [81], onScreenWindowIDs: [81],
+            windowIDsByPID: [42: [81]], alphaByWindowID: [81: 1], capturedAt: now - .seconds(1))
+        let later = AppTrackerCGWindowSnapshot(allWindowIDs: [82], onScreenWindowIDs: [82],
+            windowIDsByPID: [42: [82]], alphaByWindowID: [82: 1], capturedAt: now)
+
+        XCTAssertEqual(history.current(later).allWindowIDs, [82])
+        XCTAssertTrue(history.current(.failed).captureFailed)
+        XCTAssertEqual(history.current(earlier).allWindowIDs, [82])
+        history.reset()
+        XCTAssertEqual(history.current(earlier).allWindowIDs, [81])
+    }
+
     func testMinimizeNotificationPublishesWithoutReadingTheWindowServerList() {
         let captures = Mutex(0)
         let tracker = AppTracker(onScreenWindowIDsProvider: {
@@ -105,6 +120,20 @@ final class InventoryLifecycleTests: XCTestCase {
         dup2(saved, STDOUT_FILENO)
         try pipe.fileHandleForWriting.close()
         return String(decoding: try pipe.fileHandleForReading.readToEnd() ?? Data(), as: UTF8.self)
+    }
+
+    func testNewSeatAfterRetirementCannotReuseAnOlderGroupToken() throws {
+        let tracker = inventoryTracker()
+        defer { tracker.stop() }
+        func admit() throws -> String {
+            tracker.installFixtureForTesting(inventoryApp(entries: []))
+            reconcileInventory(tracker, eligible: [inventoryWindow(77, bounds: inventoryFrame)],
+                               cg: inventoryCG(ids: [77], onScreen: [77]))
+            return try XCTUnwrap(tracker.fixtureAppForTesting(pid: inventoryPID)?.windowsByID[77]?.token)
+        }
+        let previous = try admit()
+        tracker.handleAppTerminated(pid: inventoryPID)
+        XCTAssertNotEqual(try admit(), previous)
     }
 
     func testSameAXWindowWaitsForAnUpdatedCGSnapshotWithoutCreatingASecondSeat() throws {
@@ -584,7 +613,7 @@ final class InventoryLifecycleTests: XCTestCase {
         let attributes = Mutex<[String]>([])
         desktop.state.withLock {
             $0.focused = 1002
-            $0.beforeRead = { name in attributes.withLock { $0.append(name) } }
+            $0.readback.beforeRead = { name in attributes.withLock { $0.append(name) } }
         }
         let reader = AXWindowReader(accessibility: desktop)
         XCTAssertEqual(reader.focusedWindowRead(forPID: -41000, messagingTimeout: 0.05,
@@ -599,7 +628,7 @@ final class InventoryLifecycleTests: XCTestCase {
     func testCancelledFocusedWindowReadCannotPublishAnIdentity() {
         let desktop = BehaviorDesktop()
         let cancellation = OperationCancellation()
-        desktop.state.withLock { $0.beforeRead = { _ in cancellation.cancel() } }
+        desktop.state.withLock { $0.readback.beforeRead = { _ in cancellation.cancel() } }
         let reader = AXWindowReader(accessibility: desktop)
         XCTAssertEqual(reader.focusedWindowRead(forPID: -41000, messagingTimeout: 0.05,
                                                cancellation: cancellation).result, .unread(.cannotComplete))
@@ -610,7 +639,7 @@ final class InventoryLifecycleTests: XCTestCase {
         let desktop = BehaviorDesktop()
         desktop.state.withLock {
             $0.focused = 1002
-            $0.beforeRead = { [weak desktop] attribute in
+            $0.readback.beforeRead = { [weak desktop] attribute in
                 guard attribute == kAXFocusedWindowAttribute as String else { return }
                 desktop?.state.withLock { state in
                     guard let old = state.windows[1002] else { return }
@@ -701,6 +730,35 @@ final class InventoryLifecycleTests: XCTestCase {
         }
     }
 
+    func testRetiringAProcessDropsItsQueuedFocusReadWithoutConsumingTheReplacementConfirmation() async {
+        let reader = FocusLifecycleReader()
+        let process = LifecycleProcess()
+        let tracker = focusTracker(reader, process: process)
+        defer { reader.gate.signal(); tracker.stop() }
+        tracker.handleFocusedWindowChanged(pid: 42)
+        await waitForFocus { reader.state.withLock { $0.reads == 1 } }
+        tracker.handleFocusedWindowChanged(pid: 42)
+        let retiringWork = tracker.pendingInventoryWorkForTesting
+        tracker.handleAppTerminated(pid: 42)
+        process.generation.withLock { $0 += 1 }
+        tracker.installFixtureForTesting(focusFixtureApp(title: "Replacement"))
+        tracker.setFrontmostPIDForTesting(42)
+        tracker.rebuildSnapshotForTesting(onScreenCGIDs: [77, 88])
+
+        reader.state.withLock { $0.result = .window(88) }
+        tracker.handleFocusedWindowChanged(pid: 42)
+        await waitForFocus { tracker.snapshot.windows[WindowID(rawValue: "cgw-88")]?.status == .active }
+        reader.state.withLock { $0.result = .window(77) }
+        reader.gate.signal()
+        for task in retiringWork { await task.value }
+        await drainInventory(tracker)
+
+        XCTAssertEqual(reader.state.withLock { $0.reads }, 2)
+        let active = tracker.snapshot.windows.values.filter { $0.status == .active }
+        XCTAssertEqual(active.map(\.cgWindowID), [88])
+        XCTAssertEqual(active.map(\.title), ["Replacement"])
+    }
+
     func testUnavailableFocusPreservesHighlightAndConfirmedNoWindowClearsIt() async {
         let reader = FocusLifecycleReader(blockFirst: false)
         reader.state.withLock { $0.result = .unread(.cannotComplete) }
@@ -735,7 +793,7 @@ final class InventoryLifecycleTests: XCTestCase {
         desktop.replaceElement(for: 1001)
         desktop.state.withLock {
             $0.windows[1001]?.title = "Replacement"
-            $0.unreadFocusedWindows.insert(pid)
+            $0.focus.unreadFocusedWindows.insert(pid)
         }
         tracker.scheduleEventReadForTesting(pid: pid, source: .windowCreated)
         await drainInventory(tracker)
@@ -747,7 +805,7 @@ final class InventoryLifecycleTests: XCTestCase {
     func testAFullReadThatCapturesFocusLaterCanAdvanceTheFocusedWindow() async {
         let desktop = BehaviorDesktop()
         let gate = FocusListGate()
-        desktop.state.withLock { $0.beforeRead = { gate.read($0) } }
+        desktop.state.withLock { $0.readback.beforeRead = { gate.read($0) } }
         let cg = AppTrackerCGWindowSnapshot(allWindowIDs: [1001, 1002], onScreenWindowIDs: [1001, 1002],
             windowIDsByPID: [-41000: [1001, 1002]], alphaByWindowID: [1001: 1, 1002: 1])
         let tracker = AppTracker(reader: AXWindowReader(accessibility: desktop), processProvider: LifecycleProcess(),
@@ -850,7 +908,7 @@ final class InventoryLifecycleTests: XCTestCase {
         for task in tracker.pendingInventoryWorkForTesting { await task.value }
         await wait { active(1, "tabgrp-editor-b") && !active(0, "tabgrp-browser-c") }
         let gate = FocusInventoryGate()
-        desktop.state.withLock { $0.beforeRead = { gate.read($0) } }
+        desktop.state.withLock { $0.readback.beforeRead = { gate.read($0) } }
         uptime.withLock { $0 += 5 }
         tracker.scheduleEventReadForTesting(pid: -41000, source: .frontmostRefresh)
         await wait { gate.state.withLock { $0.entered.contains(0) } }
@@ -938,9 +996,9 @@ final class InventoryLifecycleTests: XCTestCase {
             desktop.state.withLock {
                 $0.windows = $0.windows.filter { $0.key == 1001 }
                 $0.windows[1001]?.title = "Profiles"
-                $0.subroles[1001] = sample.subrole
-                $0.modalWindows[1001] = sample.modal
-                if sample.topLevel { $0.topLevelWindows.insert(1001) }
+                $0.readback.subroles[1001] = sample.subrole
+                $0.readback.modalWindows[1001] = sample.modal
+                if sample.topLevel { $0.readback.topLevelWindows.insert(1001) }
             }
             let cg = AppTrackerCGWindowSnapshot(allWindowIDs: [1001], onScreenWindowIDs: [1001],
                 windowIDsByPID: [-41000: [1001]], alphaByWindowID: [1001: 1])
@@ -965,10 +1023,10 @@ final class InventoryLifecycleTests: XCTestCase {
                 desktop.state.withLock {
                     $0.focused = 2001
                     $0.windows[2001]?.title = "Scene"
-                    $0.subroles[2001] = kAXUnknownSubrole as String
-                    $0.modalWindows[2001] = false
-                    $0.topLevelWindows.insert(2001)
-                    $0.enumeratedWindows[pid] = listed ? [2001] : []
+                    $0.readback.subroles[2001] = kAXUnknownSubrole as String
+                    $0.readback.modalWindows[2001] = false
+                    $0.readback.topLevelWindows.insert(2001)
+                    $0.readback.enumeratedWindows[pid] = listed ? [2001] : []
                 }
                 let cg = AppTrackerCGWindowSnapshot(allWindowIDs: [2001], onScreenWindowIDs: [2001],
                     windowIDsByPID: [pid: [2001]], alphaByWindowID: [2001: 1], parentWindowIDs: [2001: 0])
@@ -985,8 +1043,8 @@ final class InventoryLifecycleTests: XCTestCase {
                 XCTAssertEqual(window.pid, pid)
                 XCTAssertEqual(window.title, "Scene")
                 if source == "seed", !listed {
-                    desktop.state.withLock { $0.generationsByPID[pid] = window.processGeneration }
-                    let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop), system: desktop, focusBackend: desktop)
+                    desktop.state.withLock { $0.processes.generationsByPID[pid] = window.processGeneration }
+                    let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop), system: desktop.workspace, focusBackend: desktop.focus)
                     func execute(_ kind: PlatformActionRequest.ActionKind, minimized: Bool = false) -> Bool {
                         executor.execute(.init(kind: kind, windowID: window.id), snapshot: tracker.snapshot,
                             forcedMinimizedPrior: minimized, cancellation: OperationCancellation(), onHandoffTarget: nil)
@@ -1010,9 +1068,9 @@ final class InventoryLifecycleTests: XCTestCase {
             let desktop = BehaviorDesktop()
             desktop.state.withLock {
                 $0.windows = $0.windows.filter { $0.key == 1001 }
-                $0.subroles[1001] = rejection == "utility" ? kAXFloatingWindowSubrole as String : kAXUnknownSubrole as String
-                $0.modalWindows[1001] = rejection == "unreadModal" ? nil : rejection == "modal"
-                if rejection != "nested" { $0.topLevelWindows.insert(1001) }
+                $0.readback.subroles[1001] = rejection == "utility" ? kAXFloatingWindowSubrole as String : kAXUnknownSubrole as String
+                $0.readback.modalWindows[1001] = rejection == "unreadModal" ? nil : rejection == "modal"
+                if rejection != "nested" { $0.readback.topLevelWindows.insert(1001) }
                 if rejection == "untitledInactive" { $0.windows[1001]?.title = ""; $0.focused = nil }
                 if rejection == "tooSmall" { $0.windows[1001]?.bounds = CGRect(x: 40, y: 40, width: 20, height: 20) }
             }
@@ -1040,9 +1098,9 @@ final class InventoryLifecycleTests: XCTestCase {
             desktop.state.withLock {
                 $0.windows = $0.windows.filter { $0.key == 1001 }
                 $0.windows[1001]?.title = ""
-                $0.subroles[1001] = kAXUnknownSubrole as String
-                $0.modalWindows[1001] = false
-                $0.topLevelWindows.insert(1001)
+                $0.readback.subroles[1001] = kAXUnknownSubrole as String
+                $0.readback.modalWindows[1001] = false
+                $0.readback.topLevelWindows.insert(1001)
                 $0.focused = focused ? 1001 : nil
             }
             let cg = AppTrackerCGWindowSnapshot(allWindowIDs: [1001], onScreenWindowIDs: [1001],
@@ -1062,12 +1120,12 @@ final class InventoryLifecycleTests: XCTestCase {
         for listed in [false, true] {
             let desktop = BehaviorDesktop()
             desktop.state.withLock {
-                if !listed { $0.enumeratedWindows[-41000] = [] }
+                if !listed { $0.readback.enumeratedWindows[-41000] = [] }
                 for id: CGWindowID in [1001, 1002] {
                     $0.windows[id]?.title = ""
-                    $0.subroles[id] = kAXUnknownSubrole as String
-                    $0.modalWindows[id] = false
-                    $0.topLevelWindows.insert(id)
+                    $0.readback.subroles[id] = kAXUnknownSubrole as String
+                    $0.readback.modalWindows[id] = false
+                    $0.readback.topLevelWindows.insert(id)
                 }
             }
             let cg = AppTrackerCGWindowSnapshot(allWindowIDs: [1001, 1002], onScreenWindowIDs: [1001, 1002],
@@ -1098,10 +1156,10 @@ final class InventoryLifecycleTests: XCTestCase {
             let desktop = BehaviorDesktop(browserPID: pid)
             desktop.state.withLock {
                 $0.focused = 2001
-                $0.enumeratedWindows[pid] = [2001]
-                $0.subroles[2001] = kAXUnknownSubrole as String
-                $0.modalWindows[2001] = false
-                $0.topLevelWindows.insert(2001)
+                $0.readback.enumeratedWindows[pid] = [2001]
+                $0.readback.subroles[2001] = kAXUnknownSubrole as String
+                $0.readback.modalWindows[2001] = false
+                $0.readback.topLevelWindows.insert(2001)
             }
             let original = AppTrackerCGWindowSnapshot(allWindowIDs: [2001], onScreenWindowIDs: [2001],
                 windowIDsByPID: [pid: [2001]], alphaByWindowID: [2001: 1], parentWindowIDs: [2001: 0])
@@ -1122,7 +1180,7 @@ final class InventoryLifecycleTests: XCTestCase {
                     allWindowIDs: [2001], onScreenWindowIDs: [2001], windowIDsByPID: [pid: [2001]],
                     alphaByWindowID: [2001: 1], parentWindowIDs: outcome == "unknownParent" ? [:] : [2001: 2000])
             }
-            if outcome == "unreadChild" { XCTAssertTrue(desktop.state.withLock { $0.unreadInventories.insert(pid).inserted }) }
+            if outcome == "unreadChild" { XCTAssertTrue(desktop.state.withLock { $0.readback.unreadInventories.insert(pid).inserted }) }
             uptime.withLock { $0 += 5 }
             tracker.scheduleEventReadForTesting(pid: pid, source: .frontmostRefresh)
             await drainInventory(tracker)
@@ -1131,7 +1189,7 @@ final class InventoryLifecycleTests: XCTestCase {
             XCTAssertEqual(AXElementCache.shared.containsForTesting(pid: pid, cgWindowID: 2001), !detached, outcome)
             if detached {
                 current.withLock { $0 = original }
-                _ = desktop.state.withLock { $0.unreadInventories.remove(pid) }
+                _ = desktop.state.withLock { $0.readback.unreadInventories.remove(pid) }
                 uptime.withLock { $0 += 5 }
                 tracker.scheduleEventReadForTesting(pid: pid, source: .frontmostRefresh)
                 await drainInventory(tracker)
@@ -1144,10 +1202,10 @@ final class InventoryLifecycleTests: XCTestCase {
         let desktop = BehaviorDesktop()
         desktop.state.withLock {
             $0.windows[1001]?.title = ""
-            $0.enumeratedWindows[-41000] = [1001]
-            $0.subroles[1001] = kAXUnknownSubrole as String
-            $0.modalWindows[1001] = false
-            $0.topLevelWindows.insert(1001)
+            $0.readback.enumeratedWindows[-41000] = [1001]
+            $0.readback.subroles[1001] = kAXUnknownSubrole as String
+            $0.readback.modalWindows[1001] = false
+            $0.readback.topLevelWindows.insert(1001)
         }
         let current = Mutex(AppTrackerCGWindowSnapshot(allWindowIDs: [1001], onScreenWindowIDs: [1001],
             windowIDsByPID: [-41000: [1001]], alphaByWindowID: [1001: 1], parentWindowIDs: [1001: 0]))
@@ -1179,11 +1237,11 @@ final class InventoryLifecycleTests: XCTestCase {
         desktop.state.withLock {
             for id: CGWindowID in [1001, 1002] {
                 $0.windows[id]?.title = ""
-                $0.subroles[id] = kAXUnknownSubrole as String
-                $0.modalWindows[id] = false
-                $0.topLevelWindows.insert(id)
+                $0.readback.subroles[id] = kAXUnknownSubrole as String
+                $0.readback.modalWindows[id] = false
+                $0.readback.topLevelWindows.insert(id)
             }
-            $0.beforeRead = { gate.read($0) }
+            $0.readback.beforeRead = { gate.read($0) }
         }
         let cg = AppTrackerCGWindowSnapshot(allWindowIDs: [1001, 1002], onScreenWindowIDs: [1001, 1002],
             windowIDsByPID: [-41000: [1001, 1002]], alphaByWindowID: [1001: 1, 1002: 1],
@@ -2064,6 +2122,40 @@ final class InventoryLifecycleTests: XCTestCase {
         }
     }
 
+    func testAdmissionDiscardsRowsWhenTheProcessChangesOnTheFinalIdentityRead() async {
+        final class ReplacingProcess: AppTrackerProcessProviding, Sendable {
+            let reader: AdmissionWindowReader
+            let checks = Mutex(0)
+
+            init(_ reader: AdmissionWindowReader) { self.reader = reader }
+            func isAlive(pid: pid_t) -> Bool { true }
+            func identity(pid: pid_t, bundleID: String?) -> ScanAdmissionDecision.ProcessIdentity {
+                let read = reader.state.withLock { $0.reads > 0 }
+                let replacement = read && checks.withLock { count in
+                    count += 1
+                    return count > 1
+                }
+                return .init(pid: pid, startTimeSec: replacement ? 2 : 1, startTimeUsec: 0, bundleID: bundleID)
+            }
+        }
+
+        for source in ["seed", "scan", "launchRetry"] {
+            let reader = AdmissionWindowReader()
+            let process = ReplacingProcess(reader)
+            let pid = NSRunningApplication.current.processIdentifier
+            let cg = AppTrackerCGWindowSnapshot(allWindowIDs: [77], onScreenWindowIDs: [77],
+                windowIDsByPID: [pid: [77]], alphaByWindowID: [77: 1])
+            let tracker = AppTracker(reader: reader, processProvider: process, cgSnapshotProvider: { cg },
+                                     onScreenWindowIDsProvider: { [77] })
+            defer { tracker.stop() }
+            tracker.runAdmissionForTesting(source: source)
+            for task in tracker.pendingInventoryWorkForTesting { await task.value }
+            XCTAssertGreaterThanOrEqual(process.checks.withLock { $0 }, 2, source)
+            XCTAssertTrue(tracker.inventoryEntriesForTesting().isEmpty, source)
+            XCTAssertTrue(tracker.snapshot.windows.isEmpty, source)
+        }
+    }
+
     func testAccessoryDashboardIsAdmittedBySeedScanAndLaunchRetry() async {
         for source in ["seed", "scan", "launchRetry"] {
             let reader = AdmissionWindowReader()
@@ -2468,7 +2560,7 @@ final class InventoryLifecycleTests: XCTestCase {
         let fixture = LaunchInventoryFixture(initialWindows: [1001], editorPID: pid, cgSnapshotOverride: capture)
 
         func tick() async throws {
-            let snapshot = AppTrackerCGWindowSnapshot.timedCapture(capture)
+            let snapshot = CGWindowCapture.timedCapture(capture)
             fixture.tracker.acceptOnScreenInventory(snapshot, capturedAt: try XCTUnwrap(snapshot.capturedAt))
             await drainInventory(fixture.tracker)
         }
@@ -2485,14 +2577,14 @@ final class InventoryLifecycleTests: XCTestCase {
             }
             XCTAssertEqual(buttonIDs(), ["cgw-1001"])
 
-            fixture.desktop.state.withLock { $0.enumeratedWindows[pid] = [1001, 1002] }
+            fixture.desktop.state.withLock { $0.readback.enumeratedWindows[pid] = [1001, 1002] }
             fixture.uptime += 0.6
             try await tick()
 
             let id = WindowID(rawValue: "cgw-1002")
             XCTAssertEqual(try XCTUnwrap(fixture.tracker.snapshot.windows[id]).status, .inactive)
             try await waitForLaunch { buttonIDs() == ["cgw-1001", "cgw-1002"] }
-            XCTAssertTrue(fixture.desktop.state.withLock { $0.activationAttempts.isEmpty })
+            XCTAssertTrue(fixture.desktop.state.withLock { $0.processes.activationAttempts.isEmpty })
         }
     }
 
@@ -2529,7 +2621,7 @@ final class InventoryLifecycleTests: XCTestCase {
             let original = try XCTUnwrap(fixture.tracker.snapshot.windows[first])
 
             if inventory != .omittedWindow {
-                fixture.desktop.state.withLock { _ = $0.unreadInventories.insert(pid) }
+                fixture.desktop.state.withLock { _ = $0.readback.unreadInventories.insert(pid) }
             }
             if inventory == .retryDeferred {
                 let reads = fixture.inventoryReads
@@ -2557,16 +2649,16 @@ final class InventoryLifecycleTests: XCTestCase {
             try await waitForLaunch { buttonIDs() == [first.rawValue, second.rawValue] }
             XCTAssertEqual(background.actionTarget?.element, fixture.element(for: 1002))
             XCTAssertEqual(background.status, .inactive)
-            XCTAssertTrue(fixture.desktop.state.withLock { $0.writes.isEmpty && $0.activationAttempts.isEmpty })
+            XCTAssertTrue(fixture.desktop.state.withLock { $0.writes.isEmpty && $0.processes.activationAttempts.isEmpty })
 
-            fixture.desktop.state.withLock { _ = $0.unreadInventories.remove(pid) }
+            fixture.desktop.state.withLock { _ = $0.readback.unreadInventories.remove(pid) }
             fixture.uptime += 15
             fixture.tracker.scheduleEventReadForTesting(pid: pid, source: .frontmostRefresh)
             await drainInventory(fixture.tracker)
             XCTAssertEqual(fixture.tracker.snapshot.orderedWindowIDs, [first, second])
             XCTAssertEqual(fixture.tracker.snapshot.windows[second]?.actionIdentity, background.actionIdentity)
 
-            fixture.desktop.state.withLock { $0.enumeratedWindows[pid] = [1001, 1002] }
+            fixture.desktop.state.withLock { $0.readback.enumeratedWindows[pid] = [1001, 1002] }
             try await deliverStartupCreations([1002], fixture: fixture)
             await drainInventory(fixture.tracker)
             let listed = fixture.tracker.snapshot
@@ -2578,7 +2670,7 @@ final class InventoryLifecycleTests: XCTestCase {
 
     func testFinderWindowCreatedPublishesOmittedBackgroundWindow() async throws {
         let fixture = LaunchInventoryFixture(initialWindows: [1001], cgSamples: [[1001, 1002]], isFinder: true)
-        fixture.desktop.state.withLock { $0.commandDenial = { _, _ in false } }
+        fixture.desktop.state.withLock { $0.authorization.commandDenial = { _, _ in false } }
         let first = WindowID(rawValue: "cgw-1001")
         let second = WindowID(rawValue: "cgw-1002")
         try await withDetachedLaunchTaskbar(fixture) { buttonIDs in
@@ -2597,19 +2689,19 @@ final class InventoryLifecycleTests: XCTestCase {
             XCTAssertEqual(landed.windows[first]?.actionIdentity, original.actionIdentity)
             XCTAssertEqual(landed.windows[first]?.actionTarget?.element, fixture.element)
             let madeFocusRequest = fixture.desktop.state.withLock { state in
-                state.commandCalls.contains { call in
+                state.authorization.commandCalls.contains { call in
                     if case .focus = call { return true }
                     return false
                 }
             }
             XCTAssertFalse(madeFocusRequest)
-            XCTAssertTrue(fixture.desktop.state.withLock { $0.writes.isEmpty && $0.activationAttempts.isEmpty })
+            XCTAssertTrue(fixture.desktop.state.withLock { $0.writes.isEmpty && $0.processes.activationAttempts.isEmpty })
             XCTAssertEqual(fixture.inventoryReads, reads + 1)
             guard let created = landed.windows[second] else { return }
             XCTAssertEqual(created.actionTarget?.element, fixture.element(for: 1002))
             XCTAssertEqual(created.status, .inactive)
 
-            fixture.desktop.state.withLock { $0.enumeratedWindows[fixture.app.processIdentifier] = [1001, 1002] }
+            fixture.desktop.state.withLock { $0.readback.enumeratedWindows[fixture.app.processIdentifier] = [1001, 1002] }
             try await deliverStartupCreations([1002], fixture: fixture)
             await drainInventory(fixture.tracker)
             let listed = fixture.tracker.snapshot
@@ -2651,7 +2743,7 @@ final class InventoryLifecycleTests: XCTestCase {
         try await withDetachedLaunchTaskbar(fixture) { buttonIDs in
             try await startEmptyLaunchInventory(fixture)
             let inventoryReads = fixture.inventoryReads
-            fixture.desktop.state.withLock { $0.enumeratedWindows[pid] = [1001] }
+            fixture.desktop.state.withLock { $0.readback.enumeratedWindows[pid] = [1001] }
 
             try await deliverStartupCreations([1002], fixture: fixture)
             try await waitForLaunch { roleProbe.isWaiting }
@@ -2703,7 +2795,7 @@ final class InventoryLifecycleTests: XCTestCase {
             await drainInventory(fixture.tracker)
             XCTAssertTrue(buttonIDs().isEmpty)
             let inventoryReads = fixture.inventoryReads
-            fixture.desktop.state.withLock { $0.enumeratedWindows[pid] = [1001] }
+            fixture.desktop.state.withLock { $0.readback.enumeratedWindows[pid] = [1001] }
 
             try await deliverStartupCreations([1002], fixture: fixture)
             try await waitForLaunch {
@@ -2819,7 +2911,7 @@ final class InventoryLifecycleTests: XCTestCase {
     }
 
     func testFinderCreationKeepsTheFallbackForAFailedOrEarlierCapture() async throws {
-        let earlier = AppTrackerCGWindowSnapshot.timedCapture { finderSnapshotWithoutRecoveryTarget() }
+        let earlier = CGWindowCapture.timedCapture { finderSnapshotWithoutRecoveryTarget() }
         for laterCGSnapshot in [AppTrackerCGWindowSnapshot.failed, earlier] {
             try await assertBufferedFinderCreation(laterCGSnapshot: laterCGSnapshot,
                                                    expectedButtons: ["cgw-1001", "cgw-1002"])
@@ -2870,7 +2962,7 @@ final class InventoryLifecycleTests: XCTestCase {
 
             if let laterCGSnapshot {
                 captureOverride.withLock { $0 = laterCGSnapshot }
-                fixture.desktop.state.withLock { _ = $0.missingWindows.insert(1002) }
+                fixture.desktop.state.withLock { _ = $0.readback.missingWindows.insert(1002) }
             }
             ordinary.open()
             await drainInventory(fixture.tracker)
@@ -2899,7 +2991,7 @@ final class InventoryLifecycleTests: XCTestCase {
             try await deliverStartupCreations([1002], fixture: fixture)
             try await waitForLaunch { first.isWaiting }
             try await deliverStartupCreations([1001], fixture: fixture)
-            fixture.desktop.state.withLock { $0.enumeratedWindows[pid] = [1001, 1002] }
+            fixture.desktop.state.withLock { $0.readback.enumeratedWindows[pid] = [1001, 1002] }
             first.open()
             await drainInventory(fixture.tracker)
 
@@ -2978,7 +3070,7 @@ final class InventoryLifecycleTests: XCTestCase {
             fixture.process.generation.withLock { $0 += 1 }
             if retire {
                 fixture.tracker.terminateForTesting(pid: pid)
-                fixture.desktop.state.withLock { $0.enumeratedWindows[pid] = [1001] }
+                fixture.desktop.state.withLock { $0.readback.enumeratedWindows[pid] = [1001] }
                 fixture.post(NSWorkspace.didLaunchApplicationNotification)
                 try await waitForLaunch { buttonIDs() == ["cgw-1001"] }
             }
@@ -3002,7 +3094,7 @@ final class InventoryLifecycleTests: XCTestCase {
                 try await waitForLaunch { buttonIDs() == ["cgw-1001"] }
                 let inventoryReads = fixture.inventoryReads
                 if listed {
-                    fixture.desktop.state.withLock { $0.enumeratedWindows[fixture.app.processIdentifier] = [1001, 1002] }
+                    fixture.desktop.state.withLock { $0.readback.enumeratedWindows[fixture.app.processIdentifier] = [1001, 1002] }
                 }
 
                 try await deliverStartupCreations([1002], fixture: fixture)
@@ -3040,7 +3132,7 @@ final class InventoryLifecycleTests: XCTestCase {
                 try await startFinderInventory(fixture)
                 let inventoryReads = fixture.inventoryReads
                 if listed {
-                    fixture.desktop.state.withLock { $0.enumeratedWindows[fixture.app.processIdentifier] = [1001, 1002] }
+                    fixture.desktop.state.withLock { $0.readback.enumeratedWindows[fixture.app.processIdentifier] = [1001, 1002] }
                 }
 
                 try await deliverStartupCreations([1002], fixture: fixture)
@@ -3136,7 +3228,7 @@ final class InventoryLifecycleTests: XCTestCase {
             try await deliverStartupCreations([1002], fixture: fixture)
             try await waitForLaunch { retry.isWaiting || !fixture.tracker.hasPendingEventReadForTesting(pid: pid) }
             XCTAssertTrue(retry.isWaiting, "Finder did not start a targeted reread")
-            fixture.desktop.state.withLock { $0.nativeWindowIDOverrides[1002] = 1001 }
+            fixture.desktop.state.withLock { $0.readback.nativeWindowIDOverrides[1002] = 1001 }
             retry.open()
             await drainInventory(fixture.tracker)
 
@@ -3178,6 +3270,41 @@ final class InventoryLifecycleTests: XCTestCase {
             XCTAssertFalse(published.contains(WindowID(rawValue: "cgw-1002")))
             XCTAssertEqual(reads.count, 2)
         }
+    }
+
+    func testStopDiscardsBufferedFinderRecoveryAndItsDeferredInventoryRead() async throws {
+        let retry = LaunchInventoryReadGate()
+        let inventory = LaunchInventoryReadGate()
+        let reads = FinderCreationReads(attempts: [.init(error: .cannotComplete), .init(gate: retry)])
+        let fixture = LaunchInventoryFixture(cgSamples: [[1001, 1002]], isFinder: true, creationReads: reads)
+        let tracker = fixture.tracker
+        let pid = fixture.app.processIdentifier
+        var published: [WindowID] = []
+        let subscription = tracker.snapshots.sink { published.append(contentsOf: $0.orderedWindowIDs) }
+        defer { retry.open(); inventory.open(); subscription.cancel(); tracker.stop() }
+        try await startEmptyLaunchInventory(fixture)
+        try await deliverStartupCreations([1002], fixture: fixture)
+        try await waitForLaunch { retry.isWaiting }
+        let recovering = tracker.pendingInventoryWorkForTesting
+        fixture.gateNextInventoryReads([inventory])
+        try await deliverStartupCreations([1001], fixture: fixture)
+        try await waitForLaunch { inventory.isWaiting }
+        tracker.scheduleEventReadForTesting(pid: pid, source: .titleChanged)
+        retry.open()
+        for task in recovering { await task.value }
+        XCTAssertEqual(reads.count, 2)
+        XCTAssertTrue(tracker.hasPendingEventReadForTesting(pid: pid))
+
+        let pending = tracker.pendingInventoryWorkForTesting
+        let inventoryReads = fixture.inventoryReads
+        tracker.stop()
+        inventory.open()
+        for task in pending { await task.value }
+
+        XCTAssertTrue(published.isEmpty)
+        XCTAssertTrue(tracker.snapshot.windows.isEmpty)
+        XCTAssertFalse(tracker.hasPendingEventReadForTesting(pid: pid))
+        XCTAssertEqual(fixture.inventoryReads, inventoryReads)
     }
 
     func testFinderCreationProcessesAFreshNotificationAfterRecoveryIsSuperseded() async throws {
@@ -3222,7 +3349,7 @@ final class InventoryLifecycleTests: XCTestCase {
             let original = try XCTUnwrap(fixture.tracker.snapshot.windows[first])
             let reads = fixture.inventoryReads
 
-            fixture.desktop.state.withLock { _ = $0.unreadInventories.insert(pid) }
+            fixture.desktop.state.withLock { _ = $0.readback.unreadInventories.insert(pid) }
             try await deliverStartupCreations([1002], fixture: fixture)
             await drainInventory(fixture.tracker)
             let unread = fixture.tracker.snapshot
@@ -3231,7 +3358,7 @@ final class InventoryLifecycleTests: XCTestCase {
             XCTAssertEqual(unread.windows[first]?.actionIdentity, original.actionIdentity)
             XCTAssertEqual(fixture.inventoryReads, reads + 1)
 
-            fixture.desktop.state.withLock { _ = $0.unreadInventories.remove(pid) }
+            fixture.desktop.state.withLock { _ = $0.readback.unreadInventories.remove(pid) }
             fixture.uptime += 0.49
             fixture.tracker.scheduleEventReadForTesting(pid: pid, source: .titleChanged)
             await drainInventory(fixture.tracker)
@@ -3284,8 +3411,8 @@ final class InventoryLifecycleTests: XCTestCase {
         defer { gate.open(); fixture.tracker.stop() }
         try await startFinderInventory(fixture)
         fixture.desktop.state.withLock { state in
-            let beforeInventoryRead = state.beforeInventoryRead
-            state.beforeInventoryRead = { pid in
+            let beforeInventoryRead = state.readback.beforeInventoryRead
+            state.readback.beforeInventoryRead = { pid in
                 beforeInventoryRead?(pid)
                 gate.wait()
             }
@@ -3409,7 +3536,7 @@ final class InventoryLifecycleTests: XCTestCase {
         fixture.session.applicationResults.withLock { $0[kAXWindowCreatedNotification] = [.notificationUnsupported] }
         let desktop = fixture.desktop
         let pid = fixture.app.processIdentifier
-        desktop.state.withLock { _ = $0.unreadFocusedWindows.insert(pid) }
+        desktop.state.withLock { _ = $0.focus.unreadFocusedWindows.insert(pid) }
         defer { retry.open(); fixture.tracker.stop() }
         fixture.tracker.start()
         fixture.post(NSWorkspace.didLaunchApplicationNotification)
@@ -3420,7 +3547,7 @@ final class InventoryLifecycleTests: XCTestCase {
         }
         let previousReads = fixture.inventoryReads
         desktop.state.withLock {
-            _ = $0.unreadFocusedWindows.remove(pid)
+            _ = $0.focus.unreadFocusedWindows.remove(pid)
             $0.focused = 1001
         }
         retry.open()
@@ -3455,7 +3582,7 @@ final class InventoryLifecycleTests: XCTestCase {
     private func withDetachedLaunchTaskbar(_ fixture: LaunchInventoryFixture,
         _ exercise: @MainActor (_ buttonIDs: () -> [String]) async throws -> Void) async throws {
         let runtime = AppRuntime(tracker: fixture.tracker, actionExecutor: PlatformActionExecutor(
-            reader: AXWindowReader(accessibility: fixture.desktop), system: fixture.desktop, focusBackend: fixture.desktop))
+            reader: AXWindowReader(accessibility: fixture.desktop), system: fixture.desktop.workspace, focusBackend: fixture.desktop.focus))
         let spaces = TaskbarSpaceStore(read: { requests in
             WindowSpaceSnapshot(layouts: ["left": .init(orderedSpaceIDs: [1], fullscreenSpaceIDs: [], currentSpaceID: 1)],
                 memberships: Dictionary(uniqueKeysWithValues: requests.map { ($0.identity, [1]) }))
@@ -3470,7 +3597,7 @@ final class InventoryLifecycleTests: XCTestCase {
             contextMenuVisibilityChanged: { _ in },
             icons: AppIconResolver(notifications: fixture.notifications, applicationURL: { _ in nil },
                 imageForFile: { _ in NSImage(size: .zero) }, fallbackImage: { NSImage(size: .zero) }, stampAtPath: { _ in nil }),
-            system: fixture.desktop)
+            system: fixture.desktop.workspace)
         runtime.start()
         spaces.start(snapshots: runtime.$snapshot.eraseToAnyPublisher())
         defer {
@@ -3496,7 +3623,7 @@ final class InventoryLifecycleTests: XCTestCase {
         await drainInventory(fixture.tracker)
         XCTAssertTrue(fixture.tracker.snapshot.windows.isEmpty)
         XCTAssertEqual(fixture.fullCaptures, 0)
-        fixture.desktop.state.withLock { $0.enumeratedWindows[fixture.app.processIdentifier] = [1001] }
+        fixture.desktop.state.withLock { $0.readback.enumeratedWindows[fixture.app.processIdentifier] = [1001] }
         XCTAssertEqual(fixture.session.attachments, 0)
         fixture.session.gate.signal()
         try await waitForLaunch { fixture.tracker.snapshot.orderedWindowIDs == [WindowID(rawValue: "cgw-1001")] }
@@ -3518,7 +3645,7 @@ final class InventoryLifecycleTests: XCTestCase {
         XCTAssertEqual(fixture.session.attachments, 0)
         XCTAssertEqual(fixture.fullCaptures, 0)
         fixture.desktop.state.withLock {
-            $0.enumeratedWindows[fixture.app.processIdentifier] = [1001]
+            $0.readback.enumeratedWindows[fixture.app.processIdentifier] = [1001]
             $0.windows[1002]?.bounds = CGRect(x: 100, y: 100, width: 700, height: 500)
         }
         fixture.session.gate.signal()
@@ -3552,8 +3679,8 @@ final class InventoryLifecycleTests: XCTestCase {
         await drainInventory(fixture.tracker)
         fixture.desktop.state.withLock {
             let pid = fixture.app.processIdentifier
-            $0.unreadInventories.remove(pid)
-            $0.enumeratedWindows[pid] = [1001]
+            $0.readback.unreadInventories.remove(pid)
+            $0.readback.enumeratedWindows[pid] = [1001]
             $0.windows[1002]?.bounds = CGRect(x: 100, y: 100, width: 700, height: 500)
         }
         fixture.session.gate.signal()
@@ -3679,7 +3806,7 @@ final class InventoryLifecycleTests: XCTestCase {
     func testStartupCoalescingKeepsEarlierEligibleCreationWhenLaterCreationIsFiltered() async throws {
         let gate = LaunchInventoryReadGate()
         let fixture = LaunchInventoryFixture(firstRead: gate, cgSamples: [[1001, 1002]])
-        fixture.desktop.state.withLock { $0.subroles[1002] = kAXFloatingWindowSubrole }
+        fixture.desktop.state.withLock { $0.readback.subroles[1002] = kAXFloatingWindowSubrole }
         defer { gate.open(); fixture.tracker.stop() }
         fixture.post(NSWorkspace.didLaunchApplicationNotification)
         try await waitForLaunch { gate.isWaiting && fixture.session.attachments == 1 }
@@ -3698,7 +3825,7 @@ final class InventoryLifecycleTests: XCTestCase {
         defer { gate.open(); fixture.tracker.stop() }
         fixture.post(NSWorkspace.didLaunchApplicationNotification)
         try await waitForLaunch { gate.isWaiting && fixture.session.attachments == 1 }
-        fixture.desktop.state.withLock { $0.enumeratedWindows[fixture.app.processIdentifier] = [] }
+        fixture.desktop.state.withLock { $0.readback.enumeratedWindows[fixture.app.processIdentifier] = [] }
         try await deliverStartupCreations([1002], fixture: fixture)
         var publications: [[WindowID]] = []
         let subscription = fixture.tracker.snapshots.sink { publications.append($0.orderedWindowIDs) }
@@ -3720,10 +3847,10 @@ final class InventoryLifecycleTests: XCTestCase {
             let id = WindowID(rawValue: "cgw-2001")
             fixture.desktop.state.withLock {
                 $0.windows[2001]?.title = ""
-                $0.subroles[2001] = kAXUnknownSubrole
-                $0.modalWindows[2001] = false
-                _ = $0.topLevelWindows.insert(2001)
-                $0.publishedFocusedWindows[pid] = focusedWindow
+                $0.readback.subroles[2001] = kAXUnknownSubrole
+                $0.readback.modalWindows[2001] = false
+                _ = $0.readback.topLevelWindows.insert(2001)
+                $0.focus.publishedFocusedWindows[pid] = focusedWindow
             }
             defer { fixture.tracker.stop() }
             fixture.post(NSWorkspace.didLaunchApplicationNotification)
@@ -3830,14 +3957,14 @@ private final class LaunchInventoryFixture {
         let secondFrame = CGRect(x: 120, y: 120, width: 900, height: 640)
         desktop.state.withLock {
             $0.focused = nil
-            $0.enumeratedWindows[pid] = initialWindows
+            $0.readback.enumeratedWindows[pid] = initialWindows
             if isFinder {
                 $0.windows[1001]?.title = "Applications"
                 $0.windows[1002]?.title = "Documents"
                 $0.windows[1002]?.bounds = secondFrame
             }
-            if unread { $0.unreadInventories.insert(pid) }
-            $0.beforeInventoryRead = { _ in
+            if unread { $0.readback.unreadInventories.insert(pid) }
+            $0.readback.beforeInventoryRead = { _ in
                 let first = signals.inventoryReads.withLock { count in
                     count += 1
                     return count == 1
@@ -3898,8 +4025,8 @@ private final class LaunchInventoryFixture {
     func gateNextInventoryReads(_ gates: [LaunchInventoryReadGate]) {
         let index = Mutex(0)
         desktop.state.withLock { state in
-            let read = state.beforeInventoryRead
-            state.beforeInventoryRead = { pid in
+            let read = state.readback.beforeInventoryRead
+            state.readback.beforeInventoryRead = { pid in
                 read?(pid)
                 let next = index.withLock { value in
                     defer { value += 1 }
@@ -4143,7 +4270,6 @@ private final class AdmissionWindowReader: AppTrackerWindowReading, Sendable {
 
 extension AppTracker {
     func terminateForTesting(pid: pid_t) { handleAppTerminated(pid: pid) }
-    var mutationGenerationCountForTesting: Int { mutationGenerations.count }
 }
 
 @MainActor
@@ -5153,7 +5279,7 @@ extension InventoryLifecycleTests {
 
         func poll(after interval: Double, snapshot: AppTrackerCGWindowSnapshot? = nil) async {
             measurements.uptime.withLock { $0 += interval }
-            let sample = AppTrackerCGWindowSnapshot.timedCapture { snapshot ?? window }
+            let sample = CGWindowCapture.timedCapture { snapshot ?? window }
             guard let time = sample.capturedAt else { return XCTFail("Missing capture time") }
             tracker.acceptOnScreenInventory(sample, capturedAt: time)
             for task in tracker.pendingInventoryWorkForTesting { await task.value }
@@ -5234,7 +5360,7 @@ extension InventoryLifecycleTests {
         scan.tracker.runPeriodicReconcileForTesting()
         await waitForFocus { gate.isWaiting }
         XCTAssertTrue(gate.isWaiting)
-        let empty = AppTrackerCGWindowSnapshot.timedCapture {
+        let empty = CGWindowCapture.timedCapture {
             AppTrackerCGWindowSnapshot(allWindowIDs: [], onScreenWindowIDs: [], windowIDsByPID: [:], alphaByWindowID: [:])
         }
         if let time = empty.capturedAt { scan.tracker.acceptOnScreenInventory(empty, capturedAt: time) }

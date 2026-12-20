@@ -24,11 +24,9 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     private(set) lazy var taskbarBackgroundMenu = makeMenu(transparentTaskbar: transparencyItem)
     private let transparencyItem = NSMenuItem(title: String(localized: "Transparent Taskbar"),
         action: #selector(toggleTaskbarTransparency), keyEquivalent: "")
-    private var launchAtLoginItems: [NSMenuItem] = []
+    private let login: LoginMenuActions
     private var hideStatusBarIconItems: [NSMenuItem] = []
     private var subscriptions = Set<AnyCancellable>()
-    private var refreshTask: Task<Void, Never>?
-    private var launchActionTask: Task<Void, Never>?
 
     init(
         settingsCoordinator: SettingsCoordinator,
@@ -37,6 +35,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         quit: @escaping @MainActor () -> Void = { NSApp.terminate(nil) }
     ) {
         self.settingsCoordinator = settingsCoordinator
+        login = LoginMenuActions(settings: settingsCoordinator)
         self.statusItem = statusItem
         self.modules = modules
         self.quit = quit
@@ -54,20 +53,15 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         settingsCoordinator.$isTaskbarTransparent
             .sink { [weak transparencyItem] value in transparencyItem?.state = value ? .on : .off }
             .store(in: &subscriptions)
-        settingsCoordinator.$launchAtLoginState
-            .sink { [weak self] state in self?.updateLaunchAtLogin(state) }
-            .store(in: &subscriptions)
-        refreshSystemState()
+        login.observe()
+        login.refresh()
     }
 
     private func makeMenu(transparentTaskbar: NSMenuItem? = nil) -> NSMenu {
-        let launch = NSMenuItem(title: String(localized: "Open at Login"),
-            action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
+        let launch = login.makeItem()
         let hide = NSMenuItem(title: String(localized: "Hide Status Bar Icon"),
             action: #selector(toggleStatusBarIcon), keyEquivalent: "")
-        launch.target = self
         hide.target = self
-        launchAtLoginItems.append(launch)
         hideStatusBarIconItems.append(hide)
 
         let input = modules.map { toggle in
@@ -89,11 +83,11 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) {
         updateStatusBarIconState()
-        refreshSystemState()
+        login.refresh()
     }
 
     func menuDidClose(_ menu: NSMenu) {
-        refreshSystemState()
+        login.refresh()
     }
 
     func showStatusBarIcon() {
@@ -115,6 +109,33 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         hideStatusBarIconItems.forEach { $0.state = state }
     }
 
+}
+
+@MainActor
+private final class LoginMenuActions: NSObject {
+    private let settingsCoordinator: SettingsCoordinator
+    private var subscription: AnyCancellable?
+    private var launchAtLoginItems: [NSMenuItem] = []
+    private var refreshTask: Task<Void, Never>?
+    private var launchActionTask: Task<Void, Never>?
+
+    init(settings: SettingsCoordinator) {
+        settingsCoordinator = settings
+    }
+
+    func makeItem() -> NSMenuItem {
+        let launch = NSMenuItem(title: String(localized: "Open at Login"),
+            action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
+        launch.target = self
+        launchAtLoginItems.append(launch)
+        return launch
+    }
+
+    func observe() {
+        subscription = settingsCoordinator.$launchAtLoginState
+            .sink { [weak self] state in self?.updateLaunchAtLogin(state) }
+    }
+
     private func updateLaunchAtLogin(_ state: LaunchAtLoginState?) {
         let presentation = state.map(LaunchAtLoginMenuPresentation.init(state:))
         for item in launchAtLoginItems {
@@ -125,7 +146,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         }
     }
 
-    private func refreshSystemState() {
+    func refresh() {
         guard launchActionTask == nil else { return }
         refreshTask?.cancel()
         refreshTask = Task { @MainActor [weak self] in

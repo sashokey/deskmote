@@ -156,7 +156,7 @@ final class AppRuntimeTests: XCTestCase {
                 identifiedDisplayUUIDs: ["left", "right"], attributionTable: attribution))
             let spaces = TaskbarSpaceStore(read: { _ in nil }, notifications: NotificationCenter())
             let ordering = StripOrderStore(defaults: defaults, bootTimeProvider: { 123 })
-            let system = BehaviorDesktop()
+            let system = BehaviorDesktop().workspace
             views = displays.map { _ in
                 TaskbarView(frame: CGRect(x: 0, y: 0, width: 800, height: 32), popup: BehaviorPopup(),
                             contextMenu: BehaviorMenu(), delay: { _ in await Task.yield() })

@@ -20,7 +20,7 @@ struct FixtureElements<ID: Hashable & Sendable>: Sendable {
     }
 }
 
-final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, WindowFocusRequesting {
+final class BehaviorScenario: Sendable {
     enum NativeCall: Equatable, Sendable {
         case read(Int32, String)
         case write(CGWindowID, String)
@@ -32,16 +32,44 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
         case focus(CGWindowID)
     }
 
-    struct State: Sendable {
+    struct Authorization: Sendable {
         var commandDenial: (@Sendable (NativeCall, [NativeCall]) -> Bool)?
         var commandCalls: [NativeCall] = []
         var firstDenial: Int?
-        var windows: [CGWindowID: WindowRecord]
-        var focused: CGWindowID? = 1001
+    }
+
+    struct Descriptions: Sendable {
         var omittedCG = Set<CGWindowID>()
-        var generation = ProcessGeneration(timeval(tv_sec: 10, tv_usec: 1))
-        var writes: [String] = []
-        var rejectWrites = false
+        var cgOwnerOverride: pid_t?
+        var afterDescriptionRead: (@Sendable () -> Void)?
+        var descriptionVisibility: [CGWindowID: Bool?] = [:]
+    }
+
+    struct Processes: Sendable {
+        var terminated: [pid_t] = []
+        var quitAttempts: [pid_t] = []
+        var activationAttempts: [pid_t] = []
+        var deniedQuit = false
+        var originOverride: ApplicationOrigin?
+        var hiddenApplications = Set<pid_t>()
+        var unhideAttempts: [pid_t] = []
+        var generationsByPID: [pid_t: ProcessGeneration] = [:]
+        var unreadGenerations = Set<pid_t>()
+        var afterGenerationRead: (@Sendable (pid_t, ProcessGeneration?) -> Void)?
+    }
+
+    struct Focus: Sendable {
+        var denyFocus = false
+        var unreadFocusedWindows = Set<pid_t>()
+        var allowFocusOfMinimized = false
+        var frontmostPIDOverride: pid_t?
+        var supportsFrontmostAttribute = false
+        var exposesSystemFocus = false
+        var publishedFocusedWindows: [pid_t: CGWindowID] = [:]
+        var publishedMainWindows: [pid_t: CGWindowID] = [:]
+    }
+
+    struct Geometry: Sendable {
         var fullscreenWindows = Set<CGWindowID>()
         var missingFullscreenFlag = Set<CGWindowID>()
         var sizeWriteAttempts = 0
@@ -50,57 +78,57 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
         var rejectSizeAsUnsupported = false
         var rejectPositions = false
         var beforePositionWrite: (@Sendable () -> Void)?
-        var ignoreWrites = false
+        var afterFrameBatchRead: (@Sendable () -> Void)?
+        var unreadPositions = Set<CGWindowID>()
+        var transientFrameReadFailures: [CGWindowID: [String: Int]] = [:]
+    }
+
+    struct Readback: Sendable {
         var unreadableMinimizedFlag = false
-        var denyFocus = false
         var missingWindows = Set<CGWindowID>()
-        var terminated: [pid_t] = []
-        var quitAttempts: [pid_t] = []
-        var activationAttempts: [pid_t] = []
-        var deniedQuit = false
-        var cgOwnerOverride: pid_t?
-        var originOverride: ApplicationOrigin?
         var beforeRead: (@Sendable (String) -> Void)?
         var beforeWindowIDRead: (@Sendable (CGWindowID) -> Void)?
         var beforeOwnerRead: (@Sendable (CGWindowID) -> Void)?
-        var afterFrameBatchRead: (@Sendable () -> Void)?
         var nativeWindowIDOverrides: [CGWindowID: CGWindowID] = [:]
         var unreadNativeWindowIDs = Set<CGWindowID>()
         var windowIDAttributes: [CGWindowID: CGWindowID] = [:]
         var beforeInventoryRead: (@Sendable (pid_t) -> Void)?
         var unreadInventories = Set<pid_t>()
-        var unreadFocusedWindows = Set<pid_t>()
-        var hiddenApplications = Set<pid_t>()
-        var unhideAttempts: [pid_t] = []
+        var subroles: [CGWindowID: String] = [:]
+        var modalWindows: [CGWindowID: Bool] = [:]
+        var topLevelWindows = Set<CGWindowID>()
+        var enumeratedWindows: [pid_t: [CGWindowID]] = [:]
+        var unreadOwners = Set<CGWindowID>()
+    }
+
+    struct Actions: Sendable {
+        var rejectWrites = false
+        var ignoreWrites = false
         var beforeSettable: (@Sendable (String) -> Void)?
         var unreadSettableAttributes = Set<String>()
         var afterAttributeWrite: (@Sendable (CGWindowID, String) -> Void)?
         var rejectMinimizedAttribute = false
         var closeNeedsConfirmation = false
         var afterClosePublished: (@Sendable () -> Void)?
-        var afterDescriptionRead: (@Sendable () -> Void)?
         var lostMinimizeReply = false
         var delayedMinimizeReads = 0
         var transientMinimizeReads = 0
         var malformedMinimizeButton = false
         var minimizeButtonReads = 0
-        var allowFocusOfMinimized = false
-        var frontmostPIDOverride: pid_t?
-        var descriptionVisibility: [CGWindowID: Bool?] = [:]
-        var supportsFrontmostAttribute = false
-        var exposesSystemFocus = false
-        var generationsByPID: [pid_t: ProcessGeneration] = [:]
-        var unreadGenerations = Set<pid_t>()
-        var afterGenerationRead: (@Sendable (pid_t, ProcessGeneration?) -> Void)?
-        var subroles: [CGWindowID: String] = [:]
-        var modalWindows: [CGWindowID: Bool] = [:]
-        var topLevelWindows = Set<CGWindowID>()
-        var enumeratedWindows: [pid_t: [CGWindowID]] = [:]
-        var publishedFocusedWindows: [pid_t: CGWindowID] = [:]
-        var publishedMainWindows: [pid_t: CGWindowID] = [:]
-        var unreadOwners = Set<CGWindowID>()
-        var unreadPositions = Set<CGWindowID>()
-        var transientFrameReadFailures: [CGWindowID: [String: Int]] = [:]
+    }
+
+    struct State: Sendable {
+        var windows: [CGWindowID: WindowRecord]
+        var focused: CGWindowID? = 1001
+        var generation = ProcessGeneration(timeval(tv_sec: 10, tv_usec: 1))
+        var writes: [String] = []
+        var authorization = Authorization()
+        var descriptions = Descriptions()
+        var processes = Processes()
+        var focus = Focus()
+        var geometry = Geometry()
+        var readback = Readback()
+        var actions = Actions()
 
         var numberedWindows: [(number: CGWindowID, record: WindowRecord)] {
             windows.values.compactMap { record in
@@ -113,7 +141,7 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
         }
     }
 
-    let state: Mutex<State>
+    private let storage: Mutex<State>
     final class Snapshots: Sendable {
         private let subject: Mutex<CurrentValueSubject<DockSnapshot, Never>>
 
@@ -133,6 +161,131 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
     }
 
     let values: Snapshots
+
+    init(windows: [WindowRecord], indexed: [CGWindowID: WindowRecord]) {
+        storage = Mutex(State(windows: indexed))
+        values = Snapshots(DockSnapshot(windows: Dictionary(uniqueKeysWithValues: windows.map { ($0.id, $0) }),
+                                        orderedWindowIDs: windows.map(\.id)))
+    }
+
+    func withLock<Result: Sendable>(_ update: (inout State) throws -> Result) rethrows -> Result {
+        try storage.withLock { try update(&$0) }
+    }
+
+    func publish() {
+        let snapshot = storage.withLock { value in
+            let records = value.windows.keys.sorted().compactMap { value.windows[$0] }
+            return DockSnapshot(windows: Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) }),
+                                orderedWindowIDs: records.map(\.id))
+        }
+        values.send(snapshot)
+    }
+
+    func denies(_ call: NativeCall) -> Bool {
+        storage.withLock { value in
+            guard let commandDenial = value.authorization.commandDenial else { return false }
+            let denied = commandDenial(call, value.authorization.commandCalls)
+            if denied, value.authorization.firstDenial == nil { value.authorization.firstDenial = value.authorization.commandCalls.count }
+            value.authorization.commandCalls.append(call)
+            return denied
+        }
+    }
+
+}
+
+struct BehaviorWindowSystem: WindowSystemAccess {
+    let state: BehaviorScenario
+    let applications: FixtureElements<pid_t>
+
+    func generation(_ pid: pid_t) -> ProcessGeneration? {
+        let (generation, afterRead) = state.withLock {
+            ($0.processes.unreadGenerations.contains(pid) ? nil : ($0.processes.generationsByPID[pid] ?? $0.generation), $0.processes.afterGenerationRead)
+        }
+        afterRead?(pid, generation)
+        return generation
+    }
+    func frontmostPID() -> pid_t? {
+        state.withLock { value in
+            value.focus.frontmostPIDOverride ?? value.focused.flatMap { value.windows[$0]?.pid }
+        }
+    }
+
+    func app(_ pid: pid_t) -> WindowApplicationState? {
+        state.withLock { value in
+            guard applications[pid] != nil else { return nil }
+            return WindowApplicationState(isActive: (value.focus.frontmostPIDOverride ?? value.focused.flatMap { value.windows[$0]?.pid }) == pid,
+                isHidden: value.processes.hiddenApplications.contains(pid), isTerminated: value.processes.terminated.contains(pid), activationPolicy: .regular,
+                bundleURL: URL(fileURLWithPath: value.processes.originOverride?.bundlePath ?? (pid == -41000 ? "/Applications/Editor.app" : "/Applications/Browser.app")))
+        }
+    }
+    func activate(_ pid: pid_t) -> Bool {
+        _ = state.denies(.activate(pid))
+        state.withLock { $0.processes.activationAttempts.append(pid) }
+        return true
+    }
+    func unhide(_ pid: pid_t) {
+        _ = state.denies(.unhide(pid))
+        state.withLock {
+            $0.processes.unhideAttempts.append(pid)
+            $0.processes.hiddenApplications.remove(pid)
+        }
+    }
+    func terminate(_ pid: pid_t, generation: ProcessGeneration, origin: ApplicationOrigin?) -> Bool {
+        state.withLock { value in
+            value.processes.quitAttempts.append(pid)
+            guard !value.processes.deniedQuit else { return false }
+            value.processes.terminated.append(pid)
+            return true
+        }
+    }
+    func windowInfo(_ options: CGWindowListOption, _ relative: CGWindowID) -> [WindowDescription]? {
+        state.withLock { value in
+            value.numberedWindows.filter { (relative == 0 || $0.number == relative) && !value.descriptions.omittedCG.contains($0.number) }
+                .sorted { ($0.number == value.focused ? 0 : 1, $0.number) < ($1.number == value.focused ? 0 : 1, $1.number) }
+                .map { id, window in
+                    WindowDescription(id: id, ownerPID: value.descriptions.cgOwnerOverride ?? window.pid, layer: 0,
+                                      isOnScreen: window.status != .minimized, alpha: nil, bounds: window.bounds)
+                }
+        }
+    }
+    func windowDescriptions(for ids: [CGWindowID]) -> [WindowDescription]? {
+        let requested = Set(ids)
+        defer { state.withLock { $0.descriptions.afterDescriptionRead }?() }
+        let visibility = state.withLock { $0.descriptions.descriptionVisibility }
+        return windowInfo(.optionAll, kCGNullWindowID)?.compactMap { row in
+            guard let id = row.id, requested.contains(id) else { return nil }
+            var description = row
+            if let value = visibility[id] { description.isOnScreen = value }
+            return description
+        }
+    }
+}
+
+struct BehaviorWindowFocus: WindowFocusRequesting {
+    let state: BehaviorScenario
+
+    func setFrontmost(pid: pid_t, windowID: CGWindowID, mode: UInt32) -> Bool {
+        _ = state.denies(.focus(windowID))
+        let accepted = state.withLock { value in
+            guard !value.focus.denyFocus, let match = value.windows.first(where: { $0.value.cgWindowID == windowID }),
+                  match.value.pid == pid, match.value.status != .minimized || value.focus.allowFocusOfMinimized else { return false }
+            for id in Array(value.windows.keys) where value.windows[id]?.status == .active { value.windows[id]?.status = .inactive }
+            if match.value.status != .minimized { value.windows[match.key]?.status = .active }
+            value.focused = match.key
+            return true
+        }
+        state.publish()
+        return accepted
+    }
+    func makeKey(pid: pid_t, windowID: CGWindowID) -> Bool { setFrontmost(pid: pid, windowID: windowID, mode: 0) }
+}
+
+final class BehaviorDesktop: AccessibilityOperations {
+    typealias NativeCall = BehaviorScenario.NativeCall
+    let state: BehaviorScenario
+    let workspace: BehaviorWindowSystem
+    let focus: BehaviorWindowFocus
+    var values: BehaviorScenario.Snapshots { state.values }
     let elements: FixtureElements<CGWindowID>
     private let replacementElements = Mutex<[CGWindowID: AXElementKey]>([:])
     let applications: FixtureElements<pid_t>
@@ -162,9 +315,7 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
         }
         let indexed = windows.compactMap { window in window.cgWindowID.map { ($0, window) } }
         XCTAssertEqual(indexed.count, windows.count)
-        state = Mutex(State(windows: Dictionary(uniqueKeysWithValues: indexed)))
-        values = Snapshots(DockSnapshot(windows: Dictionary(uniqueKeysWithValues: windows.map { ($0.id, $0) }),
-                                        orderedWindowIDs: windows.map(\.id)))
+        state = BehaviorScenario(windows: windows, indexed: Dictionary(uniqueKeysWithValues: indexed))
         let ids = indexed.map { $0.0 }
         elements = FixtureElements(Dictionary(uniqueKeysWithValues: ids.map {
             ($0, AXUIElementCreateApplication(-50000 - Int32($0)))
@@ -177,16 +328,11 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
         }))
         applications = FixtureElements([editorPID: AXUIElementCreateApplication(editorPID),
                                         browserPID: AXUIElementCreateApplication(browserPID)])
+        workspace = BehaviorWindowSystem(state: state, applications: applications)
+        focus = BehaviorWindowFocus(state: state)
     }
 
-    func publish() {
-        let snapshot = state.withLock { value in
-            let records = value.windows.keys.sorted().compactMap { value.windows[$0] }
-            return DockSnapshot(windows: Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) }),
-                                orderedWindowIDs: records.map(\.id))
-        }
-        values.send(snapshot)
-    }
+    func publish() { state.publish() }
 
     func number(_ element: AXUIElement) -> CGWindowID? {
         replacementElements.withLock { replacements in
@@ -205,43 +351,33 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
         replacementElements.withLock { $0[id]?.e } ?? elements[id]
     }
 
-    private func denies(_ call: NativeCall) -> Bool {
-        state.withLock { value in
-            guard let commandDenial = value.commandDenial else { return false }
-            let denied = commandDenial(call, value.commandCalls)
-            if denied, value.firstDenial == nil { value.firstDenial = value.commandCalls.count }
-            value.commandCalls.append(call)
-            return denied
-        }
-    }
-
-    func systemWide() -> AXUIElement? { state.withLock { $0.exposesSystemFocus } ? system.e : nil }
+    func systemWide() -> AXUIElement? { state.withLock { $0.focus.exposesSystemFocus } ? system.e : nil }
     func application(_ pid: pid_t) -> AXUIElement { applications[pid] ?? AXUIElementCreateApplication(-99999) }
     func windowID(_ element: AXUIElement) -> CGWindowID? {
         guard let id = number(element) else { return nil }
-        _ = denies(.windowID(id))
-        state.withLock { $0.beforeWindowIDRead }?(id)
+        _ = state.denies(.windowID(id))
+        state.withLock { $0.readback.beforeWindowIDRead }?(id)
         return state.withLock {
-            $0.unreadNativeWindowIDs.contains(id) ? nil : $0.nativeWindowIDOverrides[id] ?? id
+            $0.readback.unreadNativeWindowIDs.contains(id) ? nil : $0.readback.nativeWindowIDOverrides[id] ?? id
         }
     }
     func pid(_ element: AXUIElement) -> pid_t? {
         guard let id = number(element) else { return applications.id(for: element) }
-        _ = denies(.pid(id))
-        state.withLock { $0.beforeOwnerRead }?(id)
-        return state.withLock { $0.unreadOwners.contains(id) ? nil : $0.windows[id]?.pid }
+        _ = state.denies(.pid(id))
+        state.withLock { $0.readback.beforeOwnerRead }?(id)
+        return state.withLock { $0.readback.unreadOwners.contains(id) ? nil : $0.windows[id]?.pid }
     }
     func setTimeout(_ element: AXUIElement, _ timeout: Float) -> AXError { .success }
     func isSettable(_ element: AXUIElement, _ attribute: CFString) -> (AXError, Bool) {
-        state.withLock { $0.beforeSettable }?(attribute as String)
+        state.withLock { $0.actions.beforeSettable }?(attribute as String)
         return state.withLock {
-            $0.unreadSettableAttributes.contains(attribute as String) ? (.cannotComplete, false) : (.success, true)
+            $0.actions.unreadSettableAttributes.contains(attribute as String) ? (.cannotComplete, false) : (.success, true)
         }
     }
 
     func copyAttributes(_ element: AXUIElement, _ attributes: [String]) -> (AXError, [CFTypeRef]?) {
         guard attributes.contains(kAXPositionAttribute as String), attributes.contains(kAXSizeAttribute as String),
-              let afterFrameBatchRead = state.withLock({ $0.afterFrameBatchRead }) else {
+              let afterFrameBatchRead = state.withLock({ $0.geometry.afterFrameBatchRead }) else {
             return (.notImplemented, nil)
         }
         let values: [CFTypeRef] = attributes.map { copy(element, $0 as CFString).1 ?? kCFNull }
@@ -252,33 +388,33 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
     func copy(_ element: AXUIElement, _ attribute: CFString) -> (AXError, CFTypeRef?) {
         let name = attribute as String
         let value = state.withLock { $0 }
-        value.beforeRead?(name)
+        value.readback.beforeRead?(name)
         if CFEqual(element, system.e) {
             guard name == kAXFocusedUIElementAttribute as String else { return (.attributeUnsupported, nil) }
             guard let focused = value.focused, let element = self.element(for: focused) else { return (.noValue, nil) }
             return (.success, element)
         }
         if let app = applications.id(for: element) {
-                if denies(.read(app, name)) { return (.apiDisabled, nil) }
-                if name == kAXFrontmostAttribute as String, value.supportsFrontmostAttribute {
-                    let foreground = value.frontmostPIDOverride ?? value.focused.flatMap { value.windows[$0]?.pid }
+                if state.denies(.read(app, name)) { return (.apiDisabled, nil) }
+                if name == kAXFrontmostAttribute as String, value.focus.supportsFrontmostAttribute {
+                    let foreground = value.focus.frontmostPIDOverride ?? value.focused.flatMap { value.windows[$0]?.pid }
                     return (.success, foreground == app ? kCFBooleanTrue : kCFBooleanFalse)
                 }
-                if name == kAXFocusedWindowAttribute as String, value.unreadFocusedWindows.contains(app) {
+                if name == kAXFocusedWindowAttribute as String, value.focus.unreadFocusedWindows.contains(app) {
                     return (.cannotComplete, nil)
                 }
                 if name == kAXRoleAttribute as String { return (.success, kAXApplicationRole as CFString) }
                 if name == kAXWindowsAttribute as String {
-                    value.beforeInventoryRead?(app)
-                    if value.unreadInventories.contains(app) { return (.cannotComplete, nil) }
-                    if let ids = value.enumeratedWindows[app] { return (.success, ids.compactMap { self.element(for: $0) } as CFArray) }
-                    let windows = value.windows(for: app).filter { !value.missingWindows.contains($0.number) }
+                    value.readback.beforeInventoryRead?(app)
+                    if value.readback.unreadInventories.contains(app) { return (.cannotComplete, nil) }
+                    if let ids = value.readback.enumeratedWindows[app] { return (.success, ids.compactMap { self.element(for: $0) } as CFArray) }
+                    let windows = value.windows(for: app).filter { !value.readback.missingWindows.contains($0.number) }
                     return (.success, windows.compactMap { self.element(for: $0.number) } as CFArray)
                 }
-                if name == kAXFocusedWindowAttribute as String, let id = value.publishedFocusedWindows[app] {
+                if name == kAXFocusedWindowAttribute as String, let id = value.focus.publishedFocusedWindows[app] {
                     return (.success, self.element(for: id))
                 }
-                if name == kAXMainWindowAttribute as String, let id = value.publishedMainWindows[app] {
+                if name == kAXMainWindowAttribute as String, let id = value.focus.publishedMainWindows[app] {
                     return (.success, self.element(for: id))
                 }
                 if name == kAXFocusedWindowAttribute as String || name == kAXMainWindowAttribute as String,
@@ -288,40 +424,40 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
                 return (.noValue, nil)
         }
         guard let id = number(element) else { return (.invalidUIElement, nil) }
-            if denies(.read(Int32(id), name)) { return (.apiDisabled, nil) }
-            guard let window = value.windows[id], !value.missingWindows.contains(id) else { return (.invalidUIElement, nil) }
+            if state.denies(.read(Int32(id), name)) { return (.apiDisabled, nil) }
+            guard let window = value.windows[id], !value.readback.missingWindows.contains(id) else { return (.invalidUIElement, nil) }
             let transientFailure = state.withLock { storage in
-                let remaining = storage.transientFrameReadFailures[id]?[name] ?? 0
+                let remaining = storage.geometry.transientFrameReadFailures[id]?[name] ?? 0
                 guard remaining > 0 else { return false }
-                storage.transientFrameReadFailures[id]?[name] = remaining - 1
+                storage.geometry.transientFrameReadFailures[id]?[name] = remaining - 1
                 return true
             }
             if transientFailure { return (.cannotComplete, nil) }
             switch name {
             case "AXWindowID":
-                guard let id = value.windowIDAttributes[id] else { return (.attributeUnsupported, nil) }
+                guard let id = value.readback.windowIDAttributes[id] else { return (.attributeUnsupported, nil) }
                 return (.success, NSNumber(value: id))
             case kAXRoleAttribute: return (.success, kAXWindowRole as CFString)
-            case kAXSubroleAttribute: return (.success, (value.subroles[id] ?? kAXStandardWindowSubrole as String) as CFString)
+            case kAXSubroleAttribute: return (.success, (value.readback.subroles[id] ?? kAXStandardWindowSubrole as String) as CFString)
             case kAXModalAttribute:
-                guard let modal = value.modalWindows[id] else { return (.attributeUnsupported, nil) }
+                guard let modal = value.readback.modalWindows[id] else { return (.attributeUnsupported, nil) }
                 return (.success, modal ? kCFBooleanTrue : kCFBooleanFalse)
             case kAXParentAttribute:
-                return (.success, value.topLevelWindows.contains(id) ? applications[window.pid] : self.element(for: id))
+                return (.success, value.readback.topLevelWindows.contains(id) ? applications[window.pid] : self.element(for: id))
             case kAXTitleAttribute: return (.success, window.title as CFString)
             case kAXMinimizedAttribute:
-                if value.unreadableMinimizedFlag { return (.cannotComplete, nil) }
+                if value.readback.unreadableMinimizedFlag { return (.cannotComplete, nil) }
                 if window.status == .minimized, state.withLock({ state in
-                    guard state.delayedMinimizeReads > 0 else { return false }
-                    state.delayedMinimizeReads -= 1
+                    guard state.actions.delayedMinimizeReads > 0 else { return false }
+                    state.actions.delayedMinimizeReads -= 1
                     return true
                 }) { return (.success, kCFBooleanFalse) }
                 return (.success, window.status == .minimized ? kCFBooleanTrue : kCFBooleanFalse)
             case "AXFullScreen":
-                if value.missingFullscreenFlag.contains(id) { return (.attributeUnsupported, nil) }
-                return (.success, value.fullscreenWindows.contains(id) ? kCFBooleanTrue : kCFBooleanFalse)
+                if value.geometry.missingFullscreenFlag.contains(id) { return (.attributeUnsupported, nil) }
+                return (.success, value.geometry.fullscreenWindows.contains(id) ? kCFBooleanTrue : kCFBooleanFalse)
             case kAXPositionAttribute:
-                if value.unreadPositions.contains(id) { return (.cannotComplete, nil) }
+                if value.geometry.unreadPositions.contains(id) { return (.cannotComplete, nil) }
                 guard var point = window.bounds?.origin else { return (.noValue, nil) }
                 return unsafe (.success, AXValueCreate(.cgPoint, &point))
             case kAXSizeAttribute:
@@ -330,12 +466,12 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
             case kAXCloseButtonAttribute: return (.success, closeButtons[id])
             case kAXMinimizeButtonAttribute:
                 let unavailable = state.withLock { storage in
-                    storage.minimizeButtonReads += 1
-                    if storage.transientMinimizeReads > 0 { storage.transientMinimizeReads -= 1; return true }
+                    storage.actions.minimizeButtonReads += 1
+                    if storage.actions.transientMinimizeReads > 0 { storage.actions.transientMinimizeReads -= 1; return true }
                     return false
                 }
                 if unavailable { return (.cannotComplete, nil) }
-                if value.malformedMinimizeButton { return (.success, "Not an AX element" as CFString) }
+                if value.actions.malformedMinimizeButton { return (.success, "Not an AX element" as CFString) }
                 return (.success, minimizeButtons[id])
             default: return (.attributeUnsupported, nil)
             }
@@ -345,8 +481,8 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
         guard let id = number(element.e) else { return nil }
         return state.withLock { storage in
             guard let window = storage.windows[id], window.status != .minimized,
-                  !storage.fullscreenWindows.contains(id), !storage.missingWindows.contains(id),
-                  !storage.unreadPositions.contains(id) else { return nil }
+                  !storage.geometry.fullscreenWindows.contains(id), !storage.readback.missingWindows.contains(id),
+                  !storage.geometry.unreadPositions.contains(id) else { return nil }
             if let replacingFrame { storage.windows[id]?.bounds = replacingFrame }
             return storage.windows[id]?.bounds
         }
@@ -354,7 +490,7 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
 
     func set(_ element: AXUIElement, _ attribute: CFString, _ value: CFTypeRef) -> AXError {
         guard let id = number(element) else { return .invalidUIElement }
-        if denies(.write(id, attribute as String)) { return .apiDisabled }
+        if state.denies(.write(id, attribute as String)) { return .apiDisabled }
         let size: CGSize?
         if attribute as String == kAXSizeAttribute as String {
             var requestedSize = CGSize.zero
@@ -369,24 +505,24 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
             guard CFGetTypeID(value) == AXValueGetTypeID(),
                   unsafe AXValueGetValue(unsafeDowncast(value, to: AXValue.self), .cgPoint, &point) else { return .illegalArgument }
             position = point
-            state.withLock { $0.beforePositionWrite }?()
+            state.withLock { $0.geometry.beforePositionWrite }?()
         } else {
             position = nil
         }
         let result = state.withLock { storage -> AXError in
             guard var window = storage.windows[id] else { return .invalidUIElement }
             if let size {
-                storage.sizeWriteAttempts += 1
-                storage.requestedSizes.append(size)
-                if storage.rejectSizeAsUnsupported { return .attributeUnsupported }
+                storage.geometry.sizeWriteAttempts += 1
+                storage.geometry.requestedSizes.append(size)
+                if storage.geometry.rejectSizeAsUnsupported { return .attributeUnsupported }
             }
             if let position {
-                storage.requestedPositions.append(position)
-                if storage.rejectPositions { return .cannotComplete }
+                storage.geometry.requestedPositions.append(position)
+                if storage.geometry.rejectPositions { return .cannotComplete }
             }
-            if storage.rejectWrites || (storage.rejectMinimizedAttribute && attribute as String == kAXMinimizedAttribute as String) { return .failure }
+            if storage.actions.rejectWrites || (storage.actions.rejectMinimizedAttribute && attribute as String == kAXMinimizedAttribute as String) { return .failure }
             storage.writes.append("\(id):\(attribute)")
-            guard !storage.ignoreWrites else { return storage.lostMinimizeReply ? .cannotComplete : .success }
+            guard !storage.actions.ignoreWrites else { return storage.actions.lostMinimizeReply ? .cannotComplete : .success }
             if attribute as String == kAXMinimizedAttribute as String {
                 window.status = (value as? NSNumber)?.boolValue == true ? .minimized : .inactive
                 if window.status == .minimized, storage.focused == id { storage.focused = nil }
@@ -397,11 +533,11 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
             }
             storage.windows[id] = window
             if window.status == .minimized, attribute as String == kAXMinimizedAttribute as String,
-               storage.lostMinimizeReply { return .cannotComplete }
+               storage.actions.lostMinimizeReply { return .cannotComplete }
             return .success
         }
         publish()
-        if result == .success { state.withLock { $0.afterAttributeWrite }?(id, attribute as String) }
+        if result == .success { state.withLock { $0.actions.afterAttributeWrite }?(id, attribute as String) }
         return result
     }
 
@@ -409,104 +545,28 @@ final class BehaviorDesktop: AccessibilityOperations, WindowSystemAccess, Window
         let close = closeButtons.id(for: element)
         let minimize = minimizeButtons.id(for: element)
         guard let id = close ?? minimize ?? number(element) else { return .invalidUIElement }
-        if denies(.action(id, action as String)) { return .apiDisabled }
+        if state.denies(.action(id, action as String)) { return .apiDisabled }
         let result = state.withLock { value -> AXError in
             guard value.windows[id] != nil else { return .invalidUIElement }
             if action as String == kAXPressAction as String {
                 if close != nil {
-                    if !value.closeNeedsConfirmation { value.windows.removeValue(forKey: id) }
+                    if !value.actions.closeNeedsConfirmation { value.windows.removeValue(forKey: id) }
                     value.writes.append("\(id):close")
                 }
                 else if minimize != nil {
                     value.windows[id]?.status = .minimized
                     if value.focused == id { value.focused = nil }
                     value.writes.append("\(id):press-minimize")
-                    if value.lostMinimizeReply { return .cannotComplete }
+                    if value.actions.lostMinimizeReply { return .cannotComplete }
                 } else { return .actionUnsupported }
             }
             return .success
         }
         publish()
-        if close != nil { state.withLock { $0.afterClosePublished }?() }
+        if close != nil { state.withLock { $0.actions.afterClosePublished }?() }
         return result
     }
 
-    func generation(_ pid: pid_t) -> ProcessGeneration? {
-        let (generation, afterRead) = state.withLock {
-            ($0.unreadGenerations.contains(pid) ? nil : ($0.generationsByPID[pid] ?? $0.generation), $0.afterGenerationRead)
-        }
-        afterRead?(pid, generation)
-        return generation
-    }
-    func frontmostPID() -> pid_t? {
-        state.withLock { value in
-            value.frontmostPIDOverride ?? value.focused.flatMap { value.windows[$0]?.pid }
-        }
-    }
-
-    func app(_ pid: pid_t) -> WindowApplicationState? {
-        state.withLock { value in
-            guard applications[pid] != nil else { return nil }
-            return WindowApplicationState(isActive: (value.frontmostPIDOverride ?? value.focused.flatMap { value.windows[$0]?.pid }) == pid,
-                isHidden: value.hiddenApplications.contains(pid), isTerminated: value.terminated.contains(pid), activationPolicy: .regular,
-                bundleURL: URL(fileURLWithPath: value.originOverride?.bundlePath ?? (pid == -41000 ? "/Applications/Editor.app" : "/Applications/Browser.app")))
-        }
-    }
-    func activate(_ pid: pid_t) -> Bool {
-        _ = denies(.activate(pid))
-        state.withLock { $0.activationAttempts.append(pid) }
-        return true
-    }
-    func unhide(_ pid: pid_t) {
-        _ = denies(.unhide(pid))
-        state.withLock {
-            $0.unhideAttempts.append(pid)
-            $0.hiddenApplications.remove(pid)
-        }
-    }
-    func terminate(_ pid: pid_t, generation: ProcessGeneration, origin: ApplicationOrigin?) -> Bool {
-        state.withLock { value in
-            value.quitAttempts.append(pid)
-            guard !value.deniedQuit else { return false }
-            value.terminated.append(pid)
-            return true
-        }
-    }
-    func windowInfo(_ options: CGWindowListOption, _ relative: CGWindowID) -> [WindowDescription]? {
-        state.withLock { value in
-            value.numberedWindows.filter { (relative == 0 || $0.number == relative) && !value.omittedCG.contains($0.number) }
-                .sorted { ($0.number == value.focused ? 0 : 1, $0.number) < ($1.number == value.focused ? 0 : 1, $1.number) }
-                .map { id, window in
-                    WindowDescription(id: id, ownerPID: value.cgOwnerOverride ?? window.pid, layer: 0,
-                                      isOnScreen: window.status != .minimized, alpha: nil, bounds: window.bounds)
-                }
-        }
-    }
-    func windowDescriptions(for ids: [CGWindowID]) -> [WindowDescription]? {
-        let requested = Set(ids)
-        defer { state.withLock { $0.afterDescriptionRead }?() }
-        let visibility = state.withLock { $0.descriptionVisibility }
-        return windowInfo(.optionAll, kCGNullWindowID)?.compactMap { row in
-            guard let id = row.id, requested.contains(id) else { return nil }
-            var description = row
-            if let value = visibility[id] { description.isOnScreen = value }
-            return description
-        }
-    }
-    func setFrontmost(pid: pid_t, windowID: CGWindowID, mode: UInt32) -> Bool {
-        _ = denies(.focus(windowID))
-        let accepted = state.withLock { value in
-            guard !value.denyFocus, let match = value.windows.first(where: { $0.value.cgWindowID == windowID }),
-                  match.value.pid == pid, match.value.status != .minimized || value.allowFocusOfMinimized else { return false }
-            for id in Array(value.windows.keys) where value.windows[id]?.status == .active { value.windows[id]?.status = .inactive }
-            if match.value.status != .minimized { value.windows[match.key]?.status = .active }
-            value.focused = match.key
-            return true
-        }
-        publish()
-        return accepted
-    }
-    func makeKey(pid: pid_t, windowID: CGWindowID) -> Bool { setFrontmost(pid: pid, windowID: windowID, mode: 0) }
 }
 
 @MainActor
@@ -562,6 +622,21 @@ final class BehaviorMenu: TaskbarContextMenuPresenting {
 
 @MainActor
 final class TaskbarBehaviorTests: XCTestCase {
+    func testFixtureProcessFocusAndPublicationUseTheSameWindowIdentity() {
+        let desktop = BehaviorDesktop()
+        desktop.state.withLock { $0.authorization.commandDenial = { _, _ in false } }
+        XCTAssertFalse(desktop.focus.setFrontmost(pid: -42000, windowID: 1002, mode: 0))
+        XCTAssertTrue(desktop.focus.makeKey(pid: -41000, windowID: 1002))
+        XCTAssertTrue(desktop.workspace.app(-41000)?.isActive == true)
+        XCTAssertEqual(desktop.workspace.windowInfo(.optionAll, 0)?.first?.id, 1002)
+        XCTAssertEqual(desktop.values.value.windows[WindowID(rawValue: "editor-b")]?.status, .active)
+        XCTAssertEqual(desktop.state.withLock { $0.authorization.commandCalls }, [.focus(1002), .focus(1002)])
+        desktop.state.withLock { $0.processes.deniedQuit = true }
+        XCTAssertFalse(desktop.workspace.terminate(-41000, generation: ProcessGeneration(timeval(tv_sec: 10, tv_usec: 1)), origin: nil))
+        XCTAssertEqual(desktop.state.withLock { $0.processes.quitAttempts }, [-41000])
+        XCTAssertTrue(desktop.state.withLock { $0.processes.terminated.isEmpty })
+    }
+
     func testBackgroundPublicationUpdatesCurrentSnapshotBeforeReturning() async {
         let desktop = BehaviorDesktop()
         let published = await Task.detached {
@@ -599,7 +674,7 @@ final class TaskbarBehaviorTests: XCTestCase {
             let reader = AXWindowReader(accessibility: desktop)
             inventory = BehaviorInventory(desktop)
             runtime = AppRuntime(tracker: inventory,
-                actionExecutor: PlatformActionExecutor(reader: reader, system: desktop, focusBackend: desktop), isAppFrontmost: { [desktop] pid in desktop.app(pid)?.isActive == true })
+                actionExecutor: PlatformActionExecutor(reader: reader, system: desktop.workspace, focusBackend: desktop.focus), isAppFrontmost: { [desktop] pid in desktop.workspace.app(pid)?.isActive == true })
             orderObservation = ordering.trackInventory(snapshots: runtime.$snapshot.eraseToAnyPublisher(),
                                                        spaceSnapshots: spaces.$snapshot.eraseToAnyPublisher())
             view = TaskbarView(frame: CGRect(x: 0, y: 0, width: width, height: 32), popup: popup, contextMenu: menu,
@@ -612,7 +687,7 @@ final class TaskbarBehaviorTests: XCTestCase {
                 topology: DisplayTopologyStore(initialSnapshot: .init(physicalDisplayCount: displayUUID == nil ? 1 : 2,
                     identifiedDisplayUUIDs: displayUUID == nil ? ["left"] : ["left", "right"], attributionTable: attribution)),
                 spaces: spaces, displayUUID: displayUUID, backgroundMenu: { _, _ in },
-                contextMenuVisibilityChanged: { _ in }, system: desktop)
+                contextMenuVisibilityChanged: { _ in }, system: desktop.workspace)
             runtime.start()
         }
         func stop() {
@@ -842,7 +917,7 @@ final class TaskbarBehaviorTests: XCTestCase {
 
     func testInventoryDoesNotAssignAnotherProcessesAXWindowToTheEnumeratingApplication() {
         let desktop = BehaviorDesktop()
-        desktop.state.withLock { $0.enumeratedWindows[-41000] = [1001, 2001] }
+        desktop.state.withLock { $0.readback.enumeratedWindows[-41000] = [1001, 2001] }
         let result = AXWindowReader(accessibility: desktop).inventoryWindows(forPID: -41000, messagingTimeout: 0.1)
         guard case .success(let windows) = result else { return XCTFail("Valid native windows must remain readable") }
         XCTAssertEqual(windows.compactMap(\.cgWindowID), [1001])
@@ -851,7 +926,7 @@ final class TaskbarBehaviorTests: XCTestCase {
 
     func testUnreadNativeWindowOwnerDoesNotBecomeAnEmptySuccessfulInventory() {
         let desktop = BehaviorDesktop()
-        desktop.state.withLock { $0.enumeratedWindows[-41000] = [1001]; $0.unreadOwners = [1001] }
+        desktop.state.withLock { $0.readback.enumeratedWindows[-41000] = [1001]; $0.readback.unreadOwners = [1001] }
         let result = AXWindowReader(accessibility: desktop).inventoryWindows(forPID: -41000, messagingTimeout: 0.1)
         guard case .unread = result else { return XCTFail("Unread ownership must preserve existing inventory") }
     }
@@ -861,7 +936,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         await ready(fixture)
         try press("editor-a", fixture)
         await wait { fixture.runtime.snapshot.windows[WindowID(rawValue: "editor-a")]?.status == .minimized }
-        fixture.desktop.state.withLock { _ = $0.omittedCG.insert(1001) }
+        fixture.desktop.state.withLock { _ = $0.descriptions.omittedCG.insert(1001) }
         try press("editor-a", fixture)
         await wait { fixture.desktop.state.withLock { $0.windows[1001]?.status == .active } }
         await wait { fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-a"]?.isActiveWindow == true }
@@ -876,7 +951,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         await ready(fixture)
         fixture.desktop.state.withLock { state in
             state.windows[2001]?.status = .hidden
-            _ = state.hiddenApplications.insert(-42000)
+            _ = state.processes.hiddenApplications.insert(-42000)
         }
         fixture.desktop.publish()
         let window = WindowID(rawValue: "browser-c")
@@ -895,7 +970,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         fixture.desktop.state.withLock {
             $0.windows[1001]?.status = .minimized
             $0.focused = nil
-            $0.denyFocus = true
+            $0.focus.denyFocus = true
         }
         fixture.desktop.publish()
         await wait { fixture.runtime.snapshot.windows[WindowID(rawValue: "editor-a")]?.status == .minimized }
@@ -910,8 +985,8 @@ final class TaskbarBehaviorTests: XCTestCase {
         XCTAssertFalse(button.isActiveWindow)
         let completion = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(450))
-            fixture.desktop.state.withLock { $0.denyFocus = false }
-            return fixture.desktop.setFrontmost(pid: -41000, windowID: 1001, mode: 0)
+            fixture.desktop.state.withLock { $0.focus.denyFocus = false }
+            return fixture.desktop.focus.setFrontmost(pid: -41000, windowID: 1001, mode: 0)
         }
         await wait { fixture.runtime.snapshot.windows[WindowID(rawValue: "editor-a")]?.status == .active }
         let focused = await completion.value
@@ -951,7 +1026,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         fixture.menu.menu?.performActionForItem(at: 0)
         await wait { fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-b"] == nil }
         XCTAssertEqual(fixture.desktop.state.withLock { Set($0.windows.keys) }, [1001, 2001])
-        XCTAssertTrue(fixture.desktop.state.withLock { $0.terminated.isEmpty })
+        XCTAssertTrue(fixture.desktop.state.withLock { $0.processes.terminated.isEmpty })
     }
 
     private func replaceEditorWindowBeforePresenterRefresh(
@@ -1115,7 +1190,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         await drainTaskbarUpdates()
         for task in store.pendingWorkForTesting { await task.value }
 
-        fixture.desktop.state.withLock { $0.beforeRead = { gate.read($0) } }
+        fixture.desktop.state.withLock { $0.readback.beforeRead = { gate.read($0) } }
         let button = try XCTUnwrap(content.buttonViews["window:tabgrp-editor-a"])
         button.onContextMenu?(try event(.rightMouseDown, .zero))
         try XCTUnwrap(fixture.menu.menu).performActionForItem(at: 0)
@@ -1152,7 +1227,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         let content = fixture.view.taskbarContent
         await wait { content.groups.flatMap(\.windows).map(\.id) == ["tabgrp-editor-a", "tabgrp-editor-b"] }
 
-        fixture.desktop.state.withLock { $0.beforeRead = { gate.read($0) } }
+        fixture.desktop.state.withLock { $0.readback.beforeRead = { gate.read($0) } }
         fixture.runtime.close(windowID: "editor-a")
         await wait { gate.entered.withLock { $0 } }
         let second = try XCTUnwrap(content.buttonViews["window:tabgrp-editor-b"])
@@ -1177,7 +1252,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         let gate = BehaviorReadGate(attribute: kAXCloseButtonAttribute as String)
         defer { gate.release.signal(); fixture.stop() }
         await ready(fixture)
-        fixture.desktop.state.withLock { $0.beforeRead = { gate.read($0) } }
+        fixture.desktop.state.withLock { $0.readback.beforeRead = { gate.read($0) } }
         fixture.runtime.close(windowID: "editor-a")
         await wait { gate.entered.withLock { $0 } }
         let button = try XCTUnwrap(fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-b"])
@@ -1205,7 +1280,7 @@ final class TaskbarBehaviorTests: XCTestCase {
             screenProvider: { [] }, mainScreenProvider: { nil })
         coordinator.taskbarPresenter = fixture.presenter
         coordinator.taskbarView = fixture.view
-        fixture.desktop.state.withLock { $0.beforeRead = { gate.read($0) } }
+        fixture.desktop.state.withLock { $0.readback.beforeRead = { gate.read($0) } }
         let button = try XCTUnwrap(fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-b"])
         button.onContextMenu?(try event(.rightMouseDown, .zero))
         try XCTUnwrap(fixture.menu.menu).performActionForItem(at: 0)
@@ -1334,7 +1409,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         fixture.menu.menu?.performActionForItem(at: 0)
         await wait { fixture.view.taskbarContent.groups.flatMap(\.windows).map(\.id) == ["tabgrp-browser-c"] }
         XCTAssertEqual(fixture.desktop.state.withLock { Array($0.windows.keys) }, [2001])
-        XCTAssertTrue(fixture.desktop.state.withLock { $0.terminated.isEmpty })
+        XCTAssertTrue(fixture.desktop.state.withLock { $0.processes.terminated.isEmpty })
     }
 
     func testCloseAllWindowsReusesAdmissionProjectionAndRechecksAtDispatch() async throws {
@@ -1358,7 +1433,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         XCTAssertEqual(fixture.desktop.state.withLock { $0.writes.filter { $0.hasSuffix(":close") } },
                        expected.map { "\($0):close" })
         XCTAssertEqual(fixture.desktop.state.withLock { $0.windows.keys.sorted() }, [2001, 3010])
-        XCTAssertTrue(fixture.desktop.state.withLock { $0.terminated.isEmpty })
+        XCTAssertTrue(fixture.desktop.state.withLock { $0.processes.terminated.isEmpty })
     }
 
     func testQueuedCloseAllWindowsRechecksWhenItsPanelHides() async throws {
@@ -1370,8 +1445,8 @@ final class TaskbarBehaviorTests: XCTestCase {
         button.rightMouseDown(with: try event(.rightMouseDown, .zero))
         let menu = try XCTUnwrap(fixture.menu.menu)
         fixture.desktop.state.withLock {
-            $0.beforeRead = { gate.read($0) }
-            $0.commandDenial = { _, _ in false }
+            $0.readback.beforeRead = { gate.read($0) }
+            $0.authorization.commandDenial = { _, _ in false }
         }
         menu.performActionForItem(at: 0)
         let queued = fixture.runtime.pendingActionsForTesting
@@ -1382,7 +1457,7 @@ final class TaskbarBehaviorTests: XCTestCase {
 
         XCTAssertFalse(gate.timedOut.withLock { $0 })
         let closeReads = fixture.desktop.state.withLock { state in
-            state.commandCalls.compactMap { call -> Int32? in
+            state.authorization.commandCalls.compactMap { call -> Int32? in
                 guard case let .read(window, attribute) = call, attribute == kAXCloseButtonAttribute as String else { return nil }
                 return window
             }
@@ -1433,7 +1508,7 @@ final class TaskbarBehaviorTests: XCTestCase {
             $0.windows[1001]?.owningApplication = owner
             $0.windows[1002]?.owningApplication = owner
             $0.windows.removeValue(forKey: 2001)
-            $0.exposesSystemFocus = true
+            $0.focus.exposesSystemFocus = true
         }
         fixture.desktop.publish()
         await wait { fixture.view.taskbarContent.groups.count == 1 && fixture.view.taskbarContent.groups[0].windows.count == 2 }
@@ -1445,8 +1520,8 @@ final class TaskbarBehaviorTests: XCTestCase {
         fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-a"]?.onContextMenu?(try event(.rightMouseDown, .zero))
         let menu = try XCTUnwrap(fixture.menu.menu)
         menu.performActionForItem(at: 1)
-        XCTAssertEqual(fixture.desktop.state.withLock { $0.quitAttempts }, [-42000])
-        XCTAssertEqual(fixture.desktop.state.withLock { $0.terminated }, [-42000])
+        XCTAssertEqual(fixture.desktop.state.withLock { $0.processes.quitAttempts }, [-42000])
+        XCTAssertEqual(fixture.desktop.state.withLock { $0.processes.terminated }, [-42000])
         XCTAssertTrue(fixture.desktop.state.withLock { $0.writes.isEmpty })
     }
 
@@ -1454,19 +1529,19 @@ final class TaskbarBehaviorTests: XCTestCase {
         let fixture = try await helperFixture(generation: 9); defer { fixture.stop() }
         fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-a"]?.onContextMenu?(try event(.rightMouseDown, .zero))
         try XCTUnwrap(fixture.menu.menu).performActionForItem(at: 1)
-        XCTAssertTrue(fixture.desktop.state.withLock { $0.quitAttempts.isEmpty })
+        XCTAssertTrue(fixture.desktop.state.withLock { $0.processes.quitAttempts.isEmpty })
     }
 
     func testHelperQuitRejectsADifferentMainApplicationOrigin() async throws {
         let fixture = try await helperFixture(origin: "/Applications/Other.app"); defer { fixture.stop() }
         fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-a"]?.onContextMenu?(try event(.rightMouseDown, .zero))
         try XCTUnwrap(fixture.menu.menu).performActionForItem(at: 1)
-        XCTAssertTrue(fixture.desktop.state.withLock { $0.quitAttempts.isEmpty })
+        XCTAssertTrue(fixture.desktop.state.withLock { $0.processes.quitAttempts.isEmpty })
     }
 
     func testActiveHelperWindowMinimizesWhenItsMainApplicationIsFrontmost() async throws {
         let fixture = try await helperFixture(); defer { fixture.stop() }
-        fixture.desktop.state.withLock { $0.frontmostPIDOverride = -42000 }
+        fixture.desktop.state.withLock { $0.focus.frontmostPIDOverride = -42000 }
         try press("editor-a", fixture)
         await wait { fixture.desktop.state.withLock { $0.windows[1001]?.status == .minimized } }
         XCTAssertEqual(fixture.desktop.state.withLock { $0.writes }, ["1001:AXMinimized"])
@@ -1475,7 +1550,7 @@ final class TaskbarBehaviorTests: XCTestCase {
 
     func testHelperWindowRestoresAfterMinimizingWithTheMainApplicationFrontmost() async throws {
         let fixture = try await helperFixture(); defer { fixture.stop() }
-        fixture.desktop.state.withLock { $0.frontmostPIDOverride = -42000 }
+        fixture.desktop.state.withLock { $0.focus.frontmostPIDOverride = -42000 }
         try press("editor-a", fixture)
         await wait { fixture.desktop.state.withLock { $0.windows[1001]?.status == .minimized } }
         try press("editor-a", fixture)
@@ -1492,7 +1567,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         await wait { fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-b"] == nil }
         XCTAssertEqual(fixture.desktop.state.withLock { Set($0.windows.keys) }, [1001])
         XCTAssertEqual(fixture.desktop.state.withLock { $0.writes }, ["1002:close"])
-        XCTAssertTrue(fixture.desktop.state.withLock { $0.terminated.isEmpty })
+        XCTAssertTrue(fixture.desktop.state.withLock { $0.processes.terminated.isEmpty })
     }
 
     func testNativeQuitReachesOnlyTheMatchingApplicationOnce() async throws {
@@ -1501,7 +1576,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         let button = try XCTUnwrap(fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-a"])
         button.onContextMenu?(try event(.rightMouseDown, .zero))
         fixture.menu.menu?.performActionForItem(at: 1)
-        XCTAssertEqual(fixture.desktop.state.withLock { $0.terminated }, [-41000])
+        XCTAssertEqual(fixture.desktop.state.withLock { $0.processes.terminated }, [-41000])
         XCTAssertEqual(fixture.desktop.state.withLock { $0.windows.count }, 3)
     }
 
@@ -1513,7 +1588,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         fixture.menu.menu?.performActionForItem(at: 1)
         try press("editor-a", fixture)
         for task in fixture.runtime.pendingActionsForTesting { await task.value }
-        XCTAssertTrue(fixture.desktop.state.withLock { $0.terminated.isEmpty && $0.writes.isEmpty })
+        XCTAssertTrue(fixture.desktop.state.withLock { $0.processes.terminated.isEmpty && $0.writes.isEmpty })
     }
 
     func testActivatingVisibleWindowRequestsFocusOnlyOnce() {
@@ -1521,13 +1596,13 @@ final class TaskbarBehaviorTests: XCTestCase {
         let requests = Mutex<[String]>([])
         let focus = SkyLightWindowFocus(frontRequest: { pid, number, mode in
             requests.withLock { $0.append("front:\(number)") }
-            return desktop.setFrontmost(pid: pid, windowID: number, mode: mode) ? 0 : -1
+            return desktop.focus.setFrontmost(pid: pid, windowID: number, mode: mode) ? 0 : -1
         }, keyRequest: { pid, number in
             requests.withLock { $0.append("key:\(number)") }
-            return desktop.makeKey(pid: pid, windowID: number) ? 0 : -1
+            return desktop.focus.makeKey(pid: pid, windowID: number) ? 0 : -1
         })
         let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop),
-            system: desktop, focusBackend: focus)
+            system: desktop.workspace, focusBackend: focus)
         XCTAssertTrue(executor.execute(.init(kind: .activateWindow, windowID: .init(rawValue: "browser-c")),
             snapshot: desktop.values.value, forcedMinimizedPrior: false, cancellation: OperationCancellation(),
             onHandoffTarget: nil))
@@ -1541,19 +1616,19 @@ final class TaskbarBehaviorTests: XCTestCase {
         desktop.state.withLock {
             $0.windows[1001]?.status = .inactive
             $0.focused = 2001
-            $0.beforeWindowIDRead = { id in
+            $0.readback.beforeWindowIDRead = { id in
                 guard id == 1001, desktop.state.withLock({ $0.focused == id }) else { return }
                 let unreadable = failures.withLock { count in count += 1; return count <= 2 }
                 desktop.state.withLock {
-                    if unreadable { $0.unreadNativeWindowIDs.insert(id) }
-                    else { $0.unreadNativeWindowIDs.remove(id) }
+                    if unreadable { $0.readback.unreadNativeWindowIDs.insert(id) }
+                    else { $0.readback.unreadNativeWindowIDs.remove(id) }
                 }
             }
         }
-        defer { desktop.state.withLock { $0.beforeWindowIDRead = nil } }
+        defer { desktop.state.withLock { $0.readback.beforeWindowIDRead = nil } }
         desktop.publish()
         let target = try XCTUnwrap(desktop.state.withLock { $0.windows[1001] })
-        let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop), system: desktop, focusBackend: desktop)
+        let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop), system: desktop.workspace, focusBackend: desktop.focus)
         XCTAssertTrue(executor.execute(.init(kind: .activateWindow, windowID: target.id),
                                        snapshot: desktop.values.value, forcedMinimizedPrior: false,
                                        cancellation: OperationCancellation(), onHandoffTarget: nil))
@@ -1565,9 +1640,9 @@ final class TaskbarBehaviorTests: XCTestCase {
     func testNativeWindowDescriptionsFollowTheCurrentNumberAfterRebinding() throws {
         let desktop = BehaviorDesktop()
         desktop.state.withLock { $0.windows[1001]?.cgWindowID = 1009 }
-        let descriptions = try XCTUnwrap(desktop.windowDescriptions(for: [1001, 1009]))
+        let descriptions = try XCTUnwrap(desktop.workspace.windowDescriptions(for: [1001, 1009]))
         XCTAssertEqual(descriptions.compactMap(\.id), [1009])
-        let current = try XCTUnwrap(desktop.windowInfo(.optionIncludingWindow, 1009))
+        let current = try XCTUnwrap(desktop.workspace.windowInfo(.optionIncludingWindow, 1009))
         XCTAssertEqual(current.compactMap(\.id), [1009])
     }
 
@@ -1582,18 +1657,18 @@ final class TaskbarBehaviorTests: XCTestCase {
                 displayUUID: previous.displayUUID, applicationOrigin: previous.applicationOrigin,
                 processGeneration: previous.processGeneration, actionTarget: WindowActionTarget(element: AXElementKey(e: element)))
             $0.focused = 2001
-            $0.afterAttributeWrite = { id, attribute in
+            $0.actions.afterAttributeWrite = { id, attribute in
                 if id == 1001, attribute == (kAXMinimizedAttribute as String) {
                     desktop.state.withLock {
-                        $0.nativeWindowIDOverrides[id] = 1009
+                        $0.readback.nativeWindowIDOverrides[id] = 1009
                         $0.windows[id]?.cgWindowID = 1009
                     }
                 }
             }
         }
-        defer { desktop.state.withLock { $0.afterAttributeWrite = nil } }
+        defer { desktop.state.withLock { $0.actions.afterAttributeWrite = nil } }
         desktop.publish()
-        let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop), system: desktop, focusBackend: desktop)
+        let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop), system: desktop.workspace, focusBackend: desktop.focus)
         XCTAssertTrue(executor.execute(.init(kind: .activateWindow, windowID: previous.id),
                                        snapshot: desktop.values.value, forcedMinimizedPrior: false,
                                        cancellation: OperationCancellation(), onHandoffTarget: nil))
@@ -1604,7 +1679,7 @@ final class TaskbarBehaviorTests: XCTestCase {
     func testWrongCGOwnerPreventsMutationDespiteMatchingAccessibilityHandle() async throws {
         let fixture = Fixture(); defer { fixture.stop() }
         await ready(fixture)
-        fixture.desktop.state.withLock { $0.cgOwnerOverride = -43000 }
+        fixture.desktop.state.withLock { $0.descriptions.cgOwnerOverride = -43000 }
         try press("editor-a", fixture)
         let pending = fixture.runtime.pendingActionsForTesting
         XCTAssertEqual(pending.count, 1)
@@ -1618,16 +1693,16 @@ final class TaskbarBehaviorTests: XCTestCase {
         let desktop = BehaviorDesktop()
         let reads = Mutex(0)
         desktop.state.withLock {
-            $0.windowIDAttributes[1001] = 1002
-            $0.beforeWindowIDRead = { id in
+            $0.readback.windowIDAttributes[1001] = 1002
+            $0.readback.beforeWindowIDRead = { id in
                 guard id == 1001 else { return }
                 let count = reads.withLock { $0 += 1; return $0 }
-                desktop.state.withLock { $0.nativeWindowIDOverrides[1001] = count == 1 ? 1002 : nil }
+                desktop.state.withLock { $0.readback.nativeWindowIDOverrides[1001] = count == 1 ? 1002 : nil }
             }
         }
-        defer { desktop.state.withLock { $0.beforeWindowIDRead = nil } }
+        defer { desktop.state.withLock { $0.readback.beforeWindowIDRead = nil } }
         let executor = PlatformActionExecutor(switches: .init(axElementCacheEnabled: false),
-            reader: AXWindowReader(accessibility: desktop), system: desktop, focusBackend: desktop)
+            reader: AXWindowReader(accessibility: desktop), system: desktop.workspace, focusBackend: desktop.focus)
 
         let success = executor.execute(.init(kind: .closeWindow, windowID: .init(rawValue: "editor-b")),
             snapshot: desktop.values.value, forcedMinimizedPrior: false,
@@ -1646,16 +1721,16 @@ final class TaskbarBehaviorTests: XCTestCase {
             let element = try XCTUnwrap(desktop.elements[1002])
             let inventoryReads = Mutex(0)
             desktop.state.withLock {
-                $0.nativeWindowIDOverrides[1001] = 1002
-                $0.publishedMainWindows[record.pid] = mainWindow
-                $0.beforeInventoryRead = { _ in inventoryReads.withLock { $0 += 1 } }
+                $0.readback.nativeWindowIDOverrides[1001] = 1002
+                $0.focus.publishedMainWindows[record.pid] = mainWindow
+                $0.readback.beforeInventoryRead = { _ in inventoryReads.withLock { $0 += 1 } }
             }
             let target = WindowRecord(id: record.id, appID: record.appID, pid: record.pid,
                 bundleIdentifier: record.bundleIdentifier, title: record.title, bounds: record.bounds,
                 status: record.status, cgWindowID: record.cgWindowID, processGeneration: record.processGeneration,
                 actionTarget: WindowActionTarget(element: AXElementKey(e: element)))
             let snapshot = DockSnapshot(windows: [target.id: target], orderedWindowIDs: [target.id])
-            let executor = PlatformActionExecutor(switches: .init(fastWindowHandleEnabled: fastCapture, axElementCacheEnabled: false), reader: AXWindowReader(accessibility: desktop), system: desktop, focusBackend: desktop)
+            let executor = PlatformActionExecutor(switches: .init(fastWindowHandleEnabled: fastCapture, axElementCacheEnabled: false), reader: AXWindowReader(accessibility: desktop), system: desktop.workspace, focusBackend: desktop.focus)
 
             XCTAssertTrue(executor.execute(.init(kind: .closeWindow, windowID: target.id),
                 snapshot: snapshot, forcedMinimizedPrior: false,
@@ -1690,7 +1765,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         let previousSnapshot = tracker.snapshot
         let id = try XCTUnwrap(previousSnapshot.orderedWindowIDs.first)
         let executor = PlatformActionExecutor(switches: .init(axElementCacheEnabled: false),
-            reader: AXWindowReader(accessibility: desktop), system: desktop, focusBackend: desktop)
+            reader: AXWindowReader(accessibility: desktop), system: desktop.workspace, focusBackend: desktop.focus)
         let request = PlatformActionRequest(kind: .closeWindow, windowID: id)
 
         XCTAssertFalse(executor.execute(request, snapshot: previousSnapshot, forcedMinimizedPrior: false,
@@ -1712,16 +1787,16 @@ final class TaskbarBehaviorTests: XCTestCase {
                                   bundleIdentifier: source.bundleIdentifier, title: source.title, bounds: source.bounds,
                                   status: .hidden, cgWindowID: 1002, processGeneration: source.processGeneration,
                                   actionTarget: WindowActionTarget(element: AXElementKey(e: element)))
-        desktop.state.withLock { _ = $0.hiddenApplications.insert(source.pid) }
+        desktop.state.withLock { _ = $0.processes.hiddenApplications.insert(source.pid) }
         desktop.replaceElement(for: 1002)
         let reader = AXWindowReader(accessibility: desktop)
         let executor = PlatformActionExecutor(switches: .init(axElementCacheEnabled: false),
-                                               reader: reader, system: desktop, focusBackend: desktop)
+                                               reader: reader, system: desktop.workspace, focusBackend: desktop.focus)
         let snapshot = DockSnapshot(windows: [record.id: record], orderedWindowIDs: [record.id])
         XCTAssertFalse(executor.execute(.init(kind: .activateWindow, windowID: record.id), snapshot: snapshot,
                                         forcedMinimizedPrior: false, cancellation: OperationCancellation(),
                                         onHandoffTarget: nil))
-        XCTAssertTrue(desktop.state.withLock { $0.unhideAttempts.isEmpty })
+        XCTAssertTrue(desktop.state.withLock { $0.processes.unhideAttempts.isEmpty })
     }
 
     func testWindowLabRejectsAReplacementAfterCapturingACommandCandidate() throws {
@@ -1735,17 +1810,17 @@ final class TaskbarBehaviorTests: XCTestCase {
                                   actionTarget: WindowActionTarget(element: AXElementKey(e: original)))
         let reader = AXWindowReader(accessibility: desktop)
         XCTAssertTrue(WindowLabInput.permitsCommand(record, pid: record.pid, windowID: 1002,
-                                                    element: original, reader: reader, system: desktop))
+                                                    element: original, reader: reader, system: desktop.workspace))
         desktop.replaceElement(for: 1002)
-        let replacement = try XCTUnwrap(reader.captureHandle(forPID: record.pid, cgWindowID: 1002)?.element)
+        let replacement = try XCTUnwrap(AXWindowCapture(session: reader.session).captureHandle(forPID: record.pid, cgWindowID: 1002)?.element)
         XCTAssertFalse(WindowLabInput.permitsCommand(record, pid: record.pid, windowID: 1002,
-                                                     element: replacement, reader: reader, system: desktop))
+                                                     element: replacement, reader: reader, system: desktop.workspace))
     }
 
     func testUncapturableWindowDoesNotActivateAnotherWindowAsFallback() async throws {
         let fixture = Fixture(); defer { fixture.stop() }
         await ready(fixture)
-        fixture.desktop.state.withLock { _ = $0.missingWindows.insert(1002) }
+        fixture.desktop.state.withLock { _ = $0.readback.missingWindows.insert(1002) }
         try press("editor-b", fixture)
         await wait { fixture.runtime.feedbackTestProbe.feedbackEntriesByWindowID["editor-b"]?.phase == .failure }
         XCTAssertEqual(fixture.desktop.state.withLock { $0.focused }, 1001)
@@ -1761,13 +1836,13 @@ final class TaskbarBehaviorTests: XCTestCase {
             actionTarget: WindowActionTarget(element: AXElementKey(e: AXUIElementCreateApplication(-89999))))
         let snapshot = DockSnapshot(windows: [original.id: original], orderedWindowIDs: [original.id])
         let executor = PlatformActionExecutor(switches: .init(axElementCacheEnabled: false),
-            reader: AXWindowReader(accessibility: desktop), system: desktop, focusBackend: desktop)
+            reader: AXWindowReader(accessibility: desktop), system: desktop.workspace, focusBackend: desktop.focus)
 
         XCTAssertFalse(executor.execute(.init(kind: .activateWindow, windowID: original.id),
             snapshot: snapshot, forcedMinimizedPrior: false, cancellation: OperationCancellation(),
             onHandoffTarget: nil))
         XCTAssertEqual(desktop.state.withLock { $0.focused }, 1001)
-        XCTAssertEqual(desktop.state.withLock { $0.activationAttempts }, [])
+        XCTAssertEqual(desktop.state.withLock { $0.processes.activationAttempts }, [])
     }
 
     func testStoppingDuringNativeHandleCapturePreventsTheFollowingWindowWrite() async {
@@ -1775,7 +1850,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         let gate = BehaviorReadGate()
         defer { gate.release.signal(); fixture.stop() }
         await ready(fixture)
-        fixture.desktop.state.withLock { $0.beforeRead = { gate.read($0) } }
+        fixture.desktop.state.withLock { $0.readback.beforeRead = { gate.read($0) } }
         fixture.runtime.activate(windowID: "editor-b")
         await wait { gate.entered.withLock { $0 } }
         let pending = fixture.runtime.pendingActionsForTesting
@@ -1793,8 +1868,8 @@ final class TaskbarBehaviorTests: XCTestCase {
         let switches = ActionExecutionSwitches(fastWindowHandleEnabled: false, axElementCacheEnabled: false)
         let runtime = AppRuntime(tracker: BehaviorInventory(desktop),
             actionExecutor: PlatformActionExecutor(switches: switches, reader: reader,
-                                                  system: desktop, focusBackend: desktop),
-            isAppFrontmost: { desktop.app($0)?.isActive == true })
+                                                  system: desktop.workspace, focusBackend: desktop.focus),
+            isAppFrontmost: { desktop.workspace.app($0)?.isActive == true })
         runtime.start()
         let gate = BehaviorReadGate(attribute: kAXWindowsAttribute as String)
         defer { gate.release.signal(); runtime.stop() }
@@ -1802,21 +1877,21 @@ final class TaskbarBehaviorTests: XCTestCase {
         await wait { runtime.snapshot.windows[id] != nil }
         let record = try XCTUnwrap(runtime.snapshot.windows[id])
         let invalidations = PassthroughSubject<Void, Never>()
-        desktop.state.withLock { $0.beforeRead = { gate.read($0) } }
+        desktop.state.withLock { $0.readback.beforeRead = { gate.read($0) } }
         runtime.trigger(.activate(id), expected: record.actionIdentity,
                         projectionInvalidations: invalidations.eraseToAnyPublisher(), isProjectionCurrent: { true })
         await wait { gate.entered.withLock { $0 } }
 
         invalidations.send()
         runtime.close(windowID: id.rawValue)
-        desktop.state.withLock { $0.generationsByPID[record.pid] = .init(timeval(tv_sec: 99, tv_usec: 0)) }
+        desktop.state.withLock { $0.processes.generationsByPID[record.pid] = .init(timeval(tv_sec: 99, tv_usec: 0)) }
         gate.release.signal()
         for action in runtime.pendingActionsForTesting { await action.value }
         XCTAssertFalse(gate.timedOut.withLock { $0 })
 
         XCTAssertTrue(desktop.state.withLock { $0.writes.isEmpty })
 
-        desktop.state.withLock { _ = $0.generationsByPID.removeValue(forKey: record.pid) }
+        desktop.state.withLock { _ = $0.processes.generationsByPID.removeValue(forKey: record.pid) }
         runtime.activate(windowID: id.rawValue)
         for action in runtime.pendingActionsForTesting { await action.value }
         XCTAssertEqual(desktop.state.withLock { $0.focused }, 1002)
@@ -1828,8 +1903,8 @@ final class TaskbarBehaviorTests: XCTestCase {
         let reads = Mutex(0)
         desktop.state.withLock {
             $0.windows[1001]?.status = .minimized
-            $0.unreadInventories.insert(-41000)
-            $0.beforeInventoryRead = { pid in
+            $0.readback.unreadInventories.insert(-41000)
+            $0.readback.beforeInventoryRead = { pid in
                 guard pid == -41000 else { return }
                 reads.withLock { $0 += 1 }
                 cancellation.cancel()
@@ -1838,7 +1913,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         let record = try XCTUnwrap(desktop.state.withLock { $0.windows[1001] })
         let executor = PlatformActionExecutor(
             switches: .init(fastWindowHandleEnabled: false, axElementCacheEnabled: false),
-            reader: AXWindowReader(accessibility: desktop), system: desktop, focusBackend: desktop)
+            reader: AXWindowReader(accessibility: desktop), system: desktop.workspace, focusBackend: desktop.focus)
         XCTAssertFalse(executor.execute(.init(kind: .activateWindow, windowID: record.id),
             snapshot: DockSnapshot(windows: [record.id: record], orderedWindowIDs: [record.id]),
             forcedMinimizedPrior: true, cancellation: cancellation, onHandoffTarget: nil))
@@ -1854,12 +1929,12 @@ final class TaskbarBehaviorTests: XCTestCase {
         let focusedAttribute = kAXFocusedWindowAttribute as String
         fixture.desktop.state.withLock { state in
             state.focused = 1002
-            state.commandDenial = { call, _ in call == .action(1001, raise) }
+            state.authorization.commandDenial = { call, _ in call == .action(1001, raise) }
         }
         let refreshes = fixture.inventory.frontmostRefreshes
         try press("editor-a", fixture)
         for task in fixture.runtime.pendingActionsForTesting { await task.value }
-        let calls = fixture.desktop.state.withLock { $0.commandCalls }
+        let calls = fixture.desktop.state.withLock { $0.authorization.commandCalls }
         XCTAssertTrue(calls.contains(.read(-41000, focusedAttribute)))
         XCTAssertTrue(calls.contains(.action(1001, raise)))
         XCTAssertEqual(fixture.runtime.feedbackTestProbe.feedbackEntriesByWindowID["editor-a"]?.phase, .failure)
@@ -1875,18 +1950,18 @@ final class TaskbarBehaviorTests: XCTestCase {
             let desktop = BehaviorDesktop()
             desktop.state.withLock {
                 $0.windows[1002]?.status = .minimized
-                $0.supportsFrontmostAttribute = true
-                $0.commandDenial = { call, _ in call == denied }
+                $0.focus.supportsFrontmostAttribute = true
+                $0.authorization.commandDenial = { call, _ in call == denied }
             }
             desktop.publish()
             let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop),
-                system: desktop, focusBackend: desktop)
+                system: desktop.workspace, focusBackend: desktop.focus)
             let result = executor.executeWithFocusConfirmation(.init(kind: command, windowID: .init(rawValue: "editor-a")),
                 snapshot: desktop.values.value, forcedMinimizedPrior: false, cancellation: OperationCancellation(),
                 onHandoffTarget: nil)
             XCTAssertTrue(result.accessDenied)
             XCTAssertEqual(desktop.state.withLock { $0.focused }, 1001)
-            XCTAssertFalse(desktop.state.withLock { $0.commandCalls.contains(.focus(2001)) })
+            XCTAssertFalse(desktop.state.withLock { $0.authorization.commandCalls.contains(.focus(2001)) })
         }
     }
 
@@ -1897,13 +1972,13 @@ final class TaskbarBehaviorTests: XCTestCase {
             defer { gate.release.signal() }
             desktop.state.withLock {
                 $0.windows[1002]?.status = .minimized
-                $0.closeNeedsConfirmation = replyFirst
-                $0.afterClosePublished = { [weak desktop] in
+                $0.actions.closeNeedsConfirmation = replyFirst
+                $0.actions.afterClosePublished = { [weak desktop] in
                     if replyFirst {
                         desktop?.state.withLock {
-                            $0.afterDescriptionRead = { [weak desktop] in
+                            $0.descriptions.afterDescriptionRead = { [weak desktop] in
                                 desktop?.state.withLock {
-                                    $0.afterDescriptionRead = nil
+                                    $0.descriptions.afterDescriptionRead = nil
                                     $0.windows[1001] = nil
                                 }
                                 desktop?.publish()
@@ -1916,7 +1991,7 @@ final class TaskbarBehaviorTests: XCTestCase {
             }
             desktop.publish()
             let runtime = AppRuntime(tracker: BehaviorInventory(desktop), actionExecutor:
-                PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop), system: desktop, focusBackend: desktop))
+                PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop), system: desktop.workspace, focusBackend: desktop.focus))
             runtime.start()
             defer { runtime.stop() }
             await wait { runtime.snapshot.windows.count == 3 }
@@ -1937,23 +2012,23 @@ final class TaskbarBehaviorTests: XCTestCase {
             let desktop = BehaviorDesktop()
             desktop.state.withLock {
                 $0.windows[1002]?.status = .minimized
-                $0.delayedMinimizeReads = 1
-                $0.afterAttributeWrite = { [weak desktop] _, _ in
+                $0.actions.delayedMinimizeReads = 1
+                $0.actions.afterAttributeWrite = { [weak desktop] _, _ in
                     desktop?.state.withLock {
-                        if foregroundChanged { $0.frontmostPIDOverride = -77001 }
+                        if foregroundChanged { $0.focus.frontmostPIDOverride = -77001 }
                         else { $0.windows[2001]?.status = .minimized }
                     }
                 }
-                $0.commandDenial = { _, _ in false }
+                $0.authorization.commandDenial = { _, _ in false }
             }
             desktop.publish()
             let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop),
-                system: desktop, focusBackend: desktop)
+                system: desktop.workspace, focusBackend: desktop.focus)
             XCTAssertTrue(executor.execute(.init(kind: .minimizeWindow, windowID: .init(rawValue: "editor-a")),
                 snapshot: desktop.values.value, forcedMinimizedPrior: false, cancellation: OperationCancellation(),
                 onHandoffTarget: nil))
-            XCTAssertFalse(desktop.state.withLock { $0.commandCalls.contains(.focus(2001)) })
-            XCTAssertTrue(desktop.state.withLock { $0.activationAttempts.isEmpty })
+            XCTAssertFalse(desktop.state.withLock { $0.authorization.commandCalls.contains(.focus(2001)) })
+            XCTAssertTrue(desktop.state.withLock { $0.processes.activationAttempts.isEmpty })
         }
     }
 
@@ -1961,12 +2036,12 @@ final class TaskbarBehaviorTests: XCTestCase {
         let desktop = BehaviorDesktop()
         desktop.state.withLock {
             $0.windows[1002]?.status = .minimized
-            $0.supportsFrontmostAttribute = true
-            $0.closeNeedsConfirmation = true
+            $0.focus.supportsFrontmostAttribute = true
+            $0.actions.closeNeedsConfirmation = true
         }
         desktop.publish()
         let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop),
-            system: desktop, focusBackend: desktop)
+            system: desktop.workspace, focusBackend: desktop.focus)
         XCTAssertTrue(executor.execute(.init(kind: .closeWindow, windowID: .init(rawValue: "editor-a")),
             snapshot: desktop.values.value, forcedMinimizedPrior: false, cancellation: OperationCancellation(),
             onHandoffTarget: nil))
@@ -1988,16 +2063,16 @@ final class TaskbarBehaviorTests: XCTestCase {
             let desktop = BehaviorDesktop()
             desktop.state.withLock { state in
                 state.windows[1002]?.status = .minimized
-                state.supportsFrontmostAttribute = true
-                state.commandDenial = { call, previous in call == denied && previous.contains(mutation) }
+                state.focus.supportsFrontmostAttribute = true
+                state.authorization.commandDenial = { call, previous in call == denied && previous.contains(mutation) }
             }
             desktop.publish()
             let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop),
-                system: desktop, focusBackend: desktop)
+                system: desktop.workspace, focusBackend: desktop.focus)
             let cancellation = OperationCancellation()
             let result = executor.executeWithFocusConfirmation(.init(kind: action, windowID: primary),
                 snapshot: desktop.values.value, forcedMinimizedPrior: false, cancellation: cancellation, onHandoffTarget: nil)
-            let (calls, refusal) = desktop.state.withLock { ($0.commandCalls, $0.firstDenial) }
+            let (calls, refusal) = desktop.state.withLock { ($0.authorization.commandCalls, $0.authorization.firstDenial) }
             XCTAssertFalse(result.success, "\(action)")
             XCTAssertNil(result.focus)
             XCTAssertFalse(cancellation.isCancelled)
@@ -2019,17 +2094,17 @@ final class TaskbarBehaviorTests: XCTestCase {
         for lostReply in [false, true] {
             let desktop = BehaviorDesktop()
             desktop.state.withLock {
-                $0.lostMinimizeReply = lostReply
-                $0.delayedMinimizeReads = 1
+                $0.actions.lostMinimizeReply = lostReply
+                $0.actions.delayedMinimizeReads = 1
             }
             let target = try XCTUnwrap(desktop.state.withLock { $0.windows[1001] })
             let executor = PlatformActionExecutor(switches: .init(axElementCacheEnabled: false),
-                reader: AXWindowReader(accessibility: desktop), system: desktop, focusBackend: desktop)
+                reader: AXWindowReader(accessibility: desktop), system: desktop.workspace, focusBackend: desktop.focus)
             XCTAssertTrue(executor.execute(.init(kind: .minimizeWindow, windowID: target.id),
                 snapshot: desktop.values.value, forcedMinimizedPrior: false, cancellation: OperationCancellation(),
                 onHandoffTarget: nil))
             XCTAssertEqual(desktop.state.withLock { $0.writes }, ["1001:AXMinimized"])
-            XCTAssertEqual(desktop.state.withLock { $0.minimizeButtonReads }, 0)
+            XCTAssertEqual(desktop.state.withLock { $0.actions.minimizeButtonReads }, 0)
         }
     }
 
@@ -2037,14 +2112,14 @@ final class TaskbarBehaviorTests: XCTestCase {
         for hiddenFinder in [false, true] {
             let desktop = BehaviorDesktop(editorBundleIdentifier: hiddenFinder ? FinderWindowRules.bundleIdentifier : "test.Editor")
             desktop.state.withLock {
-                $0.rejectMinimizedAttribute = true
-                $0.lostMinimizeReply = true
-                $0.delayedMinimizeReads = 1
-                if hiddenFinder { $0.hiddenApplications.insert(-41000) }
+                $0.actions.rejectMinimizedAttribute = true
+                $0.actions.lostMinimizeReply = true
+                $0.actions.delayedMinimizeReads = 1
+                if hiddenFinder { $0.processes.hiddenApplications.insert(-41000) }
             }
             let target = try XCTUnwrap(desktop.state.withLock { $0.windows[1001] })
             let executor = PlatformActionExecutor(switches: .init(axElementCacheEnabled: false),
-                reader: AXWindowReader(accessibility: desktop), system: desktop, focusBackend: desktop)
+                reader: AXWindowReader(accessibility: desktop), system: desktop.workspace, focusBackend: desktop.focus)
             XCTAssertTrue(executor.execute(.init(kind: .minimizeWindow, windowID: target.id),
                 snapshot: desktop.values.value, forcedMinimizedPrior: false, cancellation: OperationCancellation(),
                 onHandoffTarget: nil))
@@ -2056,19 +2131,19 @@ final class TaskbarBehaviorTests: XCTestCase {
         let desktop = BehaviorDesktop()
         desktop.state.withLock { state in
             state.windows[1002]?.status = .minimized
-            state.afterAttributeWrite = { [weak desktop] id, attribute in
+            state.actions.afterAttributeWrite = { [weak desktop] id, attribute in
                 guard id == 1001, attribute == kAXMinimizedAttribute as String else { return }
                 _ = desktop?.state.withLock { $0.windows.removeValue(forKey: 2001) }
             }
         }
         desktop.publish()
         let target = try XCTUnwrap(desktop.state.withLock { $0.windows[1001] })
-        let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop), system: desktop, focusBackend: desktop)
+        let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop), system: desktop.workspace, focusBackend: desktop.focus)
         XCTAssertTrue(executor.execute(.init(kind: .minimizeWindow, windowID: target.id),
             snapshot: desktop.values.value, forcedMinimizedPrior: false, cancellation: OperationCancellation(),
             onHandoffTarget: nil))
         XCTAssertNil(desktop.state.withLock { $0.windows[2001] })
-        XCTAssertEqual(desktop.state.withLock { $0.activationAttempts }, [])
+        XCTAssertEqual(desktop.state.withLock { $0.processes.activationAttempts }, [])
     }
 
     func testMinimizeHandoffDoesNotFocusAReplacementAXWindowWithTheSameCGID() throws {
@@ -2086,14 +2161,14 @@ final class TaskbarBehaviorTests: XCTestCase {
         let snapshot = DockSnapshot(windows: records, orderedWindowIDs: desktop.values.value.orderedWindowIDs)
         let predictions = Mutex<[WindowID]>([])
         let executor = PlatformActionExecutor(switches: .init(axElementCacheEnabled: false),
-            reader: AXWindowReader(accessibility: desktop), system: desktop, focusBackend: desktop)
+            reader: AXWindowReader(accessibility: desktop), system: desktop.workspace, focusBackend: desktop.focus)
 
         XCTAssertTrue(executor.execute(.init(kind: .minimizeWindow, windowID: clicked.id),
             snapshot: snapshot, forcedMinimizedPrior: false, cancellation: OperationCancellation(),
             onHandoffTarget: { id in predictions.withLock { $0.append(id) } }))
         XCTAssertEqual(desktop.state.withLock { $0.windows[1001]?.status }, .minimized)
         XCTAssertNil(desktop.state.withLock { $0.focused })
-        XCTAssertEqual(desktop.state.withLock { $0.activationAttempts }, [])
+        XCTAssertEqual(desktop.state.withLock { $0.processes.activationAttempts }, [])
         XCTAssertEqual(predictions.withLock { $0 }, [])
     }
 
@@ -2114,12 +2189,12 @@ final class TaskbarBehaviorTests: XCTestCase {
             let gate = BehaviorReadGate(attribute: kAXWindowsAttribute as String)
             let predictions = Mutex<[WindowID]>([])
             desktop.state.withLock {
-                $0.beforeInventoryRead = { pid in
+                $0.readback.beforeInventoryRead = { pid in
                     if pid == candidate.pid { gate.read(kAXWindowsAttribute as String) }
                 }
             }
             let executor = PlatformActionExecutor(switches: .init(axElementCacheEnabled: false),
-                reader: AXWindowReader(accessibility: desktop), system: desktop, focusBackend: desktop)
+                reader: AXWindowReader(accessibility: desktop), system: desktop.workspace, focusBackend: desktop.focus)
             let action = Task.detached {
                 executor.execute(.init(kind: .closeWindow, windowID: original.id), snapshot: snapshot,
                     forcedMinimizedPrior: false, cancellation: OperationCancellation(),
@@ -2134,7 +2209,7 @@ final class TaskbarBehaviorTests: XCTestCase {
             XCTAssertFalse(gate.timedOut.withLock { $0 })
             XCTAssertEqual(predictions.withLock { $0 }, replaceOriginal ? [] : [candidate.id])
             XCTAssertEqual(desktop.state.withLock { $0.focused }, replaceOriginal ? 1001 : 2001)
-            if replaceOriginal { XCTAssertEqual(desktop.state.withLock { $0.activationAttempts }, []) }
+            if replaceOriginal { XCTAssertEqual(desktop.state.withLock { $0.processes.activationAttempts }, []) }
             XCTAssertEqual(desktop.state.withLock { $0.writes }, replaceOriginal ? [] : ["1001:close"])
         }
     }
@@ -2156,14 +2231,14 @@ final class TaskbarBehaviorTests: XCTestCase {
         let predictionSent = Mutex(false)
         let candidateChecked = Mutex(false)
         desktop.state.withLock {
-            $0.beforeWindowIDRead = { id in
+            $0.readback.beforeWindowIDRead = { id in
                 guard predictionSent.withLock({ $0 }) else { return }
                 if id == 2001 { candidateChecked.withLock { $0 = true } }
                 if id == 1001 { gate.read("original-window-id") }
             }
         }
         let executor = PlatformActionExecutor(switches: .init(axElementCacheEnabled: false),
-            reader: AXWindowReader(accessibility: desktop), system: desktop, focusBackend: desktop)
+            reader: AXWindowReader(accessibility: desktop), system: desktop.workspace, focusBackend: desktop.focus)
         let action = Task.detached {
             executor.execute(.init(kind: .closeWindow, windowID: original.id), snapshot: snapshot,
                 forcedMinimizedPrior: false, cancellation: OperationCancellation(),
@@ -2178,7 +2253,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         XCTAssertTrue(succeeded)
         XCTAssertFalse(gate.timedOut.withLock { $0 })
         XCTAssertEqual(desktop.state.withLock { $0.focused }, 1001)
-        XCTAssertEqual(desktop.state.withLock { $0.activationAttempts }, [])
+        XCTAssertEqual(desktop.state.withLock { $0.processes.activationAttempts }, [])
         XCTAssertEqual(desktop.state.withLock { $0.writes }, ["1001:close"])
     }
 
@@ -2201,14 +2276,14 @@ final class TaskbarBehaviorTests: XCTestCase {
         let predictionSent = Mutex(false)
         let sourceReads = Mutex(0)
         desktop.state.withLock {
-            $0.beforeWindowIDRead = { id in
+            $0.readback.beforeWindowIDRead = { id in
                 guard id == 1001, predictionSent.withLock({ $0 }) else { return }
                 let read = sourceReads.withLock { count in count += 1; return count }
                 if read == 2 { gate.read("final-source-window-id") }
             }
         }
         let executor = PlatformActionExecutor(switches: .init(axElementCacheEnabled: false),
-            reader: AXWindowReader(accessibility: desktop), system: desktop, focusBackend: desktop)
+            reader: AXWindowReader(accessibility: desktop), system: desktop.workspace, focusBackend: desktop.focus)
         let action = Task.detached {
             executor.execute(.init(kind: .closeWindow, windowID: original.id), snapshot: snapshot,
                 forcedMinimizedPrior: false, cancellation: OperationCancellation(),
@@ -2216,8 +2291,8 @@ final class TaskbarBehaviorTests: XCTestCase {
         }
         await wait { gate.entered.withLock { $0 } }
         desktop.state.withLock { storage -> Void in
-            if sourceNumberBecomesUnread { storage.unreadNativeWindowIDs.insert(1001) }
-            else { storage.omittedCG.insert(2001) }
+            if sourceNumberBecomesUnread { storage.readback.unreadNativeWindowIDs.insert(1001) }
+            else { storage.descriptions.omittedCG.insert(2001) }
         }
         gate.release.signal()
 
@@ -2225,22 +2300,22 @@ final class TaskbarBehaviorTests: XCTestCase {
         XCTAssertEqual(succeeded, !sourceNumberBecomesUnread)
         XCTAssertFalse(gate.timedOut.withLock { $0 })
         XCTAssertEqual(desktop.state.withLock { $0.focused }, 1001)
-        XCTAssertEqual(desktop.state.withLock { $0.activationAttempts }, [])
+        XCTAssertEqual(desktop.state.withLock { $0.processes.activationAttempts }, [])
         XCTAssertEqual(desktop.state.withLock { $0.writes }, sourceNumberBecomesUnread ? [] : ["1001:close"])
     }
 
     func testMinimizeFallbackRejectsANonElementButton() throws {
         let desktop = BehaviorDesktop()
         desktop.state.withLock {
-            $0.rejectMinimizedAttribute = true
-            $0.malformedMinimizeButton = true
+            $0.actions.rejectMinimizedAttribute = true
+            $0.actions.malformedMinimizeButton = true
         }
         let executor = AccessibilityWindowActionExecutor(reader: AXWindowReader(accessibility: desktop),
-            focusBackend: desktop, system: desktop)
-        let handle = try XCTUnwrap(executor.captureHandleByCGWindowID(1001, pid: -41000, title: nil, bounds: nil))
-        let result = executor.minimize(handle)
+            focusBackend: desktop.focus, system: desktop.workspace)
+        let handle = try XCTUnwrap(executor.capture.captureHandleByCGWindowID(1001, pid: -41000, title: nil, bounds: nil))
+        let result = executor.minimization.minimize(handle)
         XCTAssertFalse(result.success)
-        XCTAssertEqual(desktop.state.withLock { $0.minimizeButtonReads }, 1)
+        XCTAssertEqual(desktop.state.withLock { $0.actions.minimizeButtonReads }, 1)
         XCTAssertEqual(result, .buttonUnavailable)
         XCTAssertTrue(desktop.state.withLock { $0.writes.isEmpty })
     }
@@ -2257,7 +2332,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         let sibling = try XCTUnwrap(desktop.state.withLock { $0.windows[1002] })
         let snapshot = DockSnapshot(windows: [original.id: original, sibling.id: sibling],
                                     orderedWindowIDs: [original.id, sibling.id])
-        let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop), system: desktop, focusBackend: desktop)
+        let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop), system: desktop.workspace, focusBackend: desktop.focus)
         XCTAssertFalse(executor.execute(.init(kind: .closeWindow, windowID: original.id),
             snapshot: snapshot, forcedMinimizedPrior: false, cancellation: OperationCancellation(),
             onHandoffTarget: nil))
@@ -2272,7 +2347,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         desktop.state.withLock {
             $0.windows[1001]?.status = .minimized
             $0.focused = nil
-            $0.beforeRead = { attribute in
+            $0.readback.beforeRead = { attribute in
                 attributes.withLock { $0.append(attribute) }
                 cancellation.cancel()
             }
@@ -2280,7 +2355,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         let record = try XCTUnwrap(desktop.state.withLock { $0.windows[1001] })
         let executor = PlatformActionExecutor(
             switches: .init(fastWindowHandleEnabled: true, axElementCacheEnabled: false),
-            reader: AXWindowReader(accessibility: desktop), system: desktop, focusBackend: desktop)
+            reader: AXWindowReader(accessibility: desktop), system: desktop.workspace, focusBackend: desktop.focus)
         XCTAssertFalse(executor.execute(.init(kind: .activateWindow, windowID: record.id),
             snapshot: DockSnapshot(windows: [record.id: record], orderedWindowIDs: [record.id]),
             forcedMinimizedPrior: true, cancellation: cancellation, onHandoffTarget: nil))
@@ -2291,27 +2366,27 @@ final class TaskbarBehaviorTests: XCTestCase {
     func testQuitRejectsAnotherApplicationOriginEvenWithTheSameProcessGeneration() async throws {
         let fixture = Fixture(); defer { fixture.stop() }
         await ready(fixture)
-        fixture.desktop.state.withLock { $0.originOverride = ApplicationOrigin(bundleURL: URL(fileURLWithPath: "/Applications/Other.app")) }
+        fixture.desktop.state.withLock { $0.processes.originOverride = ApplicationOrigin(bundleURL: URL(fileURLWithPath: "/Applications/Other.app")) }
         fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-a"]?.onContextMenu?(try event(.rightMouseDown, .zero))
         fixture.menu.menu?.performActionForItem(at: 1)
-        XCTAssertTrue(fixture.desktop.state.withLock { $0.quitAttempts.isEmpty })
+        XCTAssertTrue(fixture.desktop.state.withLock { $0.processes.quitAttempts.isEmpty })
     }
 
     func testRefusedNormalQuitDoesNotCloseWindowsOrAttemptForcedTermination() async throws {
         let fixture = Fixture(); defer { fixture.stop() }
         await ready(fixture)
-        fixture.desktop.state.withLock { $0.deniedQuit = true }
+        fixture.desktop.state.withLock { $0.processes.deniedQuit = true }
         fixture.view.taskbarContent.buttonViews["window:tabgrp-editor-a"]?.onContextMenu?(try event(.rightMouseDown, .zero))
         fixture.menu.menu?.performActionForItem(at: 1)
-        XCTAssertEqual(fixture.desktop.state.withLock { $0.quitAttempts }, [-41000])
-        XCTAssertTrue(fixture.desktop.state.withLock { $0.terminated.isEmpty && $0.writes.isEmpty })
+        XCTAssertEqual(fixture.desktop.state.withLock { $0.processes.quitAttempts }, [-41000])
+        XCTAssertTrue(fixture.desktop.state.withLock { $0.processes.terminated.isEmpty && $0.writes.isEmpty })
         XCTAssertEqual(fixture.desktop.state.withLock { $0.windows.count }, 3)
     }
 
     func testSeparateFileHoverRestoresTheWindowThroughTheProductionExecutor() async {
         let fixture = Fixture(); defer { fixture.stop() }
         await ready(fixture)
-        fixture.desktop.state.withLock { $0.windows[1002]?.status = .minimized; $0.omittedCG.insert(1002) }
+        fixture.desktop.state.withLock { $0.windows[1002]?.status = .minimized; $0.descriptions.omittedCG.insert(1002) }
         fixture.desktop.publish()
         await wait { fixture.runtime.snapshot.windows[WindowID(rawValue: "editor-b")]?.status == .minimized }
         fixture.view.taskbarContent.scheduleFileHover(buttonID: "window:tabgrp-editor-b")
@@ -2323,7 +2398,7 @@ final class TaskbarBehaviorTests: XCTestCase {
     func testCombinedFileHoverWaitsForTheChosenRowThenRestoresOnlyThatWindow() async throws {
         let fixture = Fixture(width: 150); defer { fixture.stop() }
         await ready(fixture)
-        fixture.desktop.state.withLock { $0.windows[1002]?.status = .minimized; $0.omittedCG.insert(1002) }
+        fixture.desktop.state.withLock { $0.windows[1002]?.status = .minimized; $0.descriptions.omittedCG.insert(1002) }
         fixture.desktop.publish()
         await wait { fixture.runtime.snapshot.windows[WindowID(rawValue: "editor-b")]?.status == .minimized }
         let group = try XCTUnwrap(fixture.view.taskbarContent.layoutResult.buttons.first { $0.isCombined })
@@ -2379,24 +2454,24 @@ final class TaskbarBehaviorTests: XCTestCase {
             let desktop = BehaviorDesktop(editorBundleIdentifier: finder ? "com.apple.finder" : "test.Editor")
             desktop.state.withLock { state in
                 if scenario == "capture" {
-                    state.publishedMainWindows[-41000] = 1001
+                    state.focus.publishedMainWindows[-41000] = 1001
                 } else if scenario == "ordinary activation fallback" {
                     state.focused = nil
                 } else if scenario == "restore" {
                     state.windows[1001]?.status = .minimized
                     state.focused = nil
                 } else if finder {
-                    state.hiddenApplications.insert(-41000)
+                    state.processes.hiddenApplications.insert(-41000)
                     state.focused = nil
                 }
-                state.commandDenial = { call, history in
+                state.authorization.commandDenial = { call, history in
                     call == deniedCall && (scenario != "confirmation" || history.contains(.action(1001, raise)))
                 }
             }
             desktop.publish()
 
             let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop),
-                system: desktop, focusBackend: desktop)
+                system: desktop.workspace, focusBackend: desktop.focus)
             let cancellation = OperationCancellation()
             var snapshot = desktop.values.value
             if scenario == "ordinary activation fallback" { snapshot.windows[id]?.cgWindowID = nil }
@@ -2404,7 +2479,7 @@ final class TaskbarBehaviorTests: XCTestCase {
                 snapshot: snapshot, forcedMinimizedPrior: false,
                 cancellation: cancellation, onHandoffTarget: nil)
 
-            let (calls, firstDenial) = desktop.state.withLock { ($0.commandCalls, $0.firstDenial) }
+            let (calls, firstDenial) = desktop.state.withLock { ($0.authorization.commandCalls, $0.authorization.firstDenial) }
             XCTAssertFalse(outcome.success, scenario)
             XCTAssertNil(outcome.focus, scenario)
             XCTAssertFalse(cancellation.isCancelled, scenario)
@@ -2425,12 +2500,12 @@ final class TaskbarBehaviorTests: XCTestCase {
         defer { fixture.stop() }
         await ready(fixture)
         fixture.desktop.state.withLock { state in
-            state.commandDenial = { call, _ in call == .read(-41000, focused) }
+            state.authorization.commandDenial = { call, _ in call == .read(-41000, focused) }
         }
         try press("editor-a", fixture)
         for task in fixture.runtime.pendingActionsForTesting { await task.value }
         XCTAssertEqual(fixture.runtime.feedbackTestProbe.feedbackEntriesByWindowID["editor-a"]?.phase, .failure)
-        let (calls, firstDenial) = fixture.desktop.state.withLock { ($0.commandCalls, $0.firstDenial) }
+        let (calls, firstDenial) = fixture.desktop.state.withLock { ($0.authorization.commandCalls, $0.authorization.firstDenial) }
         if let firstDenial {
             XCTAssertEqual(Array(calls.dropFirst(firstDenial + 1)), [], "toggle focus resolution")
         } else {
@@ -2443,7 +2518,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         for ignore in [false, true] {
             let fixture = Fixture(); defer { fixture.stop() }
             await ready(fixture)
-            fixture.desktop.state.withLock { $0.windows[1001]?.status = .minimized; $0.focused = nil; $0.rejectWrites = !ignore; $0.ignoreWrites = ignore }
+            fixture.desktop.state.withLock { $0.windows[1001]?.status = .minimized; $0.focused = nil; $0.actions.rejectWrites = !ignore; $0.actions.ignoreWrites = ignore }
             fixture.desktop.publish()
             await wait { fixture.runtime.snapshot.windows[WindowID(rawValue: "editor-a")]?.status == .minimized }
             try press("editor-a", fixture)
@@ -2461,8 +2536,8 @@ final class TaskbarBehaviorTests: XCTestCase {
         fixture.desktop.state.withLock {
             $0.windows[1001]?.status = .minimized
             $0.focused = nil
-            $0.ignoreWrites = true
-            $0.allowFocusOfMinimized = true
+            $0.actions.ignoreWrites = true
+            $0.focus.allowFocusOfMinimized = true
         }
         fixture.desktop.publish()
         await wait { fixture.runtime.snapshot.windows[WindowID(rawValue: "editor-a")]?.status == .minimized }
@@ -2476,10 +2551,10 @@ final class TaskbarBehaviorTests: XCTestCase {
     func testMinimizeButtonFallbackRetriesATransientReadAndConfirmsItsWindow() async throws {
         let fixture = Fixture(); defer { fixture.stop() }
         await ready(fixture)
-        fixture.desktop.state.withLock { $0.rejectMinimizedAttribute = true; $0.transientMinimizeReads = 1 }
+        fixture.desktop.state.withLock { $0.actions.rejectMinimizedAttribute = true; $0.actions.transientMinimizeReads = 1 }
         try press("editor-a", fixture)
         await wait { fixture.runtime.snapshot.windows[WindowID(rawValue: "editor-a")]?.status == .minimized }
-        XCTAssertEqual(fixture.desktop.state.withLock { $0.minimizeButtonReads }, 2)
+        XCTAssertEqual(fixture.desktop.state.withLock { $0.actions.minimizeButtonReads }, 2)
         XCTAssertTrue(fixture.desktop.state.withLock { $0.writes.contains("1001:press-minimize") })
         XCTAssertEqual(fixture.desktop.state.withLock { $0.windows.count }, 3)
     }
@@ -2527,6 +2602,22 @@ final class BehaviorPermission: Sendable {
 
 @MainActor
 final class ApplicationBehaviorTests: XCTestCase {
+    func testModuleSessionObservesOnceAndDiscardsActivationAfterStop() {
+        let center = NotificationCenter()
+        var restores = 0
+        var retries = 0
+        let session = ModuleSession(notifications: center, isActive: { false },
+                                    restore: { restores += 1 }, retry: { retries += 1 })
+        session.observe()
+        XCTAssertEqual(restores, 0)
+        center.post(name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        center.post(name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        session.stop()
+        center.post(name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        XCTAssertEqual(restores, 1)
+        XCTAssertEqual(retries, 1)
+    }
+
     @MainActor
     final class Effects {
         var statusCreations = 0
@@ -2590,7 +2681,7 @@ final class ApplicationBehaviorTests: XCTestCase {
             configureEnvironment(&environment, defaults)
             let reader = AXWindowReader(accessibility: desktop)
             runtime = AppRuntime(tracker: BehaviorInventory(desktop, onStart: startInventory),
-                actionExecutor: PlatformActionExecutor(reader: reader, system: desktop, focusBackend: desktop))
+                actionExecutor: PlatformActionExecutor(reader: reader, system: desktop.workspace, focusBackend: desktop.focus))
             delegate = AppDelegate(environment: environment, runtime: runtime, displayTopologyStore: topology,
                 stripOrderStore: StripOrderStore(defaults: defaults))
         }
@@ -2627,6 +2718,25 @@ final class ApplicationBehaviorTests: XCTestCase {
             XCTAssertTrue(fixture.effects.settingsURLs.isEmpty)
             XCTAssertTrue(fixture.effects.windows.isEmpty)
         }
+    }
+
+    func testSessionActivationAfterTerminationCannotRestoreWaitingModules() {
+        let notifications = NotificationCenter()
+        var starts = 0
+        let fixture = Fixture(trusted: true, configureEnvironment: { environment, defaults in
+            environment.moduleSessionIsActive = { false }
+            environment.moduleSessionNotifications = notifications
+            defaults.set(true, forKey: "deskmote.module.saved-input")
+            let toggle = DeskMoteModuleToggle(id: "saved-input", title: "Input", defaults: defaults, start: { _ in
+                starts += 1
+                return .running
+            }, stop: {})
+            environment.makeModules = { [toggle] }
+        })
+        fixture.launch()
+        fixture.stop()
+        notifications.post(name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        XCTAssertEqual(starts, 0)
     }
 
     func testSavedModulesWaitForAnActiveSessionAtStartupWithoutBlockingTheCore() async {
@@ -2790,7 +2900,7 @@ final class ApplicationBehaviorTests: XCTestCase {
 
         let press = kAXPressAction as String
         fixture.desktop.state.withLock { state in
-            state.commandDenial = { call, _ in
+            state.authorization.commandDenial = { call, _ in
                 guard call == .action(1001, press) || call == .action(1002, press) else { return false }
                 refusedCommands.withLock { $0 += 1 }
                 return true
@@ -2837,7 +2947,6 @@ final class ApplicationBehaviorTests: XCTestCase {
 
 }
 
-
 extension TaskbarBehaviorTests {
     func testHelperActivationRejectsAStaleOrUnrelatedFrontmostHost() async throws {
         for (generation, origin, frontmost) in [(Int64(9), "/Applications/Browser.app", pid_t(-42000)),
@@ -2845,7 +2954,7 @@ extension TaskbarBehaviorTests {
                                                  (Int64(10), "/Applications/Browser.app", pid_t(-43000))] {
             let fixture = try await helperFixture(generation: generation, origin: origin)
             defer { fixture.stop() }
-            fixture.desktop.state.withLock { $0.frontmostPIDOverride = frontmost }
+            fixture.desktop.state.withLock { $0.focus.frontmostPIDOverride = frontmost }
             fixture.runtime.activate(windowID: "editor-b")
             for task in fixture.runtime.pendingActionsForTesting { await task.value }
             XCTAssertEqual(fixture.runtime.feedbackTestProbe.feedbackEntriesByWindowID["editor-b"]?.phase, .failure)
@@ -2856,14 +2965,14 @@ extension TaskbarBehaviorTests {
         let fixture = try await helperFixture()
         defer { fixture.stop() }
         fixture.desktop.state.withLock {
-            $0.frontmostPIDOverride = -42000
+            $0.focus.frontmostPIDOverride = -42000
             $0.windows[1002]?.status = .minimized
         }
         fixture.desktop.publish()
         await wait { fixture.runtime.snapshot.windows[WindowID(rawValue: "editor-b")]?.status == .minimized }
         let snapshot = fixture.runtime.snapshot
         let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: fixture.desktop),
-            system: fixture.desktop, focusBackend: fixture.desktop)
+            system: fixture.desktop.workspace, focusBackend: fixture.desktop.focus)
         let succeeded = await Task.detached {
             executor.execute(.init(kind: .activateWindow, windowID: WindowID(rawValue: "editor-b")),
                 snapshot: snapshot, forcedMinimizedPrior: true, cancellation: OperationCancellation(),
@@ -2878,7 +2987,7 @@ extension TaskbarBehaviorTests {
     func testHelperActivationConfirmsSuccessWhenVerifiedHostRemainsFrontmost() async throws {
         let fixture = try await helperFixture()
         defer { fixture.stop() }
-        fixture.desktop.state.withLock { $0.frontmostPIDOverride = -42000 }
+        fixture.desktop.state.withLock { $0.focus.frontmostPIDOverride = -42000 }
         fixture.runtime.activate(windowID: "editor-b")
         let pending = fixture.runtime.pendingActionsForTesting
         for task in pending { await task.value }
@@ -2891,7 +3000,7 @@ extension TaskbarBehaviorTests {
 extension TaskbarBehaviorTests {
     private func minimizeEditor(_ desktop: BehaviorDesktop, cancellation: OperationCancellation = .init()) -> Bool {
         desktop.publish()
-        let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop), system: desktop, focusBackend: desktop)
+        let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop), system: desktop.workspace, focusBackend: desktop.focus)
         return executor.execute(.init(kind: .minimizeWindow, windowID: .init(rawValue: "editor-a")),
                                 snapshot: desktop.values.value, forcedMinimizedPrior: false,
                                 cancellation: cancellation, onHandoffTarget: nil)
@@ -2901,8 +3010,8 @@ extension TaskbarBehaviorTests {
         for bundle in ["test.Editor", FinderWindowRules.bundleIdentifier] {
             let desktop = BehaviorDesktop(editorBundleIdentifier: bundle)
             desktop.state.withLock {
-                $0.ignoreWrites = true
-                if bundle == FinderWindowRules.bundleIdentifier { $0.hiddenApplications.insert(-41000) }
+                $0.actions.ignoreWrites = true
+                if bundle == FinderWindowRules.bundleIdentifier { $0.processes.hiddenApplications.insert(-41000) }
             }
             XCTAssertTrue(minimizeEditor(desktop))
             XCTAssertEqual(desktop.state.withLock { $0.windows[1001]?.status }, .minimized)
@@ -2913,8 +3022,8 @@ extension TaskbarBehaviorTests {
     func testAmbiguousMinimizeDoesNotPressEvenAfterRepeatedNegativeReads() {
         let desktop = BehaviorDesktop()
         desktop.state.withLock {
-            $0.ignoreWrites = true
-            $0.lostMinimizeReply = true
+            $0.actions.ignoreWrites = true
+            $0.actions.lostMinimizeReply = true
         }
         XCTAssertFalse(minimizeEditor(desktop))
         XCTAssertEqual(desktop.state.withLock { $0.writes }, ["1001:AXMinimized"])
@@ -2923,8 +3032,8 @@ extension TaskbarBehaviorTests {
     func testUnreadableMinimizedFlagCannotAuthorizeAnotherMutation() {
         let desktop = BehaviorDesktop()
         desktop.state.withLock {
-            $0.ignoreWrites = true
-            $0.unreadableMinimizedFlag = true
+            $0.actions.ignoreWrites = true
+            $0.readback.unreadableMinimizedFlag = true
         }
         XCTAssertFalse(minimizeEditor(desktop))
         XCTAssertEqual(desktop.state.withLock { $0.writes }, ["1001:AXMinimized"])
@@ -2932,7 +3041,7 @@ extension TaskbarBehaviorTests {
 
     func testOffscreenWindowWithALaggingMinimizeFlagIsNotPressedAgain() {
         let desktop = BehaviorDesktop()
-        desktop.state.withLock { $0.delayedMinimizeReads = 50 }
+        desktop.state.withLock { $0.actions.delayedMinimizeReads = 50 }
         _ = minimizeEditor(desktop)
         XCTAssertEqual(desktop.state.withLock { $0.writes }, ["1001:AXMinimized"])
     }
@@ -2940,8 +3049,8 @@ extension TaskbarBehaviorTests {
     func testRetiringWindowAfterAnIgnoredWritePreventsButtonPress() {
         let desktop = BehaviorDesktop()
         desktop.state.withLock {
-            $0.ignoreWrites = true
-            $0.afterAttributeWrite = { [weak desktop] _, _ in desktop?.replaceElement(for: 1001) }
+            $0.actions.ignoreWrites = true
+            $0.actions.afterAttributeWrite = { [weak desktop] _, _ in desktop?.replaceElement(for: 1001) }
         }
         XCTAssertFalse(minimizeEditor(desktop))
         XCTAssertEqual(desktop.state.withLock { $0.writes }, ["1001:AXMinimized"])
@@ -2954,12 +3063,12 @@ extension TaskbarBehaviorTests {
             let desktop = BehaviorDesktop(browserPID: 900042)
             desktop.state.withLock {
                 $0.windows[1002]?.status = .minimized
-                $0.descriptionVisibility[2001] = .some(flag)
-                $0.commandDenial = { _, _ in false }
+                $0.descriptions.descriptionVisibility[2001] = .some(flag)
+                $0.authorization.commandDenial = { _, _ in false }
             }
             XCTAssertTrue(minimizeEditor(desktop))
             XCTAssertEqual(desktop.state.withLock { $0.focused == 2001 }, flag != false)
-            XCTAssertEqual(desktop.state.withLock { $0.commandCalls.contains(.focus(2001)) }, flag != false)
+            XCTAssertEqual(desktop.state.withLock { $0.authorization.commandCalls.contains(.focus(2001)) }, flag != false)
         }
     }
 }
@@ -2976,18 +3085,18 @@ extension TaskbarBehaviorTests {
             }
             desktop.state.withLock {
                 $0.windows[1002]?.status = .minimized
-                $0.commandDenial = { _, _ in false }
-                $0.afterAttributeWrite = { _, _ in focusSibling() }
-                $0.afterClosePublished = focusSibling
+                $0.authorization.commandDenial = { _, _ in false }
+                $0.actions.afterAttributeWrite = { _, _ in focusSibling() }
+                $0.actions.afterClosePublished = focusSibling
             }
             desktop.publish()
-            let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop), system: desktop, focusBackend: desktop)
+            let executor = PlatformActionExecutor(reader: AXWindowReader(accessibility: desktop), system: desktop.workspace, focusBackend: desktop.focus)
             XCTAssertTrue(executor.execute(.init(kind: command, windowID: .init(rawValue: "editor-a")),
                 snapshot: desktop.values.value, forcedMinimizedPrior: false, cancellation: OperationCancellation(),
                 onHandoffTarget: nil))
             XCTAssertEqual(desktop.state.withLock { $0.focused }, 1002)
-            XCTAssertFalse(desktop.state.withLock { $0.commandCalls.contains(.focus(2001)) })
-            XCTAssertTrue(desktop.state.withLock { $0.activationAttempts.isEmpty })
+            XCTAssertFalse(desktop.state.withLock { $0.authorization.commandCalls.contains(.focus(2001)) })
+            XCTAssertTrue(desktop.state.withLock { $0.processes.activationAttempts.isEmpty })
         }
     }
 
@@ -2996,16 +3105,16 @@ extension TaskbarBehaviorTests {
             let desktop = BehaviorDesktop()
             desktop.state.withLock {
                 $0.windows[1002]?.status = .minimized
-                $0.afterAttributeWrite = { [weak desktop] _, _ in
+                $0.actions.afterAttributeWrite = { [weak desktop] _, _ in
                     desktop?.state.withLock {
-                        $0.frontmostPIDOverride = -41000
-                        if unread { $0.unreadFocusedWindows.insert(-41000) }
+                        $0.focus.frontmostPIDOverride = -41000
+                        if unread { $0.focus.unreadFocusedWindows.insert(-41000) }
                     }
                 }
             }
             XCTAssertTrue(minimizeEditor(desktop))
             XCTAssertEqual(desktop.state.withLock { $0.focused == 2001 }, !unread)
-            if unread { XCTAssertTrue(desktop.state.withLock { $0.activationAttempts.isEmpty }) }
+            if unread { XCTAssertTrue(desktop.state.withLock { $0.processes.activationAttempts.isEmpty }) }
         }
     }
 }
@@ -3014,8 +3123,8 @@ extension TaskbarBehaviorTests {
     func testDelayedMinimizeButtonAfterIgnoredWriteIsConfirmedWithoutAnotherPress() {
         let desktop = BehaviorDesktop()
         desktop.state.withLock {
-            $0.ignoreWrites = true
-            $0.delayedMinimizeReads = 2
+            $0.actions.ignoreWrites = true
+            $0.actions.delayedMinimizeReads = 2
             $0.windows[1002]?.status = .minimized
         }
         XCTAssertTrue(minimizeEditor(desktop))
@@ -3031,14 +3140,14 @@ extension TaskbarBehaviorTests {
         let replaced = CurrentFocusChange()
         desktop.state.withLock {
             $0.windows[1002]?.status = .minimized
-            $0.commandDenial = { _, _ in false }
-            $0.afterAttributeWrite = { [weak desktop] _, _ in
+            $0.authorization.commandDenial = { _, _ in false }
+            $0.actions.afterAttributeWrite = { [weak desktop] _, _ in
                 desktop?.state.withLock {
-                    $0.beforeRead = { [weak desktop] name in
+                    $0.readback.beforeRead = { [weak desktop] name in
                         guard name == kAXFocusedWindowAttribute as String else { return }
                         desktop?.state.withLock {
-                            $0.beforeRead = nil
-                            $0.generationsByPID[-42000] = ProcessGeneration(timeval(tv_sec: 99, tv_usec: 2))
+                            $0.readback.beforeRead = nil
+                            $0.processes.generationsByPID[-42000] = ProcessGeneration(timeval(tv_sec: 99, tv_usec: 2))
                         }
                         replaced.value.withLock { $0 = true }
                     }
@@ -3047,7 +3156,7 @@ extension TaskbarBehaviorTests {
         }
         XCTAssertTrue(minimizeEditor(desktop))
         XCTAssertTrue(replaced.value.withLock { $0 })
-        XCTAssertFalse(desktop.state.withLock { $0.commandCalls.contains(.focus(2001)) })
-        XCTAssertTrue(desktop.state.withLock { $0.activationAttempts.isEmpty })
+        XCTAssertFalse(desktop.state.withLock { $0.authorization.commandCalls.contains(.focus(2001)) })
+        XCTAssertTrue(desktop.state.withLock { $0.processes.activationAttempts.isEmpty })
     }
 }

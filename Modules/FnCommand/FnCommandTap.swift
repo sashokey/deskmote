@@ -138,7 +138,7 @@ final class FnCommandTap: FnCommandTapSession {
     private let startupTimeout: DispatchTimeInterval
     private var worker: Worker?
 
-    init(policy: FnCommandPolicy = .init(), makeResource: @escaping FnCommandTapPair.ResourceFactory = Worker.makeQuartzResource,
+    init(policy: FnCommandPolicy = .init(), makeResource: @escaping FnCommandTapPair.ResourceFactory = QuartzTapFactory.makeQuartzResource,
          startupTimeout: DispatchTimeInterval = .seconds(2)) {
         self.policy = policy
         self.makeResource = makeResource
@@ -400,9 +400,12 @@ fileprivate final class Worker: Sendable {
         return false
     }
 
+}
+
+private enum QuartzTapFactory {
     static func makeQuartzResource(_ registration: FnCommandTapPair.Registration,
                                    _ callbacks: FnCommandTapPair.Callbacks) -> FnCommandTapPair.Resource? {
-        guard let before = Self.installedTaps(), callbacks.mayRegister(),
+        guard let before = EventTapInventory.installedTaps(), callbacks.mayRegister(),
               let port = unsafe CGEvent.tapCreate(
                   tap: registration.location, place: registration.placement, options: registration.options,
                   eventsOfInterest: registration.mask,
@@ -414,9 +417,9 @@ fileprivate final class Worker: Sendable {
         }
         CGEvent.tapEnable(tap: port, enable: false)
         let previousIDs = Set(before.map(\.eventTapID))
-        let matches = Self.installedTaps()?.filter {
-            $0.tappingProcess == getpid() && $0.processBeingTapped == 0 && $0.tapPoint == registration.location &&
-                $0.options == registration.options && !$0.enabled && !previousIDs.contains($0.eventTapID)
+        let matches = EventTapInventory.installedTaps().map {
+            EventTapInventory.matching($0, location: registration.location,
+                                       options: registration.options, excluding: previousIDs)
         }
         guard CFMachPortIsValid(port), !CGEvent.tapIsEnabled(tap: port),
               let matches, matches.count == 1, let installed = matches.first else {
@@ -432,7 +435,18 @@ fileprivate final class Worker: Sendable {
                      retire: tap.retire)
     }
 
-    private static func installedTaps() -> [CGEventTapInformation]? {
+}
+
+enum EventTapInventory {
+    static func matching(_ rows: [CGEventTapInformation], location: CGEventTapLocation, options: CGEventTapOptions,
+                         excluding existingIDs: Set<UInt32>) -> [CGEventTapInformation] {
+        rows.filter {
+            $0.tappingProcess == getpid() && $0.processBeingTapped == 0 && $0.tapPoint == location &&
+                $0.options == options && !$0.enabled && !existingIDs.contains($0.eventTapID)
+        }
+    }
+
+    static func installedTaps() -> [CGEventTapInformation]? {
         var count: UInt32 = 0
         guard unsafe CGGetEventTapList(0, nil, &count) == .success else { return nil }
         for _ in 0..<3 {

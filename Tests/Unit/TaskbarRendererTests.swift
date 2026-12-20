@@ -51,6 +51,15 @@ extension TaskbarWindowListView {
 
 @MainActor
 final class TaskbarRendererTests: XCTestCase {
+    func testPointerEntryKeepsSimultaneousEventsAndRejectsLateOnes() {
+        var entries = TaskbarPointerEntries()
+        XCTAssertTrue(entries.accept(2))
+        XCTAssertFalse(entries.accept(1))
+        XCTAssertTrue(entries.accept(2))
+        XCTAssertTrue(entries.accept(3))
+        XCTAssertFalse(entries.accept(2))
+    }
+
     private final class Popup: TaskbarPopupPresenting {
         var panel: NSPanel? { nil }
         var isPresented: Bool { content != nil }
@@ -815,6 +824,25 @@ final class TaskbarRendererTests: XCTestCase {
         XCTAssertFalse(activated)
     }
 
+    func testHidingThenRebindingAcceptsOnlyTheNewFileHover() async throws {
+        let clock = Clock()
+        let content = TaskbarContentView(frame: CGRect(x: 0, y: 0, width: 800, height: 32), popup: Popup(),
+                                         delay: { await clock.sleep($0) })
+        var activated: [String] = []
+        content.actions.activate = { activated.append($0.windowID.rawValue) }
+        content.update(groups: twoGroups())
+        content.scheduleFileHover(buttonID: "window:window-0")
+        content.prepareForHiding()
+        content.setPresentationSuspended(true)
+        content.update(groups: groups(count: 2, replacement: true))
+        content.setPresentationSuspended(false)
+        content.layoutSubtreeIfNeeded()
+        let target = try XCTUnwrap(content.layoutResult.buttons.first)
+        content.scheduleFileHover(buttonID: target.id)
+        await clock.advance()
+        XCTAssertEqual(activated, ["replacement"])
+    }
+
     func testHidingThePanelCancelsPendingFileAndListHoverActions() async {
         let clock = Clock()
         let popup = Popup()
@@ -861,6 +889,68 @@ final class TaskbarRendererTests: XCTestCase {
         content.prepareForHiding()
         await clock.advance()
         XCTAssertFalse(activated)
+    }
+
+    func testReturningToTheOriginalTaskbarTargetDoesNotReviveRetainedCommands() throws {
+        for width: CGFloat in [200, 800] {
+            let context = ContextMenu()
+            let content = TaskbarContentView(frame: CGRect(x: 0, y: 0, width: width, height: 32), contextMenu: context)
+            var closed: [String] = []
+            var quits = 0
+            content.actions.close = { closed.append($0.windowID.rawValue) }
+            content.actions.quit = { _ in quits += 1 }
+            let original = groups(generation: ProcessGeneration(timeval(tv_sec: 10, tv_usec: 0)))
+            content.update(groups: original)
+            let button = try XCTUnwrap(content.buttonViews[width == 200 ? "group:test.editor" : "window:window-0"])
+            let event = try mouseEvent(.rightMouseDown, point: .zero, in: content)
+            button.onContextMenu?(event)
+            let menu = try XCTUnwrap(context.menu)
+            content.update(groups: groups(generation: ProcessGeneration(timeval(tv_sec: 20, tv_usec: 0))))
+            content.update(groups: original)
+            menu.performActionForItem(at: 0)
+            menu.performActionForItem(at: 1)
+            XCTAssertTrue(closed.isEmpty)
+            XCTAssertEqual(quits, 0)
+            button.onContextMenu?(event)
+            let current = try XCTUnwrap(context.menu)
+            current.performActionForItem(at: 1)
+            XCTAssertEqual(quits, 1)
+        }
+    }
+
+    func testCloseAllKeepsOnlyContinuouslyRepresentedWindowsAfterTabRoundTrip() throws {
+        let context = ContextMenu()
+        let content = TaskbarContentView(frame: CGRect(x: 0, y: 0, width: 200, height: 32), contextMenu: context)
+        var closed: [String] = []
+        content.actions.close = { closed.append($0.windowID.rawValue) }
+        content.update(groups: groups())
+        let button = try XCTUnwrap(content.buttonViews["group:test.editor"])
+        button.onContextMenu?(try mouseEvent(.rightMouseDown, point: .zero, in: content))
+        let menu = try XCTUnwrap(context.menu)
+        content.update(groups: groups(replacement: true))
+        content.update(groups: groups())
+        menu.performActionForItem(at: 0)
+        XCTAssertEqual(closed, ["window-1", "window-2"])
+    }
+
+    func testRetargetingTheDraggedSeatRestoresTheWholeGroupOnTheFirstLayout() throws {
+        let content = TaskbarContentView(frame: CGRect(x: 0, y: 0, width: 800, height: 32), popup: Popup())
+        content.update(groups: twoGroups())
+        let button = try XCTUnwrap(content.buttonViews["window:window-0"])
+        let sibling = try XCTUnwrap(content.buttonViews["window:window-1"])
+        let start = CGPoint(x: button.frame.midX, y: 16)
+        let first = button.frame
+        let second = sibling.frame
+        button.mouseDown(with: try mouseEvent(.leftMouseDown, point: start, in: content))
+        button.mouseDragged(with: try mouseEvent(.leftMouseDragged, point: CGPoint(x: start.x + 20, y: 16), in: content))
+        XCTAssertNotEqual(button.frame, first)
+        var changed = twoGroups()
+        changed[0] = groups(count: 2, replacement: true)[0]
+        content.update(groups: changed)
+        XCTAssertEqual(button.layer?.zPosition, 0)
+        XCTAssertEqual(sibling.layer?.zPosition, 0)
+        XCTAssertEqual(button.frame, first)
+        XCTAssertEqual(sibling.frame, second)
     }
 
     func testAnOpenContextMenuCannotTargetAReplacementProcess() throws {

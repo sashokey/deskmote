@@ -1,7 +1,7 @@
 import Foundation
 
 final class WindowIdentityEngine {
-    private var memory = IdentityMemory()
+    private let memory = IdentityMemory()
     private let bridgeTTL: TimeInterval = 5.0
     private let inventoryBindingTTL: TimeInterval = 2.0
     private let inventoryCGFrameTolerance: CGFloat = 12
@@ -28,7 +28,7 @@ final class WindowIdentityEngine {
                                         reason: "unmatched-disappearance", isConfirmed: false)
             }
         }
-        let priorConfirmation = memory.confirmationByWindowID[id]
+        let priorConfirmation = memory.confirmation(of: id)
         let hasNativeNumber = observation.cgWindowID != nil
         if priorConfirmation == false, hasNativeNumber,
            !confirmsProvisionalIdentity(resolution, observation: observation, snapshot: snapshot) {
@@ -38,8 +38,7 @@ final class WindowIdentityEngine {
         let isKnown = priorConfirmation != nil || snapshot?.windows[id] != nil
         let isConfirmed = resolution.isConfirmed && (priorConfirmation != false || hasNativeNumber)
         let kind: DecisionKind = isKnown ? .knownWindow : .newWindow
-        memory.confirmationByWindowID[id] = isConfirmed
-        memory.record(observation: observation, canonicalWindowTitle: title, resolvedID: id)
+        memory.record(observation: observation, canonicalWindowTitle: title, resolvedID: id, confirmed: isConfirmed)
         return IdentityDecision(
             kind: kind,
             windowID: id,
@@ -60,8 +59,7 @@ final class WindowIdentityEngine {
             return false
         }
         if resolution.hasExactBridge { return true }
-        let key = CGWindowOwnerKey(pid: observation.pid, cgWindowID: number)
-        if memory.windowIDByCGWindow[key] == resolution.windowID { return true }
+        if memory.bindings.windowID(pid: observation.pid, number: number) == resolution.windowID { return true }
         guard let window = snapshot?.windows[resolution.windowID] else { return false }
         return window.pid == observation.pid && window.cgWindowID == number && window.status != .closedPending
     }
@@ -79,9 +77,9 @@ final class WindowIdentityEngine {
         canonicalWindowTitle: String?,
         snapshot: DockSnapshot?
     ) -> IdentityResolution? {
+        let seats = SnapshotSeatMatcher(bindings: memory.bindings, rules: rules)
         if let cgWindowID = observation.cgWindowID {
-            let cgWindow = CGWindowOwnerKey(pid: observation.pid, cgWindowID: cgWindowID)
-            if let bound = memory.windowIDByCGWindow[cgWindow] {
+            if let bound = memory.bindings.windowID(pid: observation.pid, number: cgWindowID) {
                 return IdentityResolution(
                     windowID: bound,
                     confidence: .high,
@@ -91,7 +89,7 @@ final class WindowIdentityEngine {
 
             if let snapshot, let bound = snapshot.windows.values.first(where: {
                 $0.pid == observation.pid && $0.cgWindowID == cgWindowID && $0.status != .closedPending
-                    && memory.permitsCGBinding($0.id, to: observation, snapshot: snapshot)
+                    && memory.bindings.permitsCGBinding($0.id, to: observation, snapshot: snapshot)
             }) {
                 return IdentityResolution(windowID: bound.id, confidence: .high, reason: "cg-window-id-bound")
             }
@@ -126,7 +124,7 @@ final class WindowIdentityEngine {
                 )
             }
 
-            if let retained = retainedWindowResolution(
+            if let retained = seats.retainedWindowResolution(
                 for: observation,
                 canonicalWindowTitle: canonicalWindowTitle,
                 snapshot: snapshot
@@ -134,7 +132,7 @@ final class WindowIdentityEngine {
                 return retained
             }
 
-            if let existing = existingLiveWindowResolution(
+            if let existing = seats.existingLiveWindowResolution(
                 for: observation,
                 canonicalWindowTitle: canonicalWindowTitle,
                 snapshot: snapshot
@@ -143,7 +141,7 @@ final class WindowIdentityEngine {
             }
 
             let legacyID = WindowID(rawValue: "cg-\(cgWindowID)")
-            let priorOwner = snapshot?.windows[legacyID]?.pid ?? memory.firstOwnerByCGWindowID[cgWindowID]
+            let priorOwner = snapshot?.windows[legacyID]?.pid ?? memory.bindings.firstOwner(of: cgWindowID)
             let preferredID = priorOwner == nil || priorOwner == observation.pid
                 ? legacyID
                 : WindowID(rawValue: "cg-\(cgWindowID)-pid-\(observation.pid)")
@@ -154,14 +152,14 @@ final class WindowIdentityEngine {
             )
         }
 
-        switch memory.lookupRememberedIdentity(
+        switch memory.signatures.lookupRememberedIdentity(
             for: observation,
             canonicalWindowTitle: canonicalWindowTitle,
             now: observation.timestamp,
             ttl: rememberedSignatureTTL
         ) {
         case let .matched(matched, matchKind):
-            let signatureStreak = memory.recentObservationCount(
+            let signatureStreak = memory.signatures.recentObservationCount(
                 for: observation,
                 canonicalWindowTitle: canonicalWindowTitle,
                 now: observation.timestamp,
@@ -200,7 +198,7 @@ final class WindowIdentityEngine {
                 isConfirmed: false
             )
         case .none:
-            if let retained = retainedWindowResolution(
+            if let retained = seats.retainedWindowResolution(
                 for: observation,
                 canonicalWindowTitle: canonicalWindowTitle,
                 snapshot: snapshot
@@ -208,7 +206,7 @@ final class WindowIdentityEngine {
                 return retained
             }
 
-            if let existing = existingLiveWindowResolution(
+            if let existing = seats.existingLiveWindowResolution(
                 for: observation,
                 canonicalWindowTitle: canonicalWindowTitle,
                 snapshot: snapshot
@@ -230,8 +228,13 @@ final class WindowIdentityEngine {
             )
         }
     }
+}
 
-    private func retainedWindowResolution(
+private struct SnapshotSeatMatcher {
+    let bindings: NativeWindowBindings
+    let rules: IdentityRuleEngine
+
+    func retainedWindowResolution(
         for observation: SystemObservation,
         canonicalWindowTitle: String?,
         snapshot: DockSnapshot?
@@ -246,7 +249,7 @@ final class WindowIdentityEngine {
         )
     }
 
-    private func existingLiveWindowResolution(
+    func existingLiveWindowResolution(
         for observation: SystemObservation,
         canonicalWindowTitle: String?,
         snapshot: DockSnapshot?
@@ -278,7 +281,7 @@ final class WindowIdentityEngine {
             guard record.id.rawValue.hasPrefix("app-") == false else { return false }
             guard record.pid == observation.pid else { return false }
             guard matchesApplication(observation: observation, record: record) else { return false }
-            return memory.permitsCGBinding(record.id, to: observation, snapshot: snapshot)
+            return bindings.permitsCGBinding(record.id, to: observation, snapshot: snapshot)
         }
         let frameCandidates: [WindowRecord]
         if let observationBounds = observation.bounds {
@@ -399,31 +402,29 @@ private enum WindowSignature: Hashable {
     case frame(pid: pid_t, components: [Int]?)
 }
 
-private struct IdentityMemory {
-    var confirmationByWindowID: [WindowID: Bool] = [:]
-    var rememberedExactIDBySignature: [WindowSignature: TimedWindowID] = [:]
-    var rememberedExactCandidatesBySignature: [WindowSignature: [WindowID: Date]] = [:]
-    var rememberedExactIDsByCoarseSignature: [CoarseWindowSignature: [WindowSignature: TimedWindowID]] = [:]
-    var rememberedCoarseCandidatesBySignature: [CoarseWindowSignature: [WindowID: Date]] = [:]
-    var rememberedFrameCandidatesBySignature: [WindowSignature: [WindowID: Date]] = [:]
-    var rememberedFramesByCoarseSignature: [CoarseWindowSignature: [WindowID: TimedFrame]] = [:]
-    var recentInventoryCandidatesByCoarseSignature: [CoarseWindowSignature: [WindowID: TimedOptionalFrame]] = [:]
-    var windowIDByCGWindow: [CGWindowOwnerKey: WindowID] = [:]
-    var firstOwnerByCGWindowID: [UInt32: pid_t] = [:]
+struct NativeWindowBindings {
+    private var windowIDByCGWindow: [CGWindowOwnerKey: WindowID] = [:]
+    private var firstOwnerByCGWindowID: [UInt32: pid_t] = [:]
     private var cgWindowByWindowID: [WindowID: CGWindowOwnerKey] = [:]
-    private var pendingBridges: [WindowID: PendingBridge] = [:]
-    var recentObservationEvidenceBySignature: [WindowSignature: TimedObservationEvidence] = [:]
-    var nextTransientAXSequence: UInt64 = 1
-    private var nextCGSequence: UInt64 = 1
 
-    private struct PendingBridge {
-        let coarseSignature: CoarseWindowSignature
-        let bounds: CGRect?
-        let timestamp: Date
-        let canConfirmIdentity: Bool
+    func windowID(pid: pid_t, number: UInt32) -> WindowID? {
+        windowIDByCGWindow[CGWindowOwnerKey(pid: pid, cgWindowID: number)]
     }
 
-    private let observationStreakDefaultWindow: TimeInterval = 3.0
+    func firstOwner(of number: UInt32) -> pid_t? {
+        firstOwnerByCGWindowID[number]
+    }
+
+    mutating func bind(_ resolvedID: WindowID, pid: pid_t, number: UInt32) {
+        let cgWindow = CGWindowOwnerKey(pid: pid, cgWindowID: number)
+        if let previous = cgWindowByWindowID.updateValue(cgWindow, forKey: resolvedID), previous != cgWindow {
+            windowIDByCGWindow.removeValue(forKey: previous)
+        }
+        windowIDByCGWindow[cgWindow] = resolvedID
+        if firstOwnerByCGWindowID[number] == nil {
+            firstOwnerByCGWindowID[number] = pid
+        }
+    }
 
     mutating func rebindConfirmedCGWindow(_ windowID: WindowID, pid: pid_t, original: UInt32, restored: UInt32) -> Bool {
         let originalKey = CGWindowOwnerKey(pid: pid, cgWindowID: original)
@@ -433,13 +434,35 @@ private struct IdentityMemory {
         windowIDByCGWindow.removeValue(forKey: originalKey)
         windowIDByCGWindow[restoredKey] = windowID
         cgWindowByWindowID[windowID] = restoredKey
-        pendingBridges.removeValue(forKey: windowID)
         return true
     }
 
-    mutating func record(observation: SystemObservation, canonicalWindowTitle: String?, resolvedID: WindowID) {
+    func permitsCGBinding(_ windowID: WindowID, to observation: SystemObservation, snapshot: DockSnapshot?) -> Bool {
+        guard let incomingNumber = observation.cgWindowID else { return true }
+        if let lastNumber = cgWindowByWindowID[windowID]?.cgWindowID, lastNumber != incomingNumber { return false }
+        if let currentNumber = snapshot?.windows[windowID]?.cgWindowID, currentNumber != incomingNumber { return false }
+        return true
+    }
+
+    mutating func retire(windowID: WindowID) {
+        windowIDByCGWindow = windowIDByCGWindow.filter { $0.value != windowID }
+        cgWindowByWindowID.removeValue(forKey: windowID)
+    }
+}
+
+private struct WindowSignatureHistory {
+    private var rememberedExactIDBySignature: [WindowSignature: TimedWindowID] = [:]
+    private var rememberedExactCandidatesBySignature: [WindowSignature: [WindowID: Date]] = [:]
+    private var rememberedExactIDsByCoarseSignature: [CoarseWindowSignature: [WindowSignature: TimedWindowID]] = [:]
+    private var rememberedCoarseCandidatesBySignature: [CoarseWindowSignature: [WindowID: Date]] = [:]
+    private var rememberedFrameCandidatesBySignature: [WindowSignature: [WindowID: Date]] = [:]
+    private var rememberedFramesByCoarseSignature: [CoarseWindowSignature: [WindowID: TimedFrame]] = [:]
+    private var recentObservationEvidenceBySignature: [WindowSignature: TimedObservationEvidence] = [:]
+    private let observationStreakDefaultWindow: TimeInterval = 3.0
+
+    mutating func record(observation: SystemObservation, canonicalWindowTitle: String?,
+                         coarseSignature: CoarseWindowSignature, resolvedID: WindowID) {
         let exactSignature = observation.exactSignature(canonicalWindowTitle: canonicalWindowTitle)
-        let coarseSignature = observation.coarseSignature(canonicalWindowTitle: canonicalWindowTitle)
 
         let timed = TimedWindowID(id: resolvedID, timestamp: observation.timestamp)
         rememberedExactIDBySignature[exactSignature] = timed
@@ -465,42 +488,12 @@ private struct IdentityMemory {
             frameEntries[resolvedID] = TimedFrame(bounds: bounds, timestamp: observation.timestamp)
             rememberedFramesByCoarseSignature[coarseSignature] = frameEntries
         }
-        if observation.source == .appWindowInventory {
-            var inventoryEntries = recentInventoryCandidatesByCoarseSignature[coarseSignature] ?? [:]
-            inventoryEntries[resolvedID] = TimedOptionalFrame(
-                bounds: observation.bounds,
-                timestamp: observation.timestamp
-            )
-            recentInventoryCandidatesByCoarseSignature[coarseSignature] = inventoryEntries
-        }
-        if let cgWindowID = observation.cgWindowID {
-            let cgWindow = CGWindowOwnerKey(pid: observation.pid, cgWindowID: cgWindowID)
-            if let previous = cgWindowByWindowID.updateValue(cgWindow, forKey: resolvedID), previous != cgWindow {
-                windowIDByCGWindow.removeValue(forKey: previous)
-            }
-            windowIDByCGWindow[cgWindow] = resolvedID
-            if firstOwnerByCGWindowID[cgWindowID] == nil {
-                firstOwnerByCGWindowID[cgWindowID] = observation.pid
-            }
-        }
 
         for signature in [exactSignature, .coarse(coarseSignature)] {
             recentObservationEvidenceBySignature[signature] = nextObservationEvidence(
                 previous: recentObservationEvidenceBySignature[signature],
                 timestamp: observation.timestamp
             )
-        }
-
-        switch observation.kind {
-        case .disappeared, .minimized, .hidden:
-            pendingBridges[resolvedID] = PendingBridge(coarseSignature: coarseSignature, bounds: observation.bounds,
-                                                       timestamp: observation.timestamp,
-                                                       canConfirmIdentity: observation.kind != .disappeared)
-        case .restored, .appeared, .unchanged, .titleChanged, .unhidden:
-            let isEarlyAXVisibility = observation.source == .accessibility && observation.kind == .unchanged
-            if !observation.isMinimized, !isEarlyAXVisibility {
-                pendingBridges.removeValue(forKey: resolvedID)
-            }
         }
     }
 
@@ -565,80 +558,6 @@ private struct IdentityMemory {
         return .none
     }
 
-    func lookupInventoryBinding(
-        for observation: SystemObservation,
-        canonicalWindowTitle: String?,
-        now: Date,
-        ttl: TimeInterval,
-        frameTolerance: CGFloat,
-        snapshot: DockSnapshot?
-    ) -> WindowID? {
-        let coarseSignature = observation.coarseSignature(canonicalWindowTitle: canonicalWindowTitle)
-        guard let candidates = recentInventoryCandidatesByCoarseSignature[coarseSignature] else {
-            return nil
-        }
-
-        let freshCandidates = candidates.filter { windowID, candidate in
-            now.timeIntervalSince(candidate.timestamp) <= ttl
-                && permitsCGBinding(windowID, to: observation, snapshot: snapshot)
-        }
-        guard freshCandidates.isEmpty == false else { return nil }
-
-        if let bounds = observation.bounds {
-            let tightFrameMatches = freshCandidates.compactMap { windowID, candidate -> WindowID? in
-                guard let candidateBounds = candidate.bounds else { return nil }
-                return WindowFrameMatchPolicy.areClose(
-                    bounds,
-                    candidateBounds,
-                    tolerance: frameTolerance
-                ) ? windowID : nil
-            }
-            if tightFrameMatches.count == 1 {
-                return tightFrameMatches[0]
-            }
-            if tightFrameMatches.count > 1 {
-                return nil
-            }
-        }
-
-        if freshCandidates.count == 1 {
-            return freshCandidates.keys.first
-        }
-
-        return nil
-    }
-
-    func permitsCGBinding(_ windowID: WindowID, to observation: SystemObservation, snapshot: DockSnapshot?) -> Bool {
-        guard let incomingNumber = observation.cgWindowID else { return true }
-        if let lastNumber = cgWindowByWindowID[windowID]?.cgWindowID, lastNumber != incomingNumber { return false }
-        if let currentNumber = snapshot?.windows[windowID]?.cgWindowID, currentNumber != incomingNumber { return false }
-        return true
-    }
-
-    func lookupPendingBridge(for observation: SystemObservation, canonicalWindowTitle: String?, now: Date,
-                             ttl: TimeInterval, snapshot: DockSnapshot?)
-        -> (windowID: WindowID, hasExactFrame: Bool)? {
-        guard !observation.isMinimized, observation.kind != .disappeared,
-              observation.kind != .hidden, observation.kind != .minimized else { return nil }
-        let explicitlyReturned = observation.kind == .restored || observation.kind == .unhidden
-        let signature = observation.coarseSignature(canonicalWindowTitle: canonicalWindowTitle)
-        let candidates = pendingBridges.filter { id, bridge in
-            guard bridge.coarseSignature == signature, now.timeIntervalSince(bridge.timestamp) <= ttl,
-                  snapshot?.windows[id]?.status != .closedPending else { return false }
-            let compatibleNumber = permitsCGBinding(id, to: observation, snapshot: snapshot)
-            guard compatibleNumber || explicitlyReturned else { return false }
-            if let bounds = observation.bounds, let previous = bridge.bounds {
-                return WindowFrameMatchPolicy.areClose(bounds, previous)
-            }
-            return compatibleNumber
-        }
-        guard candidates.count == 1, let (id, bridge) = candidates.first else { return nil }
-        let hasExactFrame = observation.bounds.map {
-            WindowFrameMatchPolicy.isValid($0) && $0 == bridge.bounds
-        } ?? false
-        return (id, bridge.canConfirmIdentity && hasExactFrame)
-    }
-
     func recentObservationCount(
         for observation: SystemObservation,
         canonicalWindowTitle: String?,
@@ -664,21 +583,6 @@ private struct IdentityMemory {
         )
     }
 
-    mutating func makeTransientAXWindowID(pid: Int32) -> WindowID {
-        let id = WindowID(rawValue: "ax-\(pid)-transient-\(nextTransientAXSequence)")
-        nextTransientAXSequence += 1
-        return id
-    }
-
-    mutating func availableCGWindowID(_ preferred: WindowID, snapshot: DockSnapshot?) -> WindowID {
-        var candidate = preferred
-        while confirmationByWindowID[candidate] != nil || snapshot?.windows[candidate] != nil {
-            candidate = WindowID(rawValue: "\(preferred.rawValue)-instance-\(nextCGSequence)")
-            nextCGSequence += 1
-        }
-        return candidate
-    }
-
     mutating func retire(windowID: WindowID) {
         let exactSignatures = rememberedExactIDBySignature.compactMap { signature, timed in
             timed.id == windowID ? signature : nil
@@ -690,7 +594,6 @@ private struct IdentityMemory {
             entries.keys.contains(windowID) ? signature : nil
         }
 
-        confirmationByWindowID.removeValue(forKey: windowID)
         rememberedExactIDBySignature = rememberedExactIDBySignature.filter { $0.value.id != windowID }
         rememberedExactCandidatesBySignature = rememberedExactCandidatesBySignature.compactMapValues { entries in
             let filtered = entries.filter { $0.key != windowID }
@@ -708,17 +611,10 @@ private struct IdentityMemory {
             let filtered = entries.filter { $0.key != windowID }
             return filtered.isEmpty ? nil : filtered
         }
-        recentInventoryCandidatesByCoarseSignature = recentInventoryCandidatesByCoarseSignature.compactMapValues { entries in
-            let filtered = entries.filter { $0.key != windowID }
-            return filtered.isEmpty ? nil : filtered
-        }
-        windowIDByCGWindow = windowIDByCGWindow.filter { $0.value != windowID }
-        cgWindowByWindowID.removeValue(forKey: windowID)
         rememberedFrameCandidatesBySignature = rememberedFrameCandidatesBySignature.compactMapValues { entries in
             let filtered = entries.filter { $0.key != windowID }
             return filtered.isEmpty ? nil : filtered
         }
-        pendingBridges.removeValue(forKey: windowID)
         for signature in Set(exactSignatures + coarseSignatures.map(WindowSignature.coarse) + frameSignatures) {
             recentObservationEvidenceBySignature.removeValue(forKey: signature)
         }
@@ -840,6 +736,153 @@ private struct IdentityMemory {
             return 0
         }
         return evidence.count
+    }
+}
+
+private final class IdentityMemory {
+    private(set) var signatures = WindowSignatureHistory()
+    private(set) var bindings = NativeWindowBindings()
+    private var confirmationByWindowID: [WindowID: Bool] = [:]
+    private var recentInventoryCandidatesByCoarseSignature: [CoarseWindowSignature: [WindowID: TimedOptionalFrame]] = [:]
+    private var pendingBridges: [WindowID: PendingBridge] = [:]
+    private var nextTransientAXSequence: UInt64 = 1
+    private var nextCGSequence: UInt64 = 1
+
+    private struct PendingBridge {
+        let coarseSignature: CoarseWindowSignature
+        let bounds: CGRect?
+        let timestamp: Date
+        let canConfirmIdentity: Bool
+    }
+
+    func rebindConfirmedCGWindow(_ windowID: WindowID, pid: pid_t, original: UInt32, restored: UInt32) -> Bool {
+        guard bindings.rebindConfirmedCGWindow(windowID, pid: pid, original: original, restored: restored) else { return false }
+        pendingBridges.removeValue(forKey: windowID)
+        return true
+    }
+
+    func confirmation(of id: WindowID) -> Bool? { confirmationByWindowID[id] }
+
+    func record(observation: SystemObservation, canonicalWindowTitle: String?, resolvedID: WindowID, confirmed: Bool) {
+        confirmationByWindowID[resolvedID] = confirmed
+        let coarseSignature = observation.coarseSignature(canonicalWindowTitle: canonicalWindowTitle)
+        signatures.record(observation: observation, canonicalWindowTitle: canonicalWindowTitle,
+                          coarseSignature: coarseSignature, resolvedID: resolvedID)
+        if observation.source == .appWindowInventory {
+            var inventoryEntries = recentInventoryCandidatesByCoarseSignature[coarseSignature] ?? [:]
+            inventoryEntries[resolvedID] = TimedOptionalFrame(
+                bounds: observation.bounds,
+                timestamp: observation.timestamp
+            )
+            recentInventoryCandidatesByCoarseSignature[coarseSignature] = inventoryEntries
+        }
+        if let number = observation.cgWindowID {
+            bindings.bind(resolvedID, pid: observation.pid, number: number)
+        }
+        switch observation.kind {
+        case .disappeared, .minimized, .hidden:
+            pendingBridges[resolvedID] = PendingBridge(coarseSignature: coarseSignature, bounds: observation.bounds,
+                                                       timestamp: observation.timestamp,
+                                                       canConfirmIdentity: observation.kind != .disappeared)
+        case .restored, .appeared, .unchanged, .titleChanged, .unhidden:
+            let isEarlyAXVisibility = observation.source == .accessibility && observation.kind == .unchanged
+            if !observation.isMinimized, !isEarlyAXVisibility {
+                pendingBridges.removeValue(forKey: resolvedID)
+            }
+        }
+    }
+
+    func lookupInventoryBinding(
+        for observation: SystemObservation,
+        canonicalWindowTitle: String?,
+        now: Date,
+        ttl: TimeInterval,
+        frameTolerance: CGFloat,
+        snapshot: DockSnapshot?
+    ) -> WindowID? {
+        let coarseSignature = observation.coarseSignature(canonicalWindowTitle: canonicalWindowTitle)
+        guard let candidates = recentInventoryCandidatesByCoarseSignature[coarseSignature] else {
+            return nil
+        }
+
+        let freshCandidates = candidates.filter { windowID, candidate in
+            now.timeIntervalSince(candidate.timestamp) <= ttl
+                && bindings.permitsCGBinding(windowID, to: observation, snapshot: snapshot)
+        }
+        guard freshCandidates.isEmpty == false else { return nil }
+
+        if let bounds = observation.bounds {
+            let tightFrameMatches = freshCandidates.compactMap { windowID, candidate -> WindowID? in
+                guard let candidateBounds = candidate.bounds else { return nil }
+                return WindowFrameMatchPolicy.areClose(
+                    bounds,
+                    candidateBounds,
+                    tolerance: frameTolerance
+                ) ? windowID : nil
+            }
+            if tightFrameMatches.count == 1 {
+                return tightFrameMatches[0]
+            }
+            if tightFrameMatches.count > 1 {
+                return nil
+            }
+        }
+
+        if freshCandidates.count == 1 {
+            return freshCandidates.keys.first
+        }
+
+        return nil
+    }
+
+    func lookupPendingBridge(for observation: SystemObservation, canonicalWindowTitle: String?, now: Date,
+                             ttl: TimeInterval, snapshot: DockSnapshot?)
+        -> (windowID: WindowID, hasExactFrame: Bool)? {
+        guard !observation.isMinimized, observation.kind != .disappeared,
+              observation.kind != .hidden, observation.kind != .minimized else { return nil }
+        let explicitlyReturned = observation.kind == .restored || observation.kind == .unhidden
+        let signature = observation.coarseSignature(canonicalWindowTitle: canonicalWindowTitle)
+        let candidates = pendingBridges.filter { id, bridge in
+            guard bridge.coarseSignature == signature, now.timeIntervalSince(bridge.timestamp) <= ttl,
+                  snapshot?.windows[id]?.status != .closedPending else { return false }
+            let compatibleNumber = bindings.permitsCGBinding(id, to: observation, snapshot: snapshot)
+            guard compatibleNumber || explicitlyReturned else { return false }
+            if let bounds = observation.bounds, let previous = bridge.bounds {
+                return WindowFrameMatchPolicy.areClose(bounds, previous)
+            }
+            return compatibleNumber
+        }
+        guard candidates.count == 1, let (id, bridge) = candidates.first else { return nil }
+        let hasExactFrame = observation.bounds.map {
+            WindowFrameMatchPolicy.isValid($0) && $0 == bridge.bounds
+        } ?? false
+        return (id, bridge.canConfirmIdentity && hasExactFrame)
+    }
+
+    func makeTransientAXWindowID(pid: Int32) -> WindowID {
+        let id = WindowID(rawValue: "ax-\(pid)-transient-\(nextTransientAXSequence)")
+        nextTransientAXSequence += 1
+        return id
+    }
+
+    func availableCGWindowID(_ preferred: WindowID, snapshot: DockSnapshot?) -> WindowID {
+        var candidate = preferred
+        while confirmationByWindowID[candidate] != nil || snapshot?.windows[candidate] != nil {
+            candidate = WindowID(rawValue: "\(preferred.rawValue)-instance-\(nextCGSequence)")
+            nextCGSequence += 1
+        }
+        return candidate
+    }
+
+    func retire(windowID: WindowID) {
+        signatures.retire(windowID: windowID)
+        bindings.retire(windowID: windowID)
+        confirmationByWindowID.removeValue(forKey: windowID)
+        recentInventoryCandidatesByCoarseSignature = recentInventoryCandidatesByCoarseSignature.compactMapValues { entries in
+            let filtered = entries.filter { $0.key != windowID }
+            return filtered.isEmpty ? nil : filtered
+        }
+        pendingBridges.removeValue(forKey: windowID)
     }
 }
 

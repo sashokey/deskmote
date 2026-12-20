@@ -302,7 +302,7 @@ def expected_sources(name: str, variant: str) -> set[Path]:
                  if name == "DeskMoteFinderService" else {"FinderSync", "FinderFileCreationIPC"})
         return {ROOT / "Extensions/FinderFileCreator" / f"{file}.swift" for file in files}
     if name == "DeskMoteApps":
-        return set((ROOT / "Modules/Apps").rglob("*.swift")) | {ROOT / "UI/ViewHierarchy.swift"}
+        return set((ROOT / "Modules/Apps").rglob("*.swift")) | {ROOT / "UI/ViewHierarchy.swift", ROOT / "UI/ButtonPress.swift"}
     return set((ROOT / "Modules" / name).rglob("*.swift"))
 
 

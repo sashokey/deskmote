@@ -95,7 +95,7 @@ final class WindowObservationLifecycleTests: XCTestCase {
         var observer: AppWindowObserver? = AppWindowObserver(pid: 42, makeSession: { _, _ in fixture })
         observer?.start()
         for task in observer?.pendingWorkForTesting ?? [] { await task.value }
-        _ = observer?.registerWindow(AXUIElementCreateApplication(42), cgWindowID: 1)
+        _ = observer?.windows.registerWindow(AXUIElementCreateApplication(42), cgWindowID: 1)
         await waitUntil { fixture.windowCalls.withLock { $0 == 1 } }
         let pending = observer?.pendingWorkForTesting ?? []
         weak let owner = observer
@@ -136,29 +136,29 @@ final class WindowObservationLifecycleTests: XCTestCase {
 
         let established = AXUIElementCreateApplication(42)
         let pending = AXUIElementCreateApplication(43)
-        _ = observer.registerWindow(established, cgWindowID: 1)
+        _ = observer.windows.registerWindow(established, cgWindowID: 1)
         for task in observer.pendingWorkForTesting { await task.value }
-        XCTAssertTrue(observer.isCovered(cgWindowID: 1))
+        XCTAssertTrue(observer.windows.isCovered(cgWindowID: 1))
         fixture.windowResults.withLock { $0[kAXTitleChangedNotification] = [.apiDisabled, .success] }
-        _ = observer.registerWindow(pending, cgWindowID: 2)
+        _ = observer.windows.registerWindow(pending, cgWindowID: 2)
         for task in observer.pendingWorkForTesting { await task.value }
-        XCTAssertFalse(observer.isCovered(cgWindowID: 2))
-        XCTAssertTrue(observer.isCovered(cgWindowID: 1))
+        XCTAssertFalse(observer.windows.isCovered(cgWindowID: 2))
+        XCTAssertTrue(observer.windows.isCovered(cgWindowID: 1))
 
         now.withLock { $0 += 60 }
-        guard case .retryDue(let candidate) = observer.registerWindow(pending, cgWindowID: 2) else {
+        guard case .retryDue(let candidate) = observer.windows.registerWindow(pending, cgWindowID: 2) else {
             return XCTFail("A denied registration should be eligible after backoff")
         }
-        observer.performRetry(candidate)
+        observer.windows.performRetry(candidate)
         for task in observer.pendingWorkForTesting { await task.value }
-        XCTAssertTrue(observer.isCovered(cgWindowID: 2))
-        XCTAssertTrue(observer.isCovered(cgWindowID: 1))
+        XCTAssertTrue(observer.windows.isCovered(cgWindowID: 2))
+        XCTAssertTrue(observer.windows.isCovered(cgWindowID: 1))
         XCTAssertEqual(fixture.attachments, 1)
         observer.stop()
         let nativeCalls = fixture.windowCalls.withLock { $0 }
         let retiredCallback = try XCTUnwrap(callback.withLock { $0 })
         retiredCallback(AXElementKey(e: pending), kAXWindowCreatedNotification)
-        observer.performRetry(candidate)
+        observer.windows.performRetry(candidate)
         for task in observer.pendingWorkForTesting { await task.value }
         await Task.yield()
         XCTAssertEqual(published, 0)
@@ -206,11 +206,11 @@ final class WindowObservationLifecycleTests: XCTestCase {
         XCTAssertFalse(observer.isActive)
 
         let window = AXElementKey(e: AXUIElementCreateApplication(42))
-        _ = observer.registerWindow(window.e, cgWindowID: 1)
+        _ = observer.windows.registerWindow(window.e, cgWindowID: 1)
         now.withLock { $0 = 101 }
         observer.start()
 
-        await waitUntil { observer.isCovered(cgWindowID: 1) }
+        await waitUntil { observer.windows.isCovered(cgWindowID: 1) }
         XCTAssertEqual(fixture.registered.withLock { $0[window]?.count }, 4)
     }
 
@@ -228,10 +228,10 @@ final class WindowObservationLifecycleTests: XCTestCase {
         observer.start()
         for task in observer.pendingWorkForTesting { await task.value }
         XCTAssertFalse(observer.isActive)
-        _ = observer.registerWindow(AXUIElementCreateApplication(42), cgWindowID: 1)
+        _ = observer.windows.registerWindow(AXUIElementCreateApplication(42), cgWindowID: 1)
         for task in observer.pendingWorkForTesting { await task.value }
-        XCTAssertTrue(observer.isCovered(cgWindowID: 1))
-        let instance = observer.subscribedElement(cgWindowID: 1)?.instanceID
+        XCTAssertTrue(observer.windows.isCovered(cgWindowID: 1))
+        let instance = observer.windows.subscribedElement(cgWindowID: 1)?.instanceID
         for _ in 0..<20 { observer.start() }
         for task in observer.pendingWorkForTesting { await task.value }
         XCTAssertEqual(fixture.applicationCalls.withLock { $0.count }, 3)
@@ -245,8 +245,8 @@ final class WindowObservationLifecycleTests: XCTestCase {
             kAXWindowCreatedNotification
         ])
         XCTAssertEqual(fixture.attachments, 1)
-        XCTAssertTrue(observer.isCovered(cgWindowID: 1))
-        XCTAssertEqual(observer.subscribedElement(cgWindowID: 1)?.instanceID, instance)
+        XCTAssertTrue(observer.windows.isCovered(cgWindowID: 1))
+        XCTAssertEqual(observer.windows.subscribedElement(cgWindowID: 1)?.instanceID, instance)
         if fixture.applicationNotifications.withLock({ $0.contains(kAXWindowCreatedNotification) }) {
             callback.withLock { $0 }?(AXElementKey(e: AXUIElementCreateApplication(42)), kAXWindowCreatedNotification)
         }
@@ -354,8 +354,8 @@ final class WindowObservationLifecycleTests: XCTestCase {
         let fixture = ObservationFixture()
         let observer = AppWindowObserver(pid: 42, makeSession: { _, _ in fixture })
         observer.start()
-        _ = observer.registerWindow(AXUIElementCreateApplication(42), cgWindowID: 1)
-        await waitUntil { observer.isCovered(cgWindowID: 1) }
+        _ = observer.windows.registerWindow(AXUIElementCreateApplication(42), cgWindowID: 1)
+        await waitUntil { observer.windows.isCovered(cgWindowID: 1) }
         for task in observer.pendingWorkForTesting { await task.value }
         XCTAssertEqual(fixture.windowCalls.withLock { $0 }, 4)
         XCTAssertEqual(fixture.applicationCalls.withLock { $0.count }, 3)
@@ -369,17 +369,17 @@ final class WindowObservationLifecycleTests: XCTestCase {
         let fixture = ObservationFixture(blockWindows: true)
         let observer = AppWindowObserver(pid: 42, makeSession: { _, _ in fixture })
         var reports = 0
-        observer.onSubscriptionAttempt = { _, _ in reports += 1 }
+        observer.windows.onSubscriptionAttempt = { _, _ in reports += 1 }
         observer.start()
         await waitUntil { observer.isActive }
-        _ = observer.registerWindow(AXUIElementCreateApplication(42), cgWindowID: 1)
+        _ = observer.windows.registerWindow(AXUIElementCreateApplication(42), cgWindowID: 1)
         await waitUntil { fixture.windowCalls.withLock { $0 } > 0 }
         let pending = observer.pendingWorkForTesting
         observer.stop()
         for _ in 0..<4 { fixture.gate.signal() }
         for task in pending { await task.value }
         XCTAssertFalse(observer.isActive)
-        XCTAssertFalse(observer.isCovered(cgWindowID: 1))
+        XCTAssertFalse(observer.windows.isCovered(cgWindowID: 1))
         XCTAssertEqual(reports, 0)
         XCTAssertEqual(fixture.windowCalls.withLock { $0 }, 1)
         XCTAssertFalse(fixture.calls.withLock { $0.contains(true) })
@@ -407,19 +407,19 @@ final class WindowObservationLifecycleTests: XCTestCase {
         let fixture = ObservationFixture(blockWindows: true)
         let observer = AppWindowObserver(pid: 42, makeSession: { _, _ in fixture })
         var reports = 0
-        observer.onSubscriptionAttempt = { _, _ in reports += 1 }
+        observer.windows.onSubscriptionAttempt = { _, _ in reports += 1 }
         observer.start()
         await waitUntil { observer.isActive }
-        _ = observer.registerWindow(AXUIElementCreateApplication(42), cgWindowID: 1)
+        _ = observer.windows.registerWindow(AXUIElementCreateApplication(42), cgWindowID: 1)
         await waitUntil { fixture.windowCalls.withLock { $0 } == 1 }
         let pending = observer.pendingWorkForTesting
-        observer.retainSubscriptions(keep: [])
+        observer.windows.retainSubscriptions(keep: [])
         for _ in 0..<4 { fixture.gate.signal() }
         for task in pending { await task.value }
         await waitUntil { fixture.removals.withLock { $0 } == 4 }
         XCTAssertEqual(fixture.windowCalls.withLock { $0 }, 1)
         XCTAssertTrue(fixture.registered.withLock { $0.values.allSatisfy(\.isEmpty) })
-        XCTAssertFalse(observer.isCovered(cgWindowID: 1))
+        XCTAssertFalse(observer.windows.isCovered(cgWindowID: 1))
         XCTAssertEqual(reports, 0)
         observer.stop()
     }
@@ -437,13 +437,13 @@ final class WindowObservationLifecycleTests: XCTestCase {
         observer.start()
         await waitUntil { observer.isActive }
         for id in CGWindowID(1)...3 {
-            _ = observer.registerWindow(AXUIElementCreateApplication(pid_t(41 + id)), cgWindowID: id)
+            _ = observer.windows.registerWindow(AXUIElementCreateApplication(pid_t(41 + id)), cgWindowID: id)
         }
-        await waitUntil { (CGWindowID(1)...3).allSatisfy { observer.isCovered(cgWindowID: $0) } }
+        await waitUntil { (CGWindowID(1)...3).allSatisfy { observer.windows.isCovered(cgWindowID: $0) } }
         old.blockNextRemoval.withLock { $0 = true }
-        observer.retainSubscriptions(keep: [2, 3])
+        observer.windows.retainSubscriptions(keep: [2, 3])
         await waitUntil { old.removals.withLock { $0 } == 1 }
-        observer.retainSubscriptions(keep: [])
+        observer.windows.retainSubscriptions(keep: [])
         observer.stop()
         old.removalGate.signal()
         observer.start()
@@ -462,15 +462,15 @@ final class WindowObservationLifecycleTests: XCTestCase {
         defer { observer.stop() }
         observer.start()
         await waitUntil { observer.isActive }
-        _ = observer.registerWindow(key.e, cgWindowID: 1)
-        await waitUntil { observer.isCovered(cgWindowID: 1) }
+        _ = observer.windows.registerWindow(key.e, cgWindowID: 1)
+        await waitUntil { observer.windows.isCovered(cgWindowID: 1) }
         fixture.transientRemovalFailures.withLock { $0 = 1 }
 
-        observer.retainSubscriptions(keep: [])
-        _ = observer.registerWindow(AXUIElementCreateApplication(43), cgWindowID: 2)
-        await waitUntil { observer.isCovered(cgWindowID: 2) }
+        observer.windows.retainSubscriptions(keep: [])
+        _ = observer.windows.registerWindow(AXUIElementCreateApplication(43), cgWindowID: 2)
+        await waitUntil { observer.windows.isCovered(cgWindowID: 2) }
         XCTAssertEqual(fixture.registered.withLock { $0[key]?.count }, 1)
-        XCTAssertFalse(observer.isCovered(cgWindowID: 1))
+        XCTAssertFalse(observer.windows.isCovered(cgWindowID: 1))
         XCTAssertEqual(fixture.removals.withLock { $0 }, 4)
 
         observer.start()
@@ -485,19 +485,19 @@ final class WindowObservationLifecycleTests: XCTestCase {
         let old = AXElementKey(e: AXUIElementCreateApplication(42))
         let replacement = AXElementKey(e: AXUIElementCreateApplication(43))
         var reports = 0
-        observer.onSubscriptionAttempt = { _, _ in reports += 1 }
+        observer.windows.onSubscriptionAttempt = { _, _ in reports += 1 }
         observer.start()
         await waitUntil { observer.isActive }
-        _ = observer.registerWindow(old.e, cgWindowID: 1)
+        _ = observer.windows.registerWindow(old.e, cgWindowID: 1)
         await waitUntil { fixture.windowCalls.withLock { $0 } == 1 }
-        _ = observer.registerWindow(replacement.e, cgWindowID: 1)
+        _ = observer.windows.registerWindow(replacement.e, cgWindowID: 1)
         for _ in 0..<5 { fixture.gate.signal() }
-        await waitUntil { observer.isCovered(cgWindowID: 1) }
+        await waitUntil { observer.windows.isCovered(cgWindowID: 1) }
         XCTAssertEqual(fixture.windowCalls.withLock { $0 }, 5)
         XCTAssertTrue(fixture.registered.withLock { $0[old]?.isEmpty == true })
         XCTAssertEqual(fixture.registered.withLock { $0[replacement]?.count }, 4)
         XCTAssertEqual(reports, 1)
-        XCTAssertEqual(observer.subscribedElement(cgWindowID: 1).map { AXElementKey(e: $0.element) }, replacement)
+        XCTAssertEqual(observer.windows.subscribedElement(cgWindowID: 1).map { AXElementKey(e: $0.element) }, replacement)
         observer.stop()
     }
 
@@ -516,20 +516,20 @@ final class WindowObservationLifecycleTests: XCTestCase {
         observer.onWindowMinimized = { minimized.append($1) }
         observer.start()
         for task in observer.pendingWorkForTesting { await task.value }
-        _ = observer.registerWindow(key.e, cgWindowID: 77)
+        _ = observer.windows.registerWindow(key.e, cgWindowID: 77)
         for task in observer.pendingWorkForTesting { await task.value }
-        let originalInstance = observer.subscribedElement(cgWindowID: 77)?.instanceID
-        XCTAssertTrue(observer.isCovered(cgWindowID: 77))
+        let originalInstance = observer.windows.subscribedElement(cgWindowID: 77)?.instanceID
+        XCTAssertTrue(observer.windows.isCovered(cgWindowID: 77))
 
-        _ = observer.registerWindow(equalKey.e, cgWindowID: 88)
+        _ = observer.windows.registerWindow(equalKey.e, cgWindowID: 88)
         for task in observer.pendingWorkForTesting { await task.value }
-        observer.retainSubscriptions(keep: [88])
-        _ = observer.registerWindow(AXUIElementCreateApplication(43), cgWindowID: 99)
+        observer.windows.retainSubscriptions(keep: [88])
+        _ = observer.windows.registerWindow(AXUIElementCreateApplication(43), cgWindowID: 99)
         for task in observer.pendingWorkForTesting { await task.value }
 
-        XCTAssertTrue(observer.isCovered(cgWindowID: 88))
-        XCTAssertNil(observer.subscribedElement(cgWindowID: 77))
-        XCTAssertEqual(observer.subscribedElement(cgWindowID: 88)?.instanceID, originalInstance)
+        XCTAssertTrue(observer.windows.isCovered(cgWindowID: 88))
+        XCTAssertNil(observer.windows.subscribedElement(cgWindowID: 77))
+        XCTAssertEqual(observer.windows.subscribedElement(cgWindowID: 88)?.instanceID, originalInstance)
         XCTAssertEqual(fixture.windowCalls.withLock { $0 }, 8)
         XCTAssertEqual(fixture.removals.withLock { $0 }, 0)
         XCTAssertEqual(fixture.registered.withLock { $0[key]?.count }, 4)
@@ -543,22 +543,22 @@ final class WindowObservationLifecycleTests: XCTestCase {
         defer { observer.stop() }
         let key = AXElementKey(e: AXUIElementCreateApplication(42))
         var registeredIDs: [CGWindowID] = []
-        observer.onSubscriptionAttempt = { id, _ in registeredIDs.append(id) }
+        observer.windows.onSubscriptionAttempt = { id, _ in registeredIDs.append(id) }
         observer.start()
         for task in observer.pendingWorkForTesting { await task.value }
-        _ = observer.registerWindow(key.e, cgWindowID: 77)
+        _ = observer.windows.registerWindow(key.e, cgWindowID: 77)
         await waitUntil { fixture.windowCalls.withLock { $0 } == 1 }
-        let originalInstance = observer.subscribedElement(cgWindowID: 77)?.instanceID
+        let originalInstance = observer.windows.subscribedElement(cgWindowID: 77)?.instanceID
 
-        _ = observer.registerWindow(key.e, cgWindowID: 88)
-        observer.retainSubscriptions(keep: [88])
+        _ = observer.windows.registerWindow(key.e, cgWindowID: 88)
+        observer.windows.retainSubscriptions(keep: [88])
         for _ in 0..<8 { fixture.gate.signal() }
         for task in observer.pendingWorkForTesting { await task.value }
 
         XCTAssertEqual(registeredIDs, [88])
-        XCTAssertNil(observer.subscribedElement(cgWindowID: 77))
-        XCTAssertEqual(observer.subscribedElement(cgWindowID: 88)?.instanceID, originalInstance)
-        XCTAssertTrue(observer.isCovered(cgWindowID: 88))
+        XCTAssertNil(observer.windows.subscribedElement(cgWindowID: 77))
+        XCTAssertEqual(observer.windows.subscribedElement(cgWindowID: 88)?.instanceID, originalInstance)
+        XCTAssertTrue(observer.windows.isCovered(cgWindowID: 88))
         XCTAssertEqual(fixture.windowCalls.withLock { $0 }, 4)
         XCTAssertEqual(fixture.removals.withLock { $0 }, 0)
         XCTAssertEqual(fixture.registered.withLock { $0[key]?.count }, 4)
@@ -570,13 +570,13 @@ final class WindowObservationLifecycleTests: XCTestCase {
         defer { observer.stop() }
         let key = AXElementKey(e: AXUIElementCreateApplication(42))
         observer.start()
-        _ = observer.registerWindow(key.e, cgWindowID: 77)
-        _ = observer.registerWindow(key.e, cgWindowID: 88)
+        _ = observer.windows.registerWindow(key.e, cgWindowID: 77)
+        _ = observer.windows.registerWindow(key.e, cgWindowID: 88)
         for task in observer.pendingWorkForTesting { await task.value }
         for task in observer.pendingWorkForTesting { await task.value }
 
-        XCTAssertNil(observer.subscribedElement(cgWindowID: 77))
-        XCTAssertTrue(observer.isCovered(cgWindowID: 88))
+        XCTAssertNil(observer.windows.subscribedElement(cgWindowID: 77))
+        XCTAssertTrue(observer.windows.isCovered(cgWindowID: 88))
         XCTAssertEqual(fixture.windowCalls.withLock { $0 }, 4)
     }
 

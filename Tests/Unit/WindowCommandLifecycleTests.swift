@@ -57,10 +57,10 @@ private final class ControlledWindowExecutor: WindowActionExecuting {
 private struct CommandTestProcess: AppTrackerProcessProviding {
     let desktop: BehaviorDesktop
 
-    func isAlive(pid: pid_t) -> Bool { desktop.generation(pid) != nil }
+    func isAlive(pid: pid_t) -> Bool { desktop.workspace.generation(pid) != nil }
 
     func identity(pid: pid_t, bundleID: String?) -> ScanAdmissionDecision.ProcessIdentity {
-        let generation = desktop.generation(pid)
+        let generation = desktop.workspace.generation(pid)
         return .init(pid: pid, startTimeSec: generation?.seconds, startTimeUsec: generation?.microseconds,
                      bundleID: bundleID)
     }
@@ -103,7 +103,7 @@ final class WindowCommandLifecycleTests: XCTestCase {
             windowIDsByPID: [pid: [1001, 1002]], alphaByWindowID: [1001: 1, 1002: 1])
         let tracker = AppTracker(reader: AXWindowReader(accessibility: desktop),
             processProvider: CommandTestProcess(desktop: desktop), cgSnapshotProvider: { cg },
-            onScreenWindowIDsProvider: { [1001, 1002] }, frontmostPIDProvider: { desktop.app(pid)?.isActive == true ? pid : -42000 },
+            onScreenWindowIDsProvider: { [1001, 1002] }, frontmostPIDProvider: { desktop.workspace.app(pid)?.isActive == true ? pid : -42000 },
             workspaceNotifications: NotificationCenter(),
             makeWindowObserver: { AppWindowObserver(pid: $0, makeSession: { _, _ in nil }) })
         tracker.runAdmissionForTesting(source: "seed", application: .init(bundleIdentifier: "test.exclude",
@@ -120,8 +120,8 @@ final class WindowCommandLifecycleTests: XCTestCase {
             windowOrder: [1001, 1002], isHidden: false))
         tracker.rebuildSnapshotForTesting(onScreenCGIDs: [1001, 1002])
         let runtime = AppRuntime(tracker: tracker, actionExecutor: PlatformActionExecutor(
-            reader: AXWindowReader(accessibility: desktop), system: desktop, focusBackend: desktop),
-            isAppFrontmost: { desktop.app($0)?.isActive == true })
+            reader: AXWindowReader(accessibility: desktop), system: desktop.workspace, focusBackend: desktop.focus),
+            isAppFrontmost: { desktop.workspace.app($0)?.isActive == true })
         runtime.start()
         defer { runtime.stop() }
         await waitUntil { runtime.snapshot.windows[target]?.status == (inventoryMinimized ? .minimized : .inactive) }
@@ -320,8 +320,8 @@ final class WindowCommandLifecycleTests: XCTestCase {
         let reads = Mutex(0)
         desktop.state.withLock {
             $0.windows[1001]?.status = .minimized
-            $0.unreadInventories.insert(-41000)
-            $0.beforeInventoryRead = { pid in
+            $0.readback.unreadInventories.insert(-41000)
+            $0.readback.beforeInventoryRead = { pid in
                 guard pid == -41000 else { return }
                 reads.withLock { $0 += 1 }
                 gate.read(kAXWindowsAttribute as String)
@@ -333,7 +333,7 @@ final class WindowCommandLifecycleTests: XCTestCase {
         let browser = try XCTUnwrap(snapshot.windows[.init(rawValue: "browser-c")])
         let executor = PlatformActionExecutor(
             switches: .init(fastWindowHandleEnabled: false, axElementCacheEnabled: false),
-            reader: AXWindowReader(accessibility: desktop), system: desktop, focusBackend: desktop)
+            reader: AXWindowReader(accessibility: desktop), system: desktop.workspace, focusBackend: desktop.focus)
         let queue = WindowActionQueue()
         defer { gate.release.signal(); queue.stop() }
         queue.submit(key: finder.id.rawValue) { _, cancellation in

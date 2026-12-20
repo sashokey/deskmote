@@ -94,10 +94,10 @@ private final class ButtonTimeoutAccessibility: AccessibilityOperations {
 final class ButtonTimeoutRegressionTests: XCTestCase {
     private func fixture(accessibility: ButtonTimeoutAccessibility = ButtonTimeoutAccessibility(),
                          cancellation: OperationCancellation = OperationCancellation(),
-                         budget: OperationReadBudget? = nil) -> (ButtonTimeoutAccessibility, AccessibilityWindowActionExecutor, AccessibilityWindowActionExecutor.WindowHandle) {
+                         budget: OperationReadBudget? = nil) -> (ButtonTimeoutAccessibility, AccessibilityWindowActionExecutor, AXActionHandle) {
         let reader = AXWindowReader(accessibility: accessibility)
         let executor = AccessibilityWindowActionExecutor(reader: reader, cancellation: cancellation, budget: budget)
-        let handle = AccessibilityWindowActionExecutor.fastHandle(
+        let handle = WindowCommandCapture.fastHandle(
             from: AXWindowHandle(pid: -42000, title: "Fixture", bounds: nil, element: accessibility.window.e),
             target: .init(pid: -42000, title: "Fixture", bounds: nil, cgWindowID: 1001)
         )
@@ -106,20 +106,20 @@ final class ButtonTimeoutRegressionTests: XCTestCase {
 
     func testCloseButtonHasAnExplicitTimeoutBeforePress() {
         let (accessibility, executor, handle) = fixture()
-        XCTAssertTrue(executor.close(handle))
+        XCTAssertTrue(executor.closing.close(handle))
         XCTAssertEqual(accessibility.pressCount, 1)
         XCTAssertTrue(accessibility.missingTimeouts.isEmpty, "AXPressAction used an element with no explicit messaging timeout: \(accessibility.missingTimeouts)")
     }
 
     func testCloseRetriesTheReadButSendsOnlyOnePress() {
         let (access, executor, handle) = fixture(accessibility: .init(firstCloseReadFails: true))
-        XCTAssertTrue(executor.close(handle))
+        XCTAssertTrue(executor.closing.close(handle))
         XCTAssertEqual(access.pressCount, 1)
     }
 
     func testTimedOutCloseNeverPressesTheSurvivingButtonAgain() {
         let (access, executor, handle) = fixture(accessibility: .init(pressReply: .cannotComplete))
-        let closed = executor.close(handle) {
+        let closed = executor.closing.close(handle) {
             XCTFail("Handle recovery must end before a close press")
             return handle
         }
@@ -129,13 +129,13 @@ final class ButtonTimeoutRegressionTests: XCTestCase {
 
     func testTimedOutCloseRecognizesTheRetiredWindow() {
         let (access, executor, handle) = fixture(accessibility: .init(pressReply: .cannotComplete, windowRemoved: true))
-        XCTAssertTrue(executor.close(handle))
+        XCTAssertTrue(executor.closing.close(handle))
         XCTAssertEqual(access.pressCount, 1)
     }
 
     func testMinimizeButtonHasAnExplicitTimeoutBeforePress() {
         let (accessibility, executor, handle) = fixture()
-        let result = executor.minimize(handle)
+        let result = executor.minimization.minimize(handle)
         XCTAssertTrue(result.success)
         XCTAssertTrue(accessibility.minimized)
         XCTAssertEqual(accessibility.pressCount, 1)
@@ -144,7 +144,7 @@ final class ButtonTimeoutRegressionTests: XCTestCase {
 
     func testObservedMinimizationConfirmsATimedOutPress() {
         let (access, executor, handle) = fixture(accessibility: .init(pressReply: .cannotComplete))
-        let result = executor.minimize(handle)
+        let result = executor.minimization.minimize(handle)
         XCTAssertTrue(access.minimized)
         XCTAssertTrue(result.success)
         XCTAssertEqual(access.pressCount, 1)
@@ -153,7 +153,7 @@ final class ButtonTimeoutRegressionTests: XCTestCase {
     func testFailedButtonTimeoutSetupPreventsBothPressActions() {
         for close in [true, false] {
             let (accessibility, executor, handle) = fixture(accessibility: ButtonTimeoutAccessibility(failButtonTimeout: true))
-            XCTAssertFalse(close ? executor.close(handle) : executor.minimize(handle).success)
+            XCTAssertFalse(close ? executor.closing.close(handle) : executor.minimization.minimize(handle).success)
             XCTAssertEqual(accessibility.pressCount, 0)
         }
     }
@@ -163,7 +163,7 @@ final class ButtonTimeoutRegressionTests: XCTestCase {
             let cancellation = OperationCancellation()
             let (accessibility, executor, handle) = fixture(
                 accessibility: ButtonTimeoutAccessibility(cancellationOnRead: cancellation), cancellation: cancellation)
-            XCTAssertFalse(close ? executor.close(handle) : executor.minimize(handle).success)
+            XCTAssertFalse(close ? executor.closing.close(handle) : executor.minimization.minimize(handle).success)
             XCTAssertEqual(accessibility.pressCount, 0)
         }
     }
@@ -176,7 +176,7 @@ final class ButtonTimeoutRegressionTests: XCTestCase {
             let (accessibility, executor, handle) = fixture(
                 accessibility: ButtonTimeoutAccessibility(onButtonRead: { now.withLock { $0 = 1 } }),
                 cancellation: cancellation, budget: budget)
-            XCTAssertFalse(close ? executor.close(handle) : executor.minimize(handle).success)
+            XCTAssertFalse(close ? executor.closing.close(handle) : executor.minimization.minimize(handle).success)
             XCTAssertEqual(accessibility.pressCount, 0)
         }
     }

@@ -7,42 +7,14 @@ final class AppWindowObserver {
     typealias Factory = @Sendable (pid_t, @escaping @Sendable (AXElementKey, String) -> Void) -> (any WindowObservationSession)?
     let pid: pid_t
     private var session: (any WindowObservationSession)?
-    private struct CleanupRequest: Sendable {
-        let element: AXElementKey
-        var items = WindowSubscriptionItem.allCases
-        var retriesRemaining = 2
-        var queued = true
-    }
-
-    private final class CleanupSession: Sendable {
-        let session: any WindowObservationSession
-        let cancellation = OperationCancellation()
-        let pending = Mutex<[UUID: CleanupRequest]>([:])
-
-        init(session: any WindowObservationSession) { self.session = session }
-
-        func stop() {
-            cancellation.cancel()
-            pending.withLock { $0.removeAll() }
-        }
-    }
-    private var cleanupSession: CleanupSession?
+    let windows: WindowRegistrations
     private let makeSession: Factory
     private let queue = DispatchQueue(label: "io.github.sashokey.deskmote.window-subscriptions", qos: .utility)
     private let work = AsyncWorkScope()
-    private var isRunning = false
     private var isStarting = false
     private var applicationItems: [String: WindowSubscriptionItemState] = [:]
     private var applicationRetryAt: TimeInterval = 0
     private var applicationRetryStep = 0
-    private var waitingWindows: [CGWindowID: AXElementKey] = [:]
-    private struct RegistrationWork {
-        let id = UUID()
-        let cancellation = OperationCancellation()
-    }
-    private var inFlight: [AXElementKey: RegistrationWork] = [:]
-    private var subscriptions = WindowSubscriptionLedger<AXElementKey>(instanceIDs: AppWindowObserver.instanceIDs)
-    private static let instanceIDs = WindowSubscriptionInstanceIDs()
     private let clock: @Sendable () -> TimeInterval
     var isActive: Bool {
         session != nil && Self.applicationNotifications.allSatisfy { applicationItems[$0] == .done }
@@ -57,17 +29,7 @@ final class AppWindowObserver {
     var onWindowDeminiaturized: ((pid_t, CGWindowID) -> Void)?
     var onFocusedWindowChanged: ((pid_t) -> Void)?
     var onTitleChanged: ((pid_t, CGWindowID) -> Void)?
-    #if DESKMOTE_TEST
-    var onSubscriptionAttempt: ((CGWindowID, Bool) -> Void)?
-    #endif
 
-    enum Registration {
-        case none
-        case scheduled
-        case retryDue(WindowSubscriptionRetryCandidate<AXElementKey>)
-    }
-
-    nonisolated static let retryTimeLimit: TimeInterval = 0.05
     private static let applicationNotifications = [
         kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification
     ]
@@ -78,6 +40,7 @@ final class AppWindowObserver {
         self.pid = pid
         self.clock = clock
         self.makeSession = makeSession
+        windows = WindowRegistrations(pid: pid, queue: queue, work: work, clock: clock)
     }
 
     isolated deinit { stop() }
@@ -92,11 +55,8 @@ final class AppWindowObserver {
     }
 
     func start() {
-        if !isRunning {
-            isRunning = true
-            work.restart()
-        }
-        retryPendingRemovals()
+        if windows.start() { work.restart() }
+        windows.retryPendingRemovals()
         guard !isStarting, clock() >= applicationRetryAt else { return }
         let notifications = pendingApplicationNotifications
         guard session == nil || !notifications.isEmpty else { return }
@@ -145,11 +105,9 @@ final class AppWindowObserver {
         for (notification, result) in attempt.results { recordApplicationRegistration(notification, result: result) }
         if let session = attempt.session, self.session == nil {
             self.session = session
-            cleanupSession = CleanupSession(session: session)
+            windows.prepare(session)
             session.attach()
-            let windows = waitingWindows
-            waitingWindows.removeAll()
-            for (id, key) in windows { _ = registerWindow(key.e, cgWindowID: id) }
+            windows.registerWaiting()
         }
         if !wasReady, canReceiveWindowCreated { onWindowCreationReady?(pid) }
     }
@@ -163,20 +121,124 @@ final class AppWindowObserver {
     }
 
     func stop() {
-        for registration in inFlight.values { registration.cancellation.cancel() }
+        windows.cancelInFlight()
         work.stop()
-        cleanupSession?.stop()
-        cleanupSession = nil
+        windows.stopCleanup()
         session?.detach()
         session = nil
-        isRunning = false
+        windows.finish()
         isStarting = false
         applicationItems.removeAll()
         applicationRetryAt = 0
         applicationRetryStep = 0
+    }
+
+    #if DESKMOTE_TEST
+    var pendingWorkForTesting: [Task<Void, Never>] { work.pendingForTesting }
+    #endif
+
+    private func handleNotification(element: AXUIElement, notification notifStr: String) {
+        if notifStr == (kAXWindowCreatedNotification as String) {
+            onWindowCreated?(pid, AXElementKey(e: element))
+        } else if notifStr == (kAXFocusedWindowChangedNotification as String)
+                    || notifStr == (kAXMainWindowChangedNotification as String) {
+            onFocusedWindowChanged?(pid)
+        } else if notifStr == (kAXUIElementDestroyedNotification as String) {
+            if let id = windows.destroyed(AXElementKey(e: element)) { onWindowDestroyed?(pid, id, element) }
+        } else if notifStr == (kAXWindowMiniaturizedNotification as String) {
+            if let cgID = windows.windowID(for: AXElementKey(e: element)) {
+                onWindowMinimized?(pid, cgID)
+            }
+        } else if notifStr == (kAXWindowDeminiaturizedNotification as String) {
+            if let cgID = windows.windowID(for: AXElementKey(e: element)) {
+                onWindowDeminiaturized?(pid, cgID)
+            }
+        } else if notifStr == (kAXTitleChangedNotification as String) {
+            if let cgID = windows.windowID(for: AXElementKey(e: element)) {
+                onTitleChanged?(pid, cgID)
+            }
+        }
+    }
+}
+
+@MainActor
+final class WindowRegistrations {
+    private let pid: pid_t
+    private let queue: DispatchQueue
+    private let work: AsyncWorkScope
+    private var cleanup: WindowSubscriptionCleanup?
+    private var session: (any WindowObservationSession)? { cleanup?.session }
+    private var isRunning = false
+    private var waitingWindows: [CGWindowID: AXElementKey] = [:]
+    private struct RegistrationWork {
+        let id = UUID()
+        let cancellation = OperationCancellation()
+    }
+    private var inFlight: [AXElementKey: RegistrationWork] = [:]
+    private var subscriptions = WindowSubscriptionLedger<AXElementKey>(instanceIDs: WindowRegistrations.instanceIDs)
+    private static let instanceIDs = WindowSubscriptionInstanceIDs()
+    private let clock: @Sendable () -> TimeInterval
+    #if DESKMOTE_TEST
+    var onSubscriptionAttempt: ((CGWindowID, Bool) -> Void)?
+    #endif
+
+    enum Registration {
+        case none
+        case scheduled
+        case retryDue(WindowSubscriptionRetryCandidate<AXElementKey>)
+    }
+
+    nonisolated static let retryTimeLimit: TimeInterval = 0.05
+
+    fileprivate init(pid: pid_t, queue: DispatchQueue, work: AsyncWorkScope, clock: @escaping @Sendable () -> TimeInterval) {
+        self.pid = pid
+        self.queue = queue
+        self.work = work
+        self.clock = clock
+    }
+
+    fileprivate func start() -> Bool {
+        guard !isRunning else { return false }
+        isRunning = true
+        return true
+    }
+
+    fileprivate func prepare(_ session: any WindowObservationSession) {
+        cleanup = WindowSubscriptionCleanup(session: session, queue: queue)
+    }
+
+    fileprivate func registerWaiting() {
+        let windows = waitingWindows
+        waitingWindows.removeAll()
+        for (id, key) in windows { _ = registerWindow(key.e, cgWindowID: id) }
+    }
+
+    fileprivate func retryPendingRemovals() { cleanup?.retryPendingRemovals() }
+
+    fileprivate func cancelInFlight() {
+        for registration in inFlight.values { registration.cancellation.cancel() }
+    }
+
+    fileprivate func stopCleanup() {
+        cleanup?.stop()
+        cleanup = nil
+    }
+
+    fileprivate func finish() {
+        isRunning = false
         waitingWindows.removeAll()
         inFlight.removeAll()
         subscriptions.removeAll()
+    }
+
+    fileprivate func windowID(for key: AXElementKey) -> CGWindowID? {
+        subscriptions.cgWindowID(forElement: key)
+    }
+
+    fileprivate func destroyed(_ key: AXElementKey) -> CGWindowID? {
+        guard let hit = subscriptions.noteDestroyed(element: key), hit.removedInstanceID != nil else { return nil }
+        inFlight.removeValue(forKey: key)?.cancellation.cancel()
+        return hit.cgWindowID
     }
 
     func registerWindow(_ element: AXUIElement, cgWindowID: CGWindowID) -> Registration {
@@ -229,48 +291,7 @@ final class AppWindowObserver {
 
     private func retire(_ key: AXElementKey) {
         inFlight.removeValue(forKey: key)?.cancellation.cancel()
-        guard let cleanupSession else { return }
-        let id = UUID()
-        cleanupSession.pending.withLock { $0[id] = CleanupRequest(element: key) }
-        enqueueRemoval(id, session: cleanupSession)
-    }
-
-    private func retryPendingRemovals() {
-        guard let cleanupSession else { return }
-        let retries = cleanupSession.pending.withLock { pending in
-            let ids = Array(pending.lazy.filter { !$0.value.queued }.prefix(4)).map(\.key)
-            for id in ids {
-                pending[id]?.queued = true
-                pending[id]?.retriesRemaining -= 1
-            }
-            return ids
-        }
-        for id in retries { enqueueRemoval(id, session: cleanupSession) }
-    }
-
-    private func enqueueRemoval(_ id: UUID, session cleanupSession: CleanupSession) {
-        queue.async { [weak cleanupSession] in
-            guard let cleanupSession, !cleanupSession.cancellation.isCancelled,
-                  var request = cleanupSession.pending.withLock({ $0[id] }) else { return }
-            var failed: [WindowSubscriptionItem] = []
-            for item in request.items {
-                guard !cleanupSession.cancellation.isCancelled,
-                      cleanupSession.pending.withLock({ $0[id] != nil }) else { return }
-                let result = cleanupSession.session.remove(item.notificationName, element: request.element)
-                if result == .cannotComplete || result == .failure { failed.append(item) }
-            }
-            cleanupSession.pending.withLock { pending in
-                guard pending[id] != nil else { return }
-                let retryCount = pending.values.lazy.filter { !$0.queued }.prefix(32).count
-                if failed.isEmpty || request.retriesRemaining == 0 || retryCount == 32 {
-                    pending.removeValue(forKey: id)
-                } else {
-                    request.items = failed
-                    request.queued = false
-                    pending[id] = request
-                }
-            }
-        }
+        cleanup?.retire(key)
     }
 
     private struct AttemptResult: Sendable {
@@ -281,7 +302,7 @@ final class AppWindowObserver {
     private func schedule(key: AXElementKey, cgWindowID: CGWindowID, kind: WindowSubscriptionAttemptKind) {
         guard let session else { return }
         if let old = subscriptions.record(for: cgWindowID), old.element != key { retire(old.element) }
-        cleanupSession?.pending.withLock { $0 = $0.filter { $0.value.element != key } }
+        cleanup?.retain(key)
         let begun = subscriptions.beginAttempt(cgWindowID: cgWindowID, element: key, kind: kind, now: clock())
         let registration = RegistrationWork()
         let token = registration.id
@@ -330,36 +351,74 @@ final class AppWindowObserver {
             }
         }
     }
+}
 
-    #if DESKMOTE_TEST
-    var pendingWorkForTesting: [Task<Void, Never>] { work.pendingForTesting }
-    #endif
+private final class WindowSubscriptionCleanup: Sendable {
+    private struct CleanupRequest: Sendable {
+        let element: AXElementKey
+        var items = WindowSubscriptionItem.allCases
+        var retriesRemaining = 2
+        var queued = true
+    }
 
-    fileprivate func handleNotification(element: AXUIElement, notification notifStr: String) {
-        if notifStr == (kAXWindowCreatedNotification as String) {
-            onWindowCreated?(pid, AXElementKey(e: element))
-        } else if notifStr == (kAXFocusedWindowChangedNotification as String)
-                    || notifStr == (kAXMainWindowChangedNotification as String) {
-            onFocusedWindowChanged?(pid)
-        } else if notifStr == (kAXUIElementDestroyedNotification as String) {
-            let key = AXElementKey(e: element)
-            if let hit = subscriptions.noteDestroyed(element: key) {
-                if hit.removedInstanceID != nil {
-                    inFlight.removeValue(forKey: key)?.cancellation.cancel()
+    let session: any WindowObservationSession
+    private let queue: DispatchQueue
+    private let cancellation = OperationCancellation()
+    private let pending = Mutex<[UUID: CleanupRequest]>([:])
+
+    init(session: any WindowObservationSession, queue: DispatchQueue) {
+        self.session = session
+        self.queue = queue
+    }
+
+    func stop() {
+        cancellation.cancel()
+        pending.withLock { $0.removeAll() }
+    }
+
+    func retain(_ key: AXElementKey) {
+        pending.withLock { $0 = $0.filter { $0.value.element != key } }
+    }
+
+    func retire(_ key: AXElementKey) {
+        let id = UUID()
+        pending.withLock { $0[id] = CleanupRequest(element: key) }
+        enqueueRemoval(id)
+    }
+
+    func retryPendingRemovals() {
+        let retries = pending.withLock { pending in
+            let ids = Array(pending.lazy.filter { !$0.value.queued }.prefix(4)).map(\.key)
+            for id in ids {
+                pending[id]?.queued = true
+                pending[id]?.retriesRemaining -= 1
+            }
+            return ids
+        }
+        for id in retries { enqueueRemoval(id) }
+    }
+
+    private func enqueueRemoval(_ id: UUID) {
+        queue.async { [weak self] in
+            guard let self, !self.cancellation.isCancelled,
+                  var request = self.pending.withLock({ $0[id] }) else { return }
+            var failed: [WindowSubscriptionItem] = []
+            for item in request.items {
+                guard !self.cancellation.isCancelled,
+                      self.pending.withLock({ $0[id] != nil }) else { return }
+                let result = self.session.remove(item.notificationName, element: request.element)
+                if result == .cannotComplete || result == .failure { failed.append(item) }
+            }
+            self.pending.withLock { pending in
+                guard pending[id] != nil else { return }
+                let retryCount = pending.values.lazy.filter { !$0.queued }.prefix(32).count
+                if failed.isEmpty || request.retriesRemaining == 0 || retryCount == 32 {
+                    pending.removeValue(forKey: id)
+                } else {
+                    request.items = failed
+                    request.queued = false
+                    pending[id] = request
                 }
-                if hit.removedInstanceID != nil { onWindowDestroyed?(pid, hit.cgWindowID, element) }
-            }
-        } else if notifStr == (kAXWindowMiniaturizedNotification as String) {
-            if let cgID = subscriptions.cgWindowID(forElement: AXElementKey(e: element)) {
-                onWindowMinimized?(pid, cgID)
-            }
-        } else if notifStr == (kAXWindowDeminiaturizedNotification as String) {
-            if let cgID = subscriptions.cgWindowID(forElement: AXElementKey(e: element)) {
-                onWindowDeminiaturized?(pid, cgID)
-            }
-        } else if notifStr == (kAXTitleChangedNotification as String) {
-            if let cgID = subscriptions.cgWindowID(forElement: AXElementKey(e: element)) {
-                onTitleChanged?(pid, cgID)
             }
         }
     }

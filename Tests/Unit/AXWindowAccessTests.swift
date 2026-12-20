@@ -46,10 +46,24 @@ final class ExternalWindowGeometryTests: XCTestCase {
 }
 
 final class AXWindowReaderResultTests: XCTestCase {
+    func testGeometryWritesPreserveTheOtherCoordinateAndRefuseFullscreenMeasurements() throws {
+        let desktop = BehaviorDesktop()
+        desktop.state.withLock { $0.geometry.afterFrameBatchRead = {} }
+        let element = try XCTUnwrap(desktop.elements[1001])
+        let geometry = AXWindowGeometry(accessibility: desktop)
+
+        XCTAssertEqual(geometry.writeWindowPosition(CGPoint(x: -10, y: 30), to: element), .success)
+        XCTAssertEqual(geometry.heightAdjustmentFrame(of: element), CGRect(x: -10, y: 30, width: 1920, height: 1050))
+        XCTAssertEqual(geometry.writeWindowSize(CGSize(width: 720, height: 510), to: element), .success)
+        XCTAssertEqual(geometry.heightAdjustmentFrame(of: element), CGRect(x: -10, y: 30, width: 720, height: 510))
+        desktop.state.withLock { $0.geometry.fullscreenWindows = [1001] }
+        XCTAssertNil(geometry.heightAdjustmentFrame(of: element))
+    }
+
     func testBooleanAttributesRejectNumericFlags() throws {
         for name in [kAXMinimizedAttribute, kAXModalAttribute] {
             let access = BatchedInventoryFixture(scalarValues: [name: .number])
-            let reader = AXWindowReader(accessibility: access)
+            let reader = AXReadSession(accessibility: access)
             let element = try XCTUnwrap(access.desktop.elements[1001])
             XCTAssertNil(reader.boolAttribute(name as CFString, from: element))
         }
@@ -59,7 +73,7 @@ final class AXWindowReaderResultTests: XCTestCase {
         for key in [kAXMinimizedAttribute, "AXFullScreen"] {
             let access = BatchedInventoryFixture(fieldValues: [key: .zero])
             access.requestGeometry()
-            let reader = AXWindowReader(accessibility: access)
+            let reader = AXWindowGeometry(accessibility: access)
             let element = try XCTUnwrap(access.desktop.elements[1001])
             XCTAssertNil(reader.heightAdjustmentFrame(of: element))
         }
@@ -91,12 +105,12 @@ final class AXWindowReaderResultTests: XCTestCase {
 
     func testAXWindowArraysValidateEveryElementType() throws {
         let element = AXUIElementCreateApplication(-42)
-        XCTAssertEqual(try XCTUnwrap(AXWindowReader.validatedElements([element] as CFArray)).count, 1)
-        XCTAssertNil(AXWindowReader.validatedElements([element, "wrong" as CFString] as CFArray))
-        XCTAssertNil(AXWindowReader.validatedElements("wrong" as CFString))
+        XCTAssertEqual(try XCTUnwrap(AXElementDecoder.validatedElements([element] as CFArray)).count, 1)
+        XCTAssertNil(AXElementDecoder.validatedElements([element, "wrong" as CFString] as CFArray))
+        XCTAssertNil(AXElementDecoder.validatedElements("wrong" as CFString))
         let cancellation = OperationCancellation()
         cancellation.cancel()
-        XCTAssertNil(AXWindowReader.validatedElements([element] as CFArray,
+        XCTAssertNil(AXElementDecoder.validatedElements([element] as CFArray,
             budget: OperationReadBudget(maximumDuration: 1, cancellation: cancellation)))
     }
 
@@ -167,6 +181,52 @@ final class AXWindowReaderResultTests: XCTestCase {
 }
 
 final class PublishedWindowInventoryTests: XCTestCase {
+    func testFinderCreationReturnsOnlyWindowsVerifiedBeforeTheSharedDeadline() throws {
+        let desktop = BehaviorDesktop()
+        let elements = try [CGWindowID(1001), 1002].map { AXElementKey(e: try XCTUnwrap(desktop.elements[$0])) }
+        let clock = Mutex<TimeInterval>(0)
+        let cancellation = OperationCancellation()
+        let budget = OperationReadBudget(maximumDuration: 0.1, cancellation: cancellation, uptime: { clock.withLock { $0 } })
+        desktop.state.withLock {
+            $0.readback.beforeWindowIDRead = { _ in clock.withLock { $0 += 0.06 } }
+        }
+
+        let result = AXWindowReader(accessibility: desktop).withOperationBudget(budget)
+            .finderCreatedWindows(forPID: -41000, elements: elements, messagingTimeout: 0.1, cancellation: cancellation)
+
+        XCTAssertEqual(result.windows.compactMap(\.cgWindowID), [1001])
+        XCTAssertTrue(result.unresolved.isEmpty)
+    }
+
+    func testFinderRecoveryRejectsANumberChangedBetweenAdmissionAndInventory() throws {
+        let desktop = BehaviorDesktop()
+        let element = AXElementKey(e: try XCTUnwrap(desktop.elements[1001]))
+        let hint = AXFinderCreationHint(element: element, identifier: .notRead)
+        var admissions: [CGWindowID] = []
+        let windows = AXWindowReader(accessibility: desktop).recoverFinderCreatedWindows(
+            forPID: -41000, hints: [hint], messagingTimeout: 0.1, cancellation: OperationCancellation()
+        ) { id in
+            admissions.append(id)
+            desktop.state.withLock { $0.readback.nativeWindowIDOverrides[1001] = 1009 }
+            return true
+        }
+
+        XCTAssertEqual(admissions, [1001, 1009])
+        XCTAssertTrue(windows.isEmpty)
+    }
+
+    func testCancellationWhileReadingTheFocusedWindowNumberSuppressesLateFocus() {
+        let desktop = BehaviorDesktop()
+        let cancellation = OperationCancellation()
+        desktop.state.withLock { $0.readback.beforeWindowIDRead = { _ in cancellation.cancel() } }
+
+        let observation = AXWindowReader(accessibility: desktop).focusedWindowRead(
+            forPID: -41000, messagingTimeout: 0.1, cancellation: cancellation)
+
+        XCTAssertEqual(observation.result, .unread(.cannotComplete))
+        XCTAssertNil(observation.windowElement)
+    }
+
     func testInventoryReadsOrdinaryWindowAttributesInOneBatch() throws {
         let access = BatchedInventoryFixture()
         let result = AXWindowReader(accessibility: access).inventoryWindows(forPID: -41000, messagingTimeout: 0.1)
@@ -283,7 +343,7 @@ final class PublishedWindowInventoryTests: XCTestCase {
             let desktop = BehaviorDesktop()
             let gate = BehaviorReadGate(attribute: "owner")
             desktop.state.withLock {
-                $0.beforeOwnerRead = { id in
+                $0.readback.beforeOwnerRead = { id in
                     if id == 1001 { gate.read("owner") }
                 }
             }
@@ -340,7 +400,7 @@ final class PublishedWindowInventoryTests: XCTestCase {
         for (fixture, emptyList) in deniedReads {
             if emptyList {
                 fixture.desktop.state.withLock {
-                    $0.enumeratedWindows[-41000] = []
+                    $0.readback.enumeratedWindows[-41000] = []
                     $0.focused = nil
                 }
             }
@@ -357,7 +417,7 @@ final class PublishedWindowInventoryTests: XCTestCase {
         let reader = AXWindowReader(accessibility: healthy)
         XCTAssertEqual(reader.inventoryWindows(forPID: -41000, messagingTimeout: 0.1).windowsOrEmpty.count, 1)
         healthy.desktop.state.withLock {
-            $0.enumeratedWindows[-41000] = []
+            $0.readback.enumeratedWindows[-41000] = []
             $0.focused = nil
         }
         let confirmedEmpty = reader.inventoryWindows(forPID: -41000, messagingTimeout: 0.1)
@@ -367,7 +427,7 @@ final class PublishedWindowInventoryTests: XCTestCase {
 
     func testFocusedWindowSurvivesAnEmptyPublishedList() {
         let desktop = BehaviorDesktop()
-        desktop.state.withLock { $0.enumeratedWindows[-41000] = [] }
+        desktop.state.withLock { $0.readback.enumeratedWindows[-41000] = [] }
         let result = AXWindowReader(accessibility: desktop).inventoryWindows(forPID: -41000, messagingTimeout: 0.1)
         XCTAssertTrue(result.isSuccess)
         XCTAssertEqual(result.windowsOrEmpty.compactMap(\.cgWindowID), [1001])
@@ -377,9 +437,9 @@ final class PublishedWindowInventoryTests: XCTestCase {
     func testMainWindowSurvivesAnEmptyListWithoutFocus() {
         let desktop = BehaviorDesktop()
         desktop.state.withLock {
-            $0.enumeratedWindows[-41000] = []
+            $0.readback.enumeratedWindows[-41000] = []
             $0.focused = nil
-            $0.publishedMainWindows[-41000] = 1002
+            $0.focus.publishedMainWindows[-41000] = 1002
         }
         let result = AXWindowReader(accessibility: desktop).inventoryWindows(forPID: -41000, messagingTimeout: 0.1)
         XCTAssertEqual(result.windowsOrEmpty.compactMap(\.cgWindowID), [1002])
@@ -389,8 +449,8 @@ final class PublishedWindowInventoryTests: XCTestCase {
     func testListFocusAndMainAreMergedWithoutDuplicateSeats() {
         let desktop = BehaviorDesktop()
         desktop.state.withLock {
-            $0.enumeratedWindows[-41000] = [1002]
-            $0.publishedMainWindows[-41000] = 1002
+            $0.readback.enumeratedWindows[-41000] = [1002]
+            $0.focus.publishedMainWindows[-41000] = 1002
         }
         let result = AXWindowReader(accessibility: desktop).inventoryWindows(forPID: -41000, messagingTimeout: 0.1)
         XCTAssertEqual(result.windowsOrEmpty.compactMap(\.cgWindowID), [1002, 1001])
@@ -399,9 +459,9 @@ final class PublishedWindowInventoryTests: XCTestCase {
     func testAFormerFocusedWindowCannotBeRelabeledWithAnotherOwner() {
         let desktop = BehaviorDesktop()
         desktop.state.withLock {
-            $0.enumeratedWindows[-41000] = []
-            $0.publishedFocusedWindows[-41000] = 2001
-            $0.publishedMainWindows[-41000] = 1002
+            $0.readback.enumeratedWindows[-41000] = []
+            $0.focus.publishedFocusedWindows[-41000] = 2001
+            $0.focus.publishedMainWindows[-41000] = 1002
         }
         let result = AXWindowReader(accessibility: desktop).inventoryWindows(forPID: -41000, messagingTimeout: 0.1)
         XCTAssertEqual(result.windowsOrEmpty.compactMap(\.cgWindowID), [1002])
@@ -425,31 +485,31 @@ final class PublishedWindowInventoryTests: XCTestCase {
         XCTAssertFalse(absent.isFocusedWindow)
         XCTAssertNotNil(absent.focusReadUptime)
 
-        _ = access.desktop.state.withLock { $0.unreadFocusedWindows.insert(-41000) }
+        _ = access.desktop.state.withLock { $0.focus.unreadFocusedWindows.insert(-41000) }
         XCTAssertNil(try snapshot().focusReadUptime)
-        _ = access.desktop.state.withLock { $0.unreadFocusedWindows.remove(-41000) }
+        _ = access.desktop.state.withLock { $0.focus.unreadFocusedWindows.remove(-41000) }
 
         let malformed: [MalformedAXValue] = [.text, .null]
         for value in malformed {
             access.focusedValue.withLock { $0 = value }
             XCTAssertNil(try snapshot().focusReadUptime)
-            XCTAssertNil(reader.focusedWindow(forPID: -41000))
+            XCTAssertNil(AXWindowFocus(session: reader.session).focusedWindow(forPID: -41000))
         }
     }
 
     func testFocusedWindowElementRejectsAnUnreadOrForeignOwner() throws {
         let desktop = BehaviorDesktop()
         let reader = AXWindowReader(accessibility: desktop)
-        XCTAssertEqual(desktop.number(try XCTUnwrap(reader.focusedWindow(forPID: -41000))), 1001)
-        _ = desktop.state.withLock { $0.unreadOwners.insert(1001) }
-        XCTAssertNil(reader.focusedWindow(forPID: -41000))
-        desktop.state.withLock { $0.publishedFocusedWindows[-41000] = 2001 }
-        XCTAssertNil(reader.focusedWindow(forPID: -41000))
+        XCTAssertEqual(desktop.number(try XCTUnwrap(AXWindowFocus(session: reader.session).focusedWindow(forPID: -41000))), 1001)
+        _ = desktop.state.withLock { $0.readback.unreadOwners.insert(1001) }
+        XCTAssertNil(AXWindowFocus(session: reader.session).focusedWindow(forPID: -41000))
+        desktop.state.withLock { $0.focus.publishedFocusedWindows[-41000] = 2001 }
+        XCTAssertNil(AXWindowFocus(session: reader.session).focusedWindow(forPID: -41000))
     }
 
     func testUnreadListDoesNotBecomeASuccessfulPartialInventory() {
         let desktop = BehaviorDesktop()
-        XCTAssertTrue(desktop.state.withLock { $0.unreadInventories.insert(-41000).inserted })
+        XCTAssertTrue(desktop.state.withLock { $0.readback.unreadInventories.insert(-41000).inserted })
         guard case .unread(.cannotComplete) = AXWindowReader(accessibility: desktop)
             .inventoryWindows(forPID: -41000, messagingTimeout: 0.1) else {
             return XCTFail("A focused window must not turn an unanswered inventory into confirmed absence of its siblings")
@@ -459,11 +519,11 @@ final class PublishedWindowInventoryTests: XCTestCase {
     func testExactCaptureSkipsForeignFallbackAndUsesTheOwnedWindow() throws {
         let desktop = BehaviorDesktop()
         desktop.state.withLock {
-            $0.publishedFocusedWindows[-41000] = 2001
-            $0.unreadNativeWindowIDs = [1002, 2001]
-            $0.windowIDAttributes = [1002: 1002, 2001: 1002]
+            $0.focus.publishedFocusedWindows[-41000] = 2001
+            $0.readback.unreadNativeWindowIDs = [1002, 2001]
+            $0.readback.windowIDAttributes = [1002: 1002, 2001: 1002]
         }
-        let handle = try XCTUnwrap(AXWindowReader(accessibility: desktop)
+        let handle = try XCTUnwrap(AXWindowCapture(accessibility: desktop)
             .captureHandle(forPID: -41000, cgWindowID: 1002))
 
         XCTAssertEqual(desktop.number(handle.element), 1002)
@@ -472,13 +532,13 @@ final class PublishedWindowInventoryTests: XCTestCase {
     func testCachedIdentityCanUseTheSameExactAXWindowNumberAsInventory() throws {
         let desktop = BehaviorDesktop()
         desktop.state.withLock {
-            $0.unreadNativeWindowIDs = [1002]
-            $0.windowIDAttributes = [1002: 1002]
+            $0.readback.unreadNativeWindowIDs = [1002]
+            $0.readback.windowIDAttributes = [1002: 1002]
         }
         let reader = AXWindowReader(accessibility: desktop)
-        let handle = try XCTUnwrap(reader.captureHandle(forPID: -41000, cgWindowID: 1002))
-        XCTAssertEqual(reader.matchesCGWindowID(1002, element: handle.element, messagingTimeout: 0.1), true)
-        XCTAssertEqual(reader.matchesCGWindowID(1001, element: handle.element, messagingTimeout: 0.1), false)
+        let handle = try XCTUnwrap(AXWindowCapture(session: reader.session).captureHandle(forPID: -41000, cgWindowID: 1002))
+        XCTAssertEqual(reader.session.matchesCGWindowID(1002, element: handle.element, messagingTimeout: 0.1), true)
+        XCTAssertEqual(reader.session.matchesCGWindowID(1001, element: handle.element, messagingTimeout: 0.1), false)
     }
 }
 
@@ -545,7 +605,7 @@ private final class BatchedInventoryFixture: AccessibilityOperations {
         self.fieldValues = fieldValues
         self.scalarValues = scalarValues
         self.afterBatchRead = afterBatchRead
-        desktop.state.withLock { $0.enumeratedWindows[-41000] = [1001] }
+        desktop.state.withLock { $0.readback.enumeratedWindows[-41000] = [1001] }
     }
 
     func application(_ pid: pid_t) -> AXUIElement { desktop.application(pid) }
@@ -611,7 +671,7 @@ final class ActionExecutionSwitchesTests: XCTestCase {
             bounds: nil,
             element: AXUIElementCreateApplication(42)
         )
-        let handle = AccessibilityWindowActionExecutor.fastHandle(
+        let handle = WindowCommandCapture.fastHandle(
             from: rawHandle,
             target: .init(pid: 42, title: "Project Window", bounds: bounds)
         )

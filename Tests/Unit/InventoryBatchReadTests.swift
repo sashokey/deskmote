@@ -1068,7 +1068,7 @@ final class AppTrackerPeriodicBatchTests: XCTestCase {
         let entered = Mutex(false)
         let timedOut = Mutex(false)
         desktop.state.withLock {
-            $0.beforeRead = { attribute in
+            $0.readback.beforeRead = { attribute in
                 guard attribute == kAXMinimizedAttribute as String else { return }
                 entered.withLock { $0 = true }
                 if gate.wait(timeout: .now() + 5) == .timedOut { timedOut.withLock { $0 = true } }

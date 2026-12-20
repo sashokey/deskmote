@@ -108,10 +108,8 @@ final class TaskbarButtonView: NSButton {
     private var pendingCaption: String?
     private var tracking: NSTrackingArea?
     private var pointer = TaskbarPointerPosition()
-    private var downPointInWindow: CGPoint?
-    private var beganDrag = false
+    private var press = ButtonPress()
     private var hovered = false
-    private var pressed = false
     private var actionTargets: ActionTargets?
 
     override var isFlipped: Bool { true }
@@ -261,21 +259,17 @@ final class TaskbarButtonView: NSButton {
 
     override func mouseDown(with event: NSEvent) {
         guard isEnabled, canInteract() else { return }
-        downPointInWindow = event.locationInWindow
-        beganDrag = false
-        pressed = true
+        press.begin(at: event.locationInWindow)
         highlight(true)
         updateAppearance(animated: true)
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let downPointInWindow else { return }
+        guard let downPointInWindow = press.origin else { return }
         guard canInteract() else { cancelPendingPress(); return }
-        if !beganDrag {
-            let point = event.locationInWindow
-            guard hypot(point.x - downPointInWindow.x, point.y - downPointInWindow.y) >= 4 else { return }
-            beganDrag = true
-            pressed = false
+        let wasDragging = press.isDragging
+        guard press.drag(to: event.locationInWindow) else { return }
+        if !wasDragging {
             highlight(false)
             updateAppearance(animated: true)
             onBeginDrag?(event, downPointInWindow)
@@ -285,22 +279,18 @@ final class TaskbarButtonView: NSButton {
 
     override func mouseUp(with event: NSEvent) {
         guard canInteract() else { cancelPendingPress(); return }
-        let shouldClick = downPointInWindow != nil && !beganDrag && bounds.contains(convert(event.locationInWindow, from: nil))
-        if beganDrag { onEndDrag?(event, false) }
-        downPointInWindow = nil
-        beganDrag = false
-        pressed = false
+        let shouldClick = press.isPressed && bounds.contains(convert(event.locationInWindow, from: nil))
+        if press.isDragging { onEndDrag?(event, false) }
+        press.end()
         highlight(false)
         updateAppearance(animated: true)
         if shouldClick { activateButton() }
     }
 
     func cancelPendingPress() {
-        guard downPointInWindow != nil else { return }
-        if beganDrag { onEndDrag?(nil, true) }
-        downPointInWindow = nil
-        beganDrag = false
-        pressed = false
+        guard press.origin != nil else { return }
+        if press.isDragging { onEndDrag?(nil, true) }
+        press.end()
         highlight(false)
         updateAppearance(animated: true)
     }
@@ -348,7 +338,7 @@ final class TaskbarButtonView: NSButton {
 
     private func updateAppearance(animated: Bool) {
         state = isActiveWindow ? .on : .off
-        let selection = TaskbarButtonSelection(active: isActiveWindow, hovered: hovered, pressed: pressed)
+        let selection = TaskbarButtonSelection(active: isActiveWindow, hovered: hovered, pressed: press.isPressed)
         selection.applyColors(to: selectionView, appearance: effectiveAppearance)
         let duration = animated && !reduceMotion() ? TaskbarMotion.buttonTransition : 0
         let progress: CGFloat = isActiveWindow ? 1 : 0

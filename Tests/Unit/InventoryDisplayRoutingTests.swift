@@ -64,7 +64,8 @@ final class AppTrackerDisplayAttributionTests: XCTestCase {
         let bindings = WindowBindingResolver.resolve(app: app, batch: batch, capture: capture)
         let context = WindowSeatContext(capture: capture, liveIDs: [cgWindow], destroyedIDs: [],
             displayTable: tableAB, observedAt: Date(timeIntervalSince1970: 1), uptime: 1)
-        let plan = WindowSeatPlan(app: app, batch: batch, bindings: bindings, context: context, nextSerial: 10)
+        let tokens = WindowSeatTokens(serial: 10)
+        let plan = WindowSeatPlan(app: app, batch: batch, bindings: bindings, context: context, tokens: tokens)
         XCTAssertEqual(app.windowsByID[cgWindow]?.displayUUID, "A")
         XCTAssertNil(app.windowsByID[cgWindow]?.actionTarget)
         let result = try XCTUnwrap(plan.windows[cgWindow])
@@ -72,7 +73,7 @@ final class AppTrackerDisplayAttributionTests: XCTestCase {
         XCTAssertEqual(result.displayUUID, "B")
         XCTAssertEqual(result.token, "stable")
         XCTAssertEqual(plan.subscriptions.map(\.id), [cgWindow])
-        XCTAssertEqual(plan.nextSerial, 10)
+        XCTAssertEqual(tokens.serial, 10)
     }
 
     func testPollingMovesTheButtonWhileATitleReadIsBlocked() async throws {
@@ -288,7 +289,7 @@ final class AppTrackerDisplayAttributionTests: XCTestCase {
         for task in observer.pendingWorkForTesting { await task.value }
         tracker.rebuildSnapshotForTesting(onScreenCGIDs: [cgWindow])
         XCTAssertEqual(tracker.snapshot.windows[id]?.displayUUID, "A")
-        XCTAssertEqual(observer.subscribedElement(cgWindowID: cgWindow).map { AXElementKey(e: $0.element) }, reader.element)
+        XCTAssertEqual(observer.windows.subscribedElement(cgWindowID: cgWindow).map { AXElementKey(e: $0.element) }, reader.element)
         return PollingFixture(tracker: tracker, observer: observer, reader: reader, receive: try XCTUnwrap(callback.withLock { $0 }),
                                cg: cg, id: id)
     }
@@ -505,7 +506,7 @@ final class AppTrackerDisplayAttributionTests: XCTestCase {
         let a = tableAB.displays[0].cgFrame
         let b = tableAB.displays[1].cgFrame
         func capture(_ frame: CGRect) -> AppTrackerCGWindowSnapshot {
-            .timedCapture {
+            CGWindowCapture.timedCapture {
                 .init(allWindowIDs: [cgWindow], onScreenWindowIDs: [cgWindow],
                       windowIDsByPID: [pid: [cgWindow]], alphaByWindowID: [cgWindow: 1],
                       boundsByWindowID: [cgWindow: frame], parentWindowIDs: [cgWindow: 0])
@@ -1064,7 +1065,7 @@ extension AppTrackerDisplayAttributionTests {
         let fixture = try await makePollingFixture()
         defer { fixture.tracker.stop() }
         fixture.cg.bounds.withLock { $0 = overlap }
-        let initial = AppTrackerCGWindowSnapshot.timedCapture { self.rootFrame(overlap) }
+        let initial = CGWindowCapture.timedCapture { self.rootFrame(overlap) }
         if fixture.tracker.refreshDisplayAttributionFromCGForTesting(cgSnapshot: initial) {
             fixture.tracker.rebuildSnapshotForTesting(onScreenCGIDs: [cgWindow])
         }
@@ -1141,7 +1142,7 @@ extension AppTrackerDisplayAttributionTests {
         await projection.close(target, on: 1)
         XCTAssertEqual(projection.actions.ids.withLock { $0 }, [fixture.id])
 
-        let clear = AppTrackerCGWindowSnapshot.timedCapture { self.rootFrame(self.frameOnAMoved) }
+        let clear = CGWindowCapture.timedCapture { self.rootFrame(self.frameOnAMoved) }
         if fixture.tracker.refreshDisplayAttributionFromCGForTesting(cgSnapshot: clear) {
             fixture.tracker.rebuildSnapshotForTesting(onScreenCGIDs: [cgWindow])
         }
@@ -1157,7 +1158,7 @@ extension AppTrackerDisplayAttributionTests {
         let fixture = try await makePollingFixture(secondOverlapGate: secondRead, overlapVisibility: [false, true])
         defer { secondRead.open(); fixture.tracker.stop() }
         fixture.cg.bounds.withLock { $0 = overlap }
-        let seed = AppTrackerCGWindowSnapshot.timedCapture { self.rootFrame(overlap) }
+        let seed = CGWindowCapture.timedCapture { self.rootFrame(overlap) }
         if fixture.tracker.refreshDisplayAttributionFromCGForTesting(cgSnapshot: seed) {
             fixture.tracker.rebuildSnapshotForTesting(onScreenCGIDs: [cgWindow])
         }
@@ -1285,7 +1286,7 @@ extension AppTrackerDisplayAttributionTests {
         let fixture = try await makePollingFixture()
         defer { fixture.tracker.stop() }
         let target = try XCTUnwrap(fixture.tracker.snapshot.windows[fixture.id]?.actionIdentity)
-        let child = AppTrackerCGWindowSnapshot.timedCapture {
+        let child = CGWindowCapture.timedCapture {
             .init(allWindowIDs: [cgWindow], onScreenWindowIDs: [cgWindow], windowIDsByPID: [pid: [cgWindow]],
                   alphaByWindowID: [:], boundsByWindowID: [cgWindow: frameOnAMoved],
                   parentWindowIDs: [cgWindow: cgWindow + 1])
@@ -1303,7 +1304,7 @@ extension AppTrackerDisplayAttributionTests {
         let fixture = try await makePollingFixture()
         defer { fixture.tracker.stop() }
         let target = try XCTUnwrap(fixture.tracker.snapshot.windows[fixture.id]?.actionIdentity)
-        let stale = AppTrackerCGWindowSnapshot.timedCapture {
+        let stale = CGWindowCapture.timedCapture {
             .init(allWindowIDs: [], onScreenWindowIDs: [], windowIDsByPID: [:], alphaByWindowID: [:])
         }
 
@@ -1324,7 +1325,7 @@ extension AppTrackerDisplayAttributionTests {
         fixture.tracker.subscribeWorkspaceNotifications()
         defer { currentCapture.open(); fixture.tracker.stop() }
         fixture.cg.bounds.withLock { $0 = frame }
-        let seed = AppTrackerCGWindowSnapshot.timedCapture { self.rootFrame(frame) }
+        let seed = CGWindowCapture.timedCapture { self.rootFrame(frame) }
         if fixture.tracker.refreshDisplayAttributionFromCGForTesting(cgSnapshot: seed) {
             fixture.tracker.rebuildSnapshotForTesting(onScreenCGIDs: [cgWindow])
         }
@@ -1335,7 +1336,7 @@ extension AppTrackerDisplayAttributionTests {
         let target = try XCTUnwrap(projection.runtime.snapshot.windows[fixture.id]?.actionIdentity)
         let membershipReads = projection.membershipReads.count.withLock { $0 }
         let fullCaptures = fixture.cg.fullCaptures.withLock { $0 }
-        let repeated = AppTrackerCGWindowSnapshot.timedCapture { self.rootFrame(frame) }
+        let repeated = CGWindowCapture.timedCapture { self.rootFrame(frame) }
         XCTAssertFalse(fixture.tracker.refreshDisplayAttributionFromCGForTesting(cgSnapshot: repeated))
         fixture.reader.title.withLock { $0 = "New title" }
         fixture.receive(fixture.reader.element, kAXTitleChangedNotification)
@@ -1347,7 +1348,7 @@ extension AppTrackerDisplayAttributionTests {
         XCTAssertEqual(fixture.tracker.snapshot.windows[fixture.id]?.displayOverlap, initialProof)
         XCTAssertEqual(projection.buttonIDs, [[], [fixture.id.rawValue]])
 
-        let heldOldFull = AppTrackerCGWindowSnapshot.timedCapture { self.rootFrame(frame) }
+        let heldOldFull = CGWindowCapture.timedCapture { self.rootFrame(frame) }
         currentCapture.arm()
         projection.membershipReads.rightSpace.withLock { $0 = 11 }
         notifications.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
@@ -1428,7 +1429,7 @@ extension AppTrackerDisplayAttributionTests {
         await drainMovementWork(fixture.tracker)
 
         XCTAssertEqual(fixture.tracker.snapshot.windows[fixture.id]?.actionIdentity, current)
-        let subscribed = fixture.observer.subscribedElement(cgWindowID: cgWindow).map { AXElementKey(e: $0.element) }
+        let subscribed = fixture.observer.windows.subscribedElement(cgWindowID: cgWindow).map { AXElementKey(e: $0.element) }
         XCTAssertEqual(subscribed, currentElement)
         XCTAssertFalse(bulk.timedOut)
     }
@@ -1452,7 +1453,7 @@ extension AppTrackerDisplayAttributionTests {
         }
 
         applyTopology(physicalDisplays: 2)
-        let seed = AppTrackerCGWindowSnapshot.timedCapture { self.rootFrame(frame) }
+        let seed = CGWindowCapture.timedCapture { self.rootFrame(frame) }
         if fixture.tracker.refreshDisplayAttributionFromCGForTesting(cgSnapshot: seed) {
             fixture.tracker.rebuildSnapshotForTesting(onScreenCGIDs: [cgWindow])
         }
@@ -1467,7 +1468,7 @@ extension AppTrackerDisplayAttributionTests {
 
         applyTopology(physicalDisplays: 2)
         await drainMovementWork(fixture.tracker)
-        let identical = AppTrackerCGWindowSnapshot.timedCapture { self.rootFrame(frame) }
+        let identical = CGWindowCapture.timedCapture { self.rootFrame(frame) }
         if fixture.tracker.refreshDisplayAttributionFromCGForTesting(cgSnapshot: identical) {
             fixture.tracker.rebuildSnapshotForTesting(onScreenCGIDs: [cgWindow])
         }

@@ -34,6 +34,21 @@ class SwiftPolicyTests(unittest.TestCase):
         path.write_text(contents)
         return path
 
+    def test_apps_requires_exact_shared_view_sources(self) -> None:
+        app = str(self.write("Modules/Apps/View.swift", ""))
+        hierarchy = str(self.write("UI/ViewHierarchy.swift", ""))
+        press = str(self.write("UI/ButtonPress.swift", ""))
+        other = str(self.write("UI/Unrelated.swift", ""))
+        files = [app, hierarchy, press]
+        with unittest.mock.patch.object(policy, "ROOT", self.root.resolve()):
+            for variant in ("full", "no-finder"):
+                with self.subTest(variant=variant):
+                    self.assertFalse(policy.check_membership("DeskMoteApps", files, variant))
+                    self.assertIn("missing source UI/ButtonPress.swift",
+                                  str(policy.check_membership("DeskMoteApps", files[:-1], variant)))
+                    self.assertIn("unexpected source", str(policy.check_membership("DeskMoteApps", files + [other], variant)))
+                    self.assertIn("duplicate Swift input", str(policy.check_membership("DeskMoteApps", files + [press], variant)))
+
     def test_rejects_erasure_but_accepts_existentials(self) -> None:
         source = self.write("NewModule/API.swift", 'func use(_ value: any Error) {}\nlet name = "Any"')
         self.assertFalse(policy.check_sources(self.root))
