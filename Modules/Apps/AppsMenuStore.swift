@@ -127,16 +127,29 @@ final class AppsMenuStore {
     private static let pinsKey = "deskmote.appsMenu.pins"
     private static let catalogModeKey = "deskmote.appsMenu.catalogMode"
     private static let expandedKey = "deskmote.appsMenu.expanded"
-    private static let catalogKey = "deskmote.appsMenu.catalog.v1"
-    private static let maxCatalogCacheBytes = 1_048_576
     private static let concurrentIconReads = 4
 
     private struct StoredCatalog: Codable {
+        private static let key = "deskmote.appsMenu.catalog.v1"
+        private static let maximumBytes = 1_048_576
+
         let directories: [URL]?
         let applications: [AppsMenuApplication]
         let allApplications: [AppsMenuApplication]?
-        var additionalCopies: [AppsMenuCopy]?
-        var indexedCopies: [AppsMenuCopy]?
+        let additionalCopies: [AppsMenuCopy]?
+        let indexedCopies: [AppsMenuCopy]?
+
+        static func load(from defaults: UserDefaults, directories: [URL]?) -> Self? {
+            guard let data = defaults.data(forKey: key), data.count <= maximumBytes,
+                  let catalog = try? JSONDecoder().decode(Self.self, from: data),
+                  catalog.directories == directories else { return nil }
+            return catalog
+        }
+
+        func save(to defaults: UserDefaults) {
+            guard let data = try? JSONEncoder().encode(self), data.count <= Self.maximumBytes else { return }
+            defaults.set(data, forKey: Self.key)
+        }
     }
 
     private struct BundleMetadata {
@@ -251,9 +264,7 @@ final class AppsMenuStore {
         self.readIcon = readIcon ?? { await Self.workspaceIcon(at: $0) }
         self.catalogNow = catalogNow
         applicationIcons.countLimit = 256
-        if let data = defaults.data(forKey: Self.catalogKey), data.count <= Self.maxCatalogCacheBytes,
-           let catalog = try? JSONDecoder().decode(StoredCatalog.self, from: data),
-           catalog.directories == applicationDirectories {
+        if let catalog = StoredCatalog.load(from: defaults, directories: applicationDirectories) {
             let installed = Self.disambiguatedCatalog(catalog.applications) ?? catalog.applications
             if catalogIndex != nil, catalog.allApplications != nil {
                 lastIndexDuplicates = catalog.indexedCopies ?? catalog.additionalCopies ?? []
@@ -369,9 +380,7 @@ final class AppsMenuStore {
                                     allApplications: readIndex == nil ? nil : snapshot.all,
                                     additionalCopies: snapshot.additionalCopies,
                                     indexedCopies: indexedCopies)
-        if let data = try? JSONEncoder().encode(catalog), data.count <= Self.maxCatalogCacheBytes {
-            defaults.set(data, forKey: Self.catalogKey)
-        }
+        catalog.save(to: defaults)
     }
 
     @concurrent
@@ -746,10 +755,11 @@ final class AppsMenuStore {
         }
     }
 
-    func renameFolder(_ id: UUID, to name: String) {
+    @discardableResult
+    func renameFolder(_ id: UUID, to name: String) -> Bool {
         guard Self.nonEmpty(name) != nil,
-              let index = pins.firstIndex(where: { $0.id == id && $0.name != nil }) else { return }
-        updatePins { $0[index].name = name }
+              let index = pins.firstIndex(where: { $0.id == id && $0.name != nil }) else { return false }
+        return updatePins { $0[index].name = name }
     }
 
     func movePin(_ id: UUID, to index: Int, among visibleIDs: [UUID]) {
@@ -793,12 +803,14 @@ final class AppsMenuStore {
         }
     }
 
-    private func updatePins(_ edit: (inout [AppsMenuPin]) -> Void) {
+    @discardableResult
+    private func updatePins(_ edit: (inout [AppsMenuPin]) -> Void) -> Bool {
         var updated = pins
         edit(&updated)
-        guard updated != pins, let data = try? JSONEncoder().encode(updated) else { return }
+        guard updated != pins, let data = try? JSONEncoder().encode(updated) else { return false }
         defaults.set(data, forKey: Self.pinsKey)
         pins = updated
+        return true
     }
 }
 

@@ -4,6 +4,24 @@ import XCTest
 
 @MainActor
 final class AppsMenuStoreTests: XCTestCase {
+    func testFolderRenameReportsOnlyCommittedChanges() throws {
+        let store = makeAppsFixtureStore(applicationDirectories: [])
+        let editor = application("editor")
+        store.pin(editor)
+        let id = try XCTUnwrap(store.pins.first?.id)
+        XCTAssertEqual(store.createFolder(from: id), id)
+        let catalog = AppsCatalogPresentation()
+        catalog.replace(with: .init(installed: [editor], all: [editor], allUnavailable: false))
+        let commands = AppsMenuCommands(factory: TaskbarNativeMenuFactory.actionItem)
+        let items = AppsPinnedItems(store: store, catalog: catalog, commands: commands)
+        items.openFolder(id)
+
+        XCTAssertTrue(items.renameFolder(to: "  Work  "))
+        XCTAssertFalse(items.renameFolder(to: "  Work  "))
+        XCTAssertFalse(items.renameFolder(to: " \n\t "))
+        XCTAssertEqual(store.pins.first?.name, "  Work  ")
+    }
+
     func testNewHigherPriorityCopyCannotReplaceAnExistingPin() async throws {
         let root = TestFileSystem.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

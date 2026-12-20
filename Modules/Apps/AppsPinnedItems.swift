@@ -64,8 +64,7 @@ final class AppsPinnedItems {
 
     func renameFolder(to name: String) -> Bool {
         guard let folder = openFolderTile?.pin, name != displayName(for: folder) else { return false }
-        store.renameFolder(folder.id, to: name)
-        return true
+        return store.renameFolder(folder.id, to: name)
     }
 
     func displayName(for folder: AppsMenuPin) -> String {

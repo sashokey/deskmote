@@ -485,6 +485,10 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
         viewModePreparation?.cancel()
         viewModePreparation = nil
         catalog.replace(with: snapshot)
+        clearCatalogLayout()
+    }
+
+    private func clearCatalogLayout() {
         pinnedContent = nil
         allContents.removeAll()
         allLayouts.removeAll()
@@ -568,10 +572,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
             viewModePreparation?.cancel()
             viewModePreparation = nil
             catalogWidth = width
-            pinnedContent = nil
-            allContents.removeAll()
-            allLayouts.removeAll()
-            allViewport.clear()
+            clearCatalogLayout()
         }
         if query.isEmpty { clearSearchPresentation() }
         if query.isEmpty, alphabetAnchor != nil {
