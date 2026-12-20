@@ -61,7 +61,7 @@ final class FinderP0Tests: XCTestCase {
 
     func testToggleOnHiddenWindowPlansActivate() {
         let id = WindowID(rawValue: "cg-hidden")
-        let planner = LifecycleActionPlanner()
+        let planner = LifecycleActionPlanner(isAppFrontmost: { _ in true })
         let hiddenSnapshot = snapshot(windowID: id, status: .hidden)
 
         XCTAssertEqual(

@@ -1,4 +1,3 @@
-import AppKit
 import Foundation
 
 enum UserIntentAction: String, Hashable, Sendable {
@@ -35,9 +34,7 @@ enum UserIntent: Hashable, Sendable {
 final class LifecycleActionPlanner {
     private let isAppFrontmost: (pid_t) -> Bool
 
-    init(isAppFrontmost: @escaping (pid_t) -> Bool = {
-        NSRunningApplication(processIdentifier: $0)?.isActive == true
-    }) {
+    init(isAppFrontmost: @escaping (pid_t) -> Bool) {
         self.isAppFrontmost = isAppFrontmost
     }
 

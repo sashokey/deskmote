@@ -92,7 +92,7 @@ import Synchronization
                 }
                 return unsafe Unmanaged.passUnretained(event)
             },
-            unsafe Unmanaged.passUnretained(context).toOpaque()
+            Unmanaged.passUnretained(context).toOpaque()
         )
         guard let tap = created else { return .unavailable }
         self.tap = tap

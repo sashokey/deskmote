@@ -3,6 +3,8 @@ import Foundation
 import Synchronization
 
 enum ProcessLiveness {
+    private static var recordSize: Int { unsafe MemoryLayout<kinfo_proc>.stride }
+
     static func isAlive(pid: pid_t) -> Bool {
         guard pid > 0 else { return false }
         return interpret(result: kill(pid, 0), errorCode: errno)
@@ -17,14 +19,14 @@ enum ProcessLiveness {
         guard pid > 0 else { return nil }
         var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
         var info = unsafe kinfo_proc()
-        var size = unsafe MemoryLayout<kinfo_proc>.stride
+        var size = recordSize
         let result = unsafe sysctl(&mib, u_int(mib.count), &info, &size, nil, 0)
         guard result == 0 else { return nil }
         return unsafe startTime(in: info, byteCount: size)
     }
 
     static func startTime(in record: borrowing kinfo_proc, byteCount: Int) -> timeval? {
-        guard unsafe byteCount == MemoryLayout<kinfo_proc>.stride else { return nil }
+        guard byteCount == recordSize else { return nil }
         return unsafe record.kp_proc.p_starttime
     }
 }

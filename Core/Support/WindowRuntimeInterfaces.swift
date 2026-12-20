@@ -34,6 +34,7 @@ protocol WindowInventoryTracking: AnyObject {
     func acceptRestoredWindowFocus(_ focus: WindowFocusConfirmation, target: WindowActionIdentity)
 }
 
+#if DESKMOTE_TEST
 extension WindowInventoryTracking {
     var windowSpaceInvalidations: AnyPublisher<CGWindowID, Never> { Empty().eraseToAnyPublisher() }
     func refreshFrontmostWindow() {}
@@ -42,6 +43,7 @@ extension WindowInventoryTracking {
     func resetOnScreenInventory() {}
     func acceptRestoredWindowFocus(_ focus: WindowFocusConfirmation, target: WindowActionIdentity) {}
 }
+#endif
 
 enum WindowCommandFocus: Equatable, Sendable {
     case focused
@@ -60,6 +62,7 @@ protocol WindowActionExecuting: Sendable {
                                       onHandoffTarget: (@Sendable (WindowID) -> Void)?) -> WindowActionResult
 }
 
+#if DESKMOTE_TEST
 extension WindowActionExecuting {
     func hasNativeFocus(_ record: WindowRecord, cancellation: OperationCancellation) -> WindowCommandFocus {
         !cancellation.isCancelled && record.status == .active ? .focused : .unfocused
@@ -72,3 +75,4 @@ extension WindowActionExecuting {
                                             cancellation: cancellation, onHandoffTarget: onHandoffTarget))
     }
 }
+#endif

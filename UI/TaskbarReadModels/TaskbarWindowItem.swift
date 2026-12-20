@@ -43,7 +43,9 @@ struct StripItem: Hashable {
     let isRecheckingDisplayOverlap: Bool
     var pid: Int32 { actionIdentity.pid }
     var processGeneration: ProcessGeneration? { actionIdentity.processGeneration }
+    #if DESKMOTE_TEST
     var cgWindowID: CGWindowID? { actionIdentity.cgWindowID }
+    #endif
     var actionWindowID: String { actionIdentity.windowID.rawValue }
 
     func representsSameProcess(as other: StripItem) -> Bool {

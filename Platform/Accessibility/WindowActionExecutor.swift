@@ -189,11 +189,6 @@ struct AccessibilityWindowActionExecutor: Sendable {
         let bounds: CGRect?
         fileprivate let element: AXUIElement
         var cgWindowID: CGWindowID? = nil
-
-        static func captured(from window: AXWindowSnapshot) -> Self {
-            Self(pid: window.pid, title: window.title, bounds: window.bounds,
-                 element: window.element, cgWindowID: window.cgWindowID)
-        }
     }
 
     func captureHandleFromCache(
@@ -767,10 +762,12 @@ enum WindowHandleCaptureOutcome<Handle> {
         else { self = .notFound }
     }
 
+    #if DESKMOTE_TEST
     var handle: Handle? {
         if case .found(let handle) = self { return handle }
         return nil
     }
+    #endif
 }
 
 enum WindowHandleCapturePlan {

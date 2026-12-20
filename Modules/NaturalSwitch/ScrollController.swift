@@ -44,7 +44,7 @@ import CoreFoundation
     }
 
     isolated deinit {
-        if let library = unsafe library { unsafe dlclose(library) }
+        _ = unsafe library.map(dlclose)
     }
 
     func isNatural() throws -> Bool {

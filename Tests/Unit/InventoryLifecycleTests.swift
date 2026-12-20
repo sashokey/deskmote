@@ -90,7 +90,9 @@ final class InventoryLifecycleTests: XCTestCase {
     }
 
     private func capturedStandardOutput(_ operation: () -> Void) throws -> String {
-        unsafe fflush(stdout)
+        func flushOutput() { unsafe fflush(stdout) }
+
+        flushOutput()
         let saved = dup(STDOUT_FILENO)
         guard saved >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
         let pipe = Pipe()
@@ -99,7 +101,7 @@ final class InventoryLifecycleTests: XCTestCase {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
         operation()
-        unsafe fflush(stdout)
+        flushOutput()
         dup2(saved, STDOUT_FILENO)
         try pipe.fileHandleForWriting.close()
         return String(decoding: try pipe.fileHandleForReading.readToEnd() ?? Data(), as: UTF8.self)

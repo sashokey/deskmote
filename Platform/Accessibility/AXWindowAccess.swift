@@ -254,6 +254,15 @@ extension AccessibilityOperations {
     }
 }
 
+private func axValue(from value: CFTypeRef) -> AXValue? {
+    guard CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+    return unsafe unsafeDowncast(value, to: AXValue.self)
+}
+
+private func readAXError(_ value: AXValue, into error: inout AXError) -> Bool {
+    unsafe AXValueGetValue(value, .axError, &error)
+}
+
 struct NativeAccessibilityOperations: AccessibilityOperations {
     func application(_ pid: pid_t) -> AXUIElement { AXUIElementCreateApplication(pid) }
     func systemWide() -> AXUIElement? { AXUIElementCreateSystemWide() }
@@ -272,9 +281,10 @@ struct NativeAccessibilityOperations: AccessibilityOperations {
 
     static func batchStatus(_ batch: (AXError, [CFTypeRef]?)) -> AXError {
         guard batch.0 == .success, let values = batch.1 else { return batch.0 }
-        for value in values where CFGetTypeID(value) == AXValueGetTypeID() {
+        for value in values {
+            guard let wrapped = axValue(from: value) else { continue }
             var error = AXError.failure
-            if unsafe AXValueGetValue(unsafeDowncast(value, to: AXValue.self), .axError, &error), error == .apiDisabled {
+            if readAXError(wrapped, into: &error), error == .apiDisabled {
                 return error
             }
         }
@@ -619,10 +629,6 @@ struct AXWindowReader: AppTrackerWindowReading, Sendable {
         return result
     }
 
-    func windows(for app: NSRunningApplication) -> [AXWindowSnapshot] {
-        windows(forPID: app.processIdentifier)
-    }
-
     func windows(forPID pid: pid_t) -> [AXWindowSnapshot] {
         windowReadResult(forPID: pid).windowsOrEmpty
     }
@@ -825,7 +831,7 @@ struct AXWindowReader: AppTrackerWindowReading, Sendable {
             for (attribute, value) in zip(attributes, values) {
                 if CFGetTypeID(value) == CFNullGetTypeID() { continue }
                 var error = AXError.failure
-                if let axValue = axValue(from: value), unsafe AXValueGetValue(axValue, .axError, &error) {
+                if let axValue = axValue(from: value), readAXError(axValue, into: &error) {
                     result[attribute] = (error, nil)
                 } else {
                     result[attribute] = (.success, value)
@@ -1041,15 +1047,6 @@ struct AXWindowReader: AppTrackerWindowReading, Sendable {
         Self.validatedElement(copyAttributeValue(attribute, from: element, maxAttempts: maxAttempts))
     }
 
-    func frame(of element: AXUIElement, maxAttempts: Int = 2) -> CGRect? {
-        guard let positionAX = copyAttributeValue(kAXPositionAttribute as CFString, from: element, maxAttempts: maxAttempts),
-              let sizeAX = copyAttributeValue(kAXSizeAttribute as CFString, from: element, maxAttempts: maxAttempts) else {
-            return nil
-        }
-
-        return frame(position: positionAX, size: sizeAX)
-    }
-
     private func frame(position positionAX: CFTypeRef, size sizeAX: CFTypeRef?) -> CGRect? {
         guard let sizeAX, let position = axValue(from: positionAX),
               let sizeValueRef = axValue(from: sizeAX) else {
@@ -1089,7 +1086,7 @@ struct AXWindowReader: AppTrackerWindowReading, Sendable {
         if CFGetTypeID(value) == CFBooleanGetTypeID(), let flag = value as? NSNumber { return !flag.boolValue }
         guard let axValue = axValue(from: value) else { return false }
         var error = AXError.failure
-        return unsafe AXValueGetValue(axValue, .axError, &error) && (error == .attributeUnsupported || error == .noValue)
+        return readAXError(axValue, into: &error) && (error == .attributeUnsupported || error == .noValue)
     }
 
     func writeWindowSize(_ size: CGSize, to element: AXUIElement) -> AXError {
@@ -1159,11 +1156,6 @@ struct AXWindowReader: AppTrackerWindowReading, Sendable {
             return nil
         }
         return AXWindowIDBridge.cgWindowID(from: value)
-    }
-
-    private func axValue(from value: CFTypeRef) -> AXValue? {
-        guard CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
-        return unsafe unsafeDowncast(value, to: AXValue.self)
     }
 
     @discardableResult

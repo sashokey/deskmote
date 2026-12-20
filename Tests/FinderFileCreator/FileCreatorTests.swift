@@ -107,6 +107,10 @@ enum FileCreatorTests {
         }
     }
 
+    private static func readFileStatus(_ descriptor: Int32, into status: inout stat) -> Bool {
+        unsafe fstat(descriptor, &status) == 0
+    }
+
     private static func testTextCleanupFailuresRetainCreatedFile() throws {
         for cleanupError in [EIO, EEXIST] {
             try inTemporaryDirectory { directory in
@@ -115,7 +119,7 @@ enum FileCreatorTests {
                 var fileExistedAtCleanup = false
                 let outcome = FileCreator.createTextDocument(in: directory) { descriptor in
                     var info = stat()
-                    let isTextFile = unsafe fstat(descriptor, &info) == 0 && info.st_mode & S_IFMT == S_IFREG
+                    let isTextFile = readFileStatus(descriptor, into: &info) && info.st_mode & S_IFMT == S_IFREG
                     let result = close(descriptor)
                     guard isTextFile else { return result }
                     cleanupCalls += 1
@@ -143,7 +147,7 @@ enum FileCreatorTests {
             var directoryCleanupFailed = false
             let outcome = FileCreator.createTextDocument(in: directory) { descriptor in
                 var info = stat()
-                let isDirectory = unsafe fstat(descriptor, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
+                let isDirectory = readFileStatus(descriptor, into: &info) && info.st_mode & S_IFMT == S_IFDIR
                 let result = close(descriptor)
                 guard result == 0 else { return result }
                 guard isDirectory else {

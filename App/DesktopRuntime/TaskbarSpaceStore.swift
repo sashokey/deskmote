@@ -11,7 +11,9 @@ final class TaskbarSpaceStore: ObservableObject {
 
     private enum LayoutTrigger: String {
         case start
+        #if DESKMOTE_TEST
         case explicitRefresh = "explicit-refresh"
+        #endif
         case activeSpace = "active-space-notification"
         case applicationActivated = "application-activated"
         case windowEvent = "window-event"
@@ -21,7 +23,10 @@ final class TaskbarSpaceStore: ObservableObject {
         var corroboratesLayout: Bool {
             switch self {
             case .start, .activeSpace, .windowInventory: false
-            case .explicitRefresh, .applicationActivated, .windowEvent, .interfaceTopology: true
+            case .applicationActivated, .windowEvent, .interfaceTopology: true
+            #if DESKMOTE_TEST
+            case .explicitRefresh: true
+            #endif
             }
         }
     }
@@ -198,12 +203,14 @@ final class TaskbarSpaceStore: ObservableObject {
         if !activeLayouts.isEmpty { activeLayouts = [:] }
     }
 
+    #if DESKMOTE_TEST
     func refresh() {
         guard isRunning else { return }
         membershipRevision &+= 1
         requestLayout(source: .explicitRefresh)
         if readLayouts != nil { requestMembership(Set(requests.map(\.identity))) }
     }
+    #endif
 
     func heightMembership(for identity: WindowSpaceIdentity, on displayUUID: String) -> HeightFallbackMembership {
         HeightFallbackMembership(confirmed: confirmedDesktopMembership(for: identity, on: displayUUID),

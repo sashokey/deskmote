@@ -32,7 +32,7 @@ private func naturalSwitchRegistryChanged(_ context: UnsafeMutableRawPointer?, _
         static let system = unsafe Self(
             create: { unsafe IONotificationPortCreate(kIOMainPortDefault) },
             getSource: { unsafe IONotificationPortGetRunLoopSource($0)?.takeUnretainedValue() },
-            destroy: unsafe IONotificationPortDestroy,
+            destroy: IONotificationPortDestroy,
             register: { port, kind, callback, context in
                 var iterator: io_iterator_t = 0
                 let status = unsafe IOServiceAddMatchingNotification(
@@ -64,19 +64,16 @@ private func naturalSwitchRegistryChanged(_ context: UnsafeMutableRawPointer?, _
         guard let port = unsafe notifications.create() else {
             throw NaturalSwitchError.registry(kIOReturnNoResources)
         }
-        guard let source = unsafe notifications.getSource(port) else {
+        func releaseUnavailablePort() -> NaturalSwitchError {
             unsafe notifications.destroy(port)
-            throw NaturalSwitchError.registry(kIOReturnNoResources)
+            return .registry(kIOReturnNoResources)
         }
-        guard Self.lastRegistration < UInt.max else {
-            unsafe notifications.destroy(port)
-            throw NaturalSwitchError.registry(kIOReturnNoResources)
-        }
+        guard let source = unsafe notifications.getSource(port) else { throw releaseUnavailablePort() }
+        guard Self.lastRegistration < UInt.max else { throw releaseUnavailablePort() }
         Self.lastRegistration += 1
         let identifier = Self.lastRegistration
         guard let context = unsafe UnsafeMutableRawPointer(bitPattern: identifier) else {
-            unsafe notifications.destroy(port)
-            throw NaturalSwitchError.registry(kIOReturnNoResources)
+            throw releaseUnavailablePort()
         }
         registration = identifier
         Self.receivers[identifier] = { [weak self] iterator in
@@ -106,7 +103,7 @@ private func naturalSwitchRegistryChanged(_ context: UnsafeMutableRawPointer?, _
         iterators.forEach(notifications.release)
         iterators.removeAll()
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
-        if let port = unsafe port { unsafe notifications.destroy(port) }
+        unsafe port.map(notifications.destroy)
         source = nil
         unsafe port = nil
     }
@@ -126,20 +123,22 @@ private func naturalSwitchRegistryChanged(_ context: UnsafeMutableRawPointer?, _
                 throw NaturalSwitchError.registry(propertyStatus)
             }
             for key in [kIOHIDTransportKey, kIOHIDBuiltInKey, kIOHIDVirtualHIDevice] where properties[key] == nil {
-                properties[key] = unsafe IORegistryEntrySearchCFProperty(
-                    service, kIOServicePlane, key as CFString, kCFAllocatorDefault,
-                    UInt32(kIORegistryIterateParents | kIORegistryIterateRecursively)
+                properties[key] = registryProperty(
+                    key, of: service, options: UInt32(kIORegistryIterateParents | kIORegistryIterateRecursively)
                 )
             }
             if properties[kIOHIDPointerAccelerationTypeKey] == nil {
-                properties[kIOHIDPointerAccelerationTypeKey] = unsafe IORegistryEntrySearchCFProperty(
-                    service, kIOServicePlane, kIOHIDPointerAccelerationTypeKey as CFString,
-                    kCFAllocatorDefault, UInt32(kIORegistryIterateRecursively)
+                properties[kIOHIDPointerAccelerationTypeKey] = registryProperty(
+                    kIOHIDPointerAccelerationTypeKey, of: service, options: UInt32(kIORegistryIterateRecursively)
                 )
             }
             devices.append(HIDDevice(properties: properties))
         }
         return devices
+    }
+
+    private func registryProperty(_ key: String, of service: io_service_t, options: UInt32) -> CFTypeRef? {
+        unsafe IORegistryEntrySearchCFProperty(service, kIOServicePlane, key as CFString, kCFAllocatorDefault, options)
     }
 
     private func registryChanged(_ iterator: io_iterator_t) {

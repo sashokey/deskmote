@@ -13,9 +13,9 @@ struct AppIconStamp: Equatable, Sendable {
 
     static func stamp(atPath path: String) -> AppIconStamp? {
         var bundle = stat()
-        guard unsafe stat(path, &bundle) == 0 else { return nil }
+        guard readFileStatus(path, into: &bundle) else { return nil }
         var infoPlist = stat()
-        let infoPlistExists = unsafe stat(path + "/Contents/Info.plist", &infoPlist) == 0
+        let infoPlistExists = readFileStatus(path + "/Contents/Info.plist", into: &infoPlist)
         return AppIconStamp(
             bundleInode: bundle.st_ino,
             bundleChangeSeconds: bundle.st_ctimespec.tv_sec,
@@ -25,6 +25,10 @@ struct AppIconStamp: Equatable, Sendable {
             infoPlistModificationSeconds: infoPlistExists ? infoPlist.st_mtimespec.tv_sec : 0,
             infoPlistModificationNanoseconds: infoPlistExists ? infoPlist.st_mtimespec.tv_nsec : 0
         )
+    }
+
+    private static func readFileStatus(_ path: @autoclosure () -> String, into status: inout stat) -> Bool {
+        unsafe stat(path(), &status) == 0
     }
 }
 

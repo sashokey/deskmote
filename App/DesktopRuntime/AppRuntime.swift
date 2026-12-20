@@ -127,9 +127,11 @@ final class AppRuntime: ObservableObject {
         return heightFallbackIndex?[key] ?? .unknown
     }
 
+    #if DESKMOTE_TEST
     func toggle(windowID: String) { trigger(.toggle(WindowID(rawValue: windowID))) }
     func activate(windowID: String) { trigger(.activate(WindowID(rawValue: windowID))) }
     func close(windowID: String) { trigger(.close(WindowID(rawValue: windowID))) }
+    #endif
 
     func trigger(_ intent: UserIntent, expected: WindowActionIdentity,
                  projectionInvalidations: AnyPublisher<Void, Never>,

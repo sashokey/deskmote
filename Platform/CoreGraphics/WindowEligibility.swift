@@ -12,11 +12,6 @@ struct DockWindowEligibilityPolicy {
         "com.apple.controlcenter"
     ]
 
-    enum Decision: Equatable {
-        case keep
-        case filter
-    }
-
     enum Verdict: String, Equatable, CaseIterable {
         case eligible, selfApp, transparent, invalidGeometry
         case systemSurfaceBundle, systemSurfaceAppName, systemSurfaceExtension
@@ -37,9 +32,16 @@ struct DockWindowEligibilityPolicy {
         var allowsUntitledWindow = false
     }
 
+    #if DESKMOTE_TEST
+    enum Decision: Equatable {
+        case keep
+        case filter
+    }
+
     func evaluate(_ candidate: Candidate) -> Decision {
         decisionFromEvidence(candidate) == .eligible ? .keep : .filter
     }
+    #endif
 
     func decisionFromEvidence(_ candidate: Candidate) -> Verdict {
         let verdict = classify(candidate)

@@ -110,11 +110,6 @@ enum ManagedSpaceLayoutReader {
         unsafe unsafeBitCast($0, to: CopySpaces.self)
     }
 
-    static func layout(forDisplayUUID uuid: String) -> SpaceLayoutSnapshot? {
-        guard let layouts = layouts() else { return nil }
-        return layouts[uuid] ?? layouts["Main"]
-    }
-
     static func layouts() -> [String: SpaceLayoutSnapshot]? { try? read().get() }
 
     static func read(majorVersion: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion)
@@ -132,9 +127,11 @@ enum ManagedSpaceLayoutReader {
         }
     }
 
+    #if DESKMOTE_TEST
     static func parse(_ displays: [NSDictionary]) -> [String: SpaceLayoutSnapshot]? {
         try? parseChecked(displays as NSArray).get()
     }
+    #endif
 
     static func parseChecked(_ response: CFTypeRef) -> Result<[String: SpaceLayoutSnapshot], SpaceReadFailure> {
         guard let displays = response as? [NSDictionary] else { return failure(.invalidType, field: "displays") }
