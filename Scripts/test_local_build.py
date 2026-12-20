@@ -220,6 +220,24 @@ class LocalBuildTests(unittest.TestCase):
             self.assertIn(f"DESKMOTE_SOURCE_REVISION={revision}", result.stderr.splitlines())
             self.assertNotIn("MARKETING_VERSION=", result.stderr)
             self.assertNotIn("CURRENT_PROJECT_VERSION=", result.stderr)
+            for status in (" M Core/Window.swift", "M  Scripts/test.sh", "?? Extra.swift"):
+                with self.subTest(status=status):
+                    result = subprocess.run(command, cwd=root, env={**environment, "FIXTURE_STATUS": status},
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn("clean", result.stderr)
+                    self.assertNotIn("DESKMOTE_SOURCE_REVISION=", result.stderr)
+            for failure in ("status", "archive", "changed-head"):
+                with self.subTest(failure=failure):
+                    result = subprocess.run(command, cwd=root, env={**environment, "FIXTURE_GIT_FAILURE": failure},
+                                            capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertNotIn("DESKMOTE_SOURCE_REVISION=", result.stderr)
+            result = subprocess.run(command, cwd=root, env={**environment, "FIXTURE_PINNED_TREE": "YES",
+                                                            "FIXTURE_ORIGINAL_ROOT": str(root.resolve())},
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 42, result.stderr)
+            self.assertIn(f"archived {revision}", result.stderr)
             write_version_config(root, "1.42.3")
             result = subprocess.run(command, cwd=root, env=environment, capture_output=True, text=True)
             self.assertEqual(result.returncode, 2, result.stderr)

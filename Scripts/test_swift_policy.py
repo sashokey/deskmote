@@ -68,19 +68,41 @@ class SwiftPolicyTests(unittest.TestCase):
         self.assertFalse(policy.check_inferred_types(["-module-name", "Probe", str(source)]))
 
     def test_compiler_log_rejects_missing_or_overridden_checks(self) -> None:
-        source = self.write("NewModule/Check.swift", "let value = 42")
+        source = self.write("Modules/Check/Check.swift", "let value = 42")
         files = self.write("Inputs.SwiftFileList", str(source) + "\n")
         invocation = f"builtin-SwiftDriver -- /usr/bin/swiftc -module-name Check @{files} -swift-version 6"
         good = invocation + " -strict-memory-safety -warnings-as-errors " + ADDITIONAL_FLAGS
-        for command in ("", invocation, good + " -strict-concurrency=targeted", good + " -suppress-warnings"):
-            with self.subTest(command=command):
-                log = self.write("build.log", command)
-                self.assertTrue(policy.check_build_log(log, {"Check"}))
-        self.assertFalse(policy.check_build_log(self.write("build.log", good), {"Check"}))
-        self.assertTrue(policy.check_build_log(self.write("build.log", good), {"Check", "Other"}))
+        with unittest.mock.patch.object(policy, "ROOT", self.root.resolve()):
+            self.assertFalse(policy.check_build_log(self.write("build.log", good), {"Check"}))
+            for command, reason in (("", "coverage"), (invocation, "Swift requires"),
+                                    (good + " -strict-concurrency=targeted", "forbidden"),
+                                    (good + " -suppress-warnings", "forbidden")):
+                with self.subTest(command=command):
+                    errors = policy.check_build_log(self.write("build.log", command), {"Check"})
+                    self.assertIn(reason, str(errors))
+                    self.assertNotIn("unexpected source", str(errors))
+            missing_target = policy.check_build_log(self.write("build.log", good), {"Check", "Other"})
+            self.assertEqual(len(missing_target), 1)
+            self.assertEqual(missing_target[0], "Unexpected Swift target coverage: ['Other']")
+
+    def test_driver_rejects_uninspected_response_files_and_options(self) -> None:
+        source = self.write("Modules/Check/Check.swift", "let value = 42")
+        flags = "-swift-version 6 -strict-memory-safety -warnings-as-errors " + ADDITIONAL_FLAGS
+        files = self.write("Check.SwiftFileList", str(source) + "\n")
+        extra = self.write("Additional.rsp", "-suppress-warnings\n")
+        invocation = f"builtin-SwiftDriver -- swiftc -module-name Check {flags} @{files}"
+        with unittest.mock.patch.object(policy, "ROOT", self.root.resolve()):
+            for option in (f"@{extra}", f"-filelist {extra}"):
+                with self.subTest(option=option):
+                    log = self.write("build.log", f"{invocation} {option}")
+                    self.assertIn("uninspected", str(policy.check_build_log(log, {"Check"})))
+            for invalid in ("-suppress-warnings", f"@{extra}"):
+                with self.subTest(invalid=invalid):
+                    files.write_text(f"{source}\n{invalid}\n")
+                    self.assertIn("uninspected", str(policy.check_build_log(self.write("build.log", invocation), {"Check"})))
 
     def test_driver_and_auxiliary_commands_must_use_checked_mode(self) -> None:
-        source = self.write("NewModule/Check.swift", "let value = 42")
+        source = self.write("Modules/Check/Check.swift", "let value = 42")
         flags = "-swift-version 6 -strict-memory-safety -warnings-as-errors " + ADDITIONAL_FLAGS
         weakened = [flags.replace(option, "") for option in (
             "-strict-concurrency=complete", "-require-explicit-sendable", "-enforce-exclusivity=checked",
@@ -92,12 +114,12 @@ class SwiftPolicyTests(unittest.TestCase):
             "-enable-upcoming-feature ExistentialAny:migrate", "-Xfrontend -disable-dynamic-actor-isolation",
         ))
         for options in weakened:
-            with self.subTest(options=options):
+            with self.subTest(options=options), unittest.mock.patch.object(policy, "ROOT", self.root.resolve()):
                 command = f"swiftc -module-name Check {options} {source}"
                 self.write("other.sh", command)
                 self.assertTrue(policy.check_scripts(self.root))
                 log = self.write("build.log", "builtin-SwiftDriver -- " + command)
-                self.assertTrue(policy.check_build_log(log, {"Check"}))
+                self.assertRegex(str(policy.check_build_log(log, {"Check"})), "Swift requires|forbidden")
 
     def test_compiler_rejects_implicit_existentials_and_invalid_sendability(self) -> None:
         for code, reason in (
@@ -147,6 +169,41 @@ class SwiftPolicyTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.write(project, original.replace(f"name = {name};", "name = Other;"))
                 self.assertIn(name, str(policy.check_project(self.root)))
+
+    def test_source_membership_is_exact_for_all_variants(self) -> None:
+        extra = self.write("Unrelated.swift", "struct Unrelated {}")
+        for variant in ("base", "full", "no-finder"):
+            for name in sorted(policy.TARGETS):
+                with self.subTest(variant=variant, name=name):
+                    paths = sorted(str(path) for path in policy.expected_sources(name, variant))
+                    self.assertTrue(paths)
+                    self.assertFalse(policy.check_membership(name, paths, variant))
+                    self.assertIn("missing source", str(policy.check_membership(name, paths[1:], variant)))
+                    for other in (str(extra), paths[0]):
+                        self.assertTrue(policy.check_membership(name, paths + [other], variant))
+
+    def test_only_the_app_can_use_the_generated_asset_source_from_its_own_build(self) -> None:
+        source = self.write("App/Entry.swift", "struct Entry {}")
+        log = self.root / "xcodebuild.log"
+        flags = "-swift-version 6 -strict-memory-safety -warnings-as-errors " + ADDITIONAL_FLAGS
+        prefix = "Build/Intermediates.noindex/DeskMote.build"
+        suffix = "DeskMote.build/DerivedSources/GeneratedAssetSymbols.swift"
+
+        def verify(target: str, generated: Path, directory: str) -> list[str]:
+            listing = self.write(f"{directory}/{target}.build/Objects-normal/arm64/{target}.SwiftFileList",
+                                 f"{source}\n{generated}\n")
+            log.write_text(f"builtin-SwiftDriver -- swiftc -module-name {target} {flags} @{listing}")
+            return policy.check_build_log(log, {target})
+
+        with unittest.mock.patch.object(policy, "ROOT", self.root.resolve()):
+            for directory in (f"{prefix}/Debug", f"DerivedData/{prefix}/Release"):
+                asset = self.write(f"{directory}/{suffix}", "struct Generated {}")
+                self.assertFalse(verify("DeskMote", asset, directory))
+                self.assertTrue(verify("DeskMoteTests", asset, directory))
+                self.assertTrue(verify("DeskMote", asset, f"{prefix}/Release"))
+            for path in ("GeneratedAssetSymbols.swift", f"{prefix}/Debug/Other.build/DerivedSources/GeneratedAssetSymbols.swift",
+                         f"{prefix}/Debug/DeskMote.build/DerivedSources/Other.swift"):
+                self.assertTrue(verify("DeskMote", self.write(path, "struct Other {}"), f"{prefix}/Debug"))
 
     def test_missing_apps_suite_blocks_a_full_or_no_finder_build(self) -> None:
         files = [str(path) for path in (ROOT / "Tests").rglob("*.swift") if path.name != "AppsMenuViewTests.swift"]

@@ -259,6 +259,11 @@ def check_inferred_types(arguments: Sequence[str]) -> list[str]:
 
 def inspection_arguments(flags: list[str]) -> list[str]:
     arguments: list[str] = []
+    for flag in flags:
+        if flag.startswith("@") and not flag.endswith(".SwiftFileList"):
+            raise ValueError(f"uninspected Swift response file {flag}")
+        if flag == "-filelist" or flag.startswith("-filelist="):
+            raise ValueError(f"uninspected Swift input option {flag}")
     tokens = iter(flags)
     for token in tokens:
         if token in {"-module-name", "-sdk", "-target", "-I", "-F", "-Isystem", "-plugin-path",
@@ -269,7 +274,10 @@ def inspection_arguments(flags: list[str]) -> list[str]:
         elif token in {"-enable-testing", "-parse-as-library"} or token.startswith("-D"):
             arguments.append(token)
         elif token.startswith("@") and token.endswith(".SwiftFileList"):
-            arguments.extend(Path(token[1:]).read_text().splitlines())
+            sources = Path(token[1:]).read_text().splitlines()
+            if not all(path.endswith(".swift") and Path(path).is_absolute() for path in sources):
+                raise ValueError(f"uninspected entry in {token}")
+            arguments.extend(sources)
         elif token.endswith(".swift"):
             arguments.append(token)
     return arguments
@@ -298,10 +306,30 @@ def expected_sources(name: str, variant: str) -> set[Path]:
     return set((ROOT / "Modules" / name).rglob("*.swift"))
 
 
-def check_membership(name: str, arguments: list[str], variant: str) -> list[str]:
-    inputs = {Path(arg).resolve() for arg in arguments if arg.endswith(".swift")}
-    missing = expected_sources(name, variant) - inputs
-    return [f"{name}: missing source {path.relative_to(ROOT)}" for path in sorted(missing)]
+def generated_asset_source(log: Path, flags: list[str]) -> Path | None:
+    lists = [Path(flag[1:]).resolve() for flag in flags if flag.startswith("@") and flag.endswith(".SwiftFileList")]
+    if len(lists) != 1:
+        return None
+    directory = log.parent.resolve()
+    for root, mode in ((directory, "Debug"), (directory, "Release"), (directory / "DerivedData", "Release")):
+        target = root / "Build/Intermediates.noindex/DeskMote.build" / mode / "DeskMote.build"
+        if lists[0] == target / "Objects-normal/arm64/DeskMote.SwiftFileList":
+            return target / "DerivedSources/GeneratedAssetSymbols.swift"
+    return None
+
+
+def check_membership(name: str, arguments: list[str], variant: str, generated: Path | None = None) -> list[str]:
+    files = [Path(arg).resolve() for arg in arguments if arg.endswith(".swift")]
+    inputs = set(files)
+    expected = expected_sources(name, variant)
+    extra = inputs - expected
+    if name == "DeskMote" and generated is not None:
+        extra.discard(generated)
+    errors = [f"{name}: missing source {path.relative_to(ROOT)}" for path in sorted(expected - inputs)]
+    errors.extend(f"{name}: unexpected source {path}" for path in sorted(extra))
+    if len(files) != len(inputs):
+        errors.append(f"{name}: duplicate Swift input")
+    return errors
 
 
 def check_build_log(log: Path, expected: set[str], variant: str = "full") -> list[str]:
@@ -318,8 +346,12 @@ def check_build_log(log: Path, expected: set[str], variant: str = "full") -> lis
         errors.extend(check_flags(" ".join(flags), name))
         errors.extend(missing_flags(flags, DRIVER_FLAGS, name))
         if not errors:
-            arguments = inspection_arguments(flags)
-            errors.extend(check_membership(name, arguments, variant))
+            try:
+                arguments = inspection_arguments(flags)
+            except ValueError as error:
+                errors.append(f"{name}: {error}")
+                continue
+            errors.extend(check_membership(name, arguments, variant, generated_asset_source(log, flags)))
             if not errors:
                 errors.extend(check_inferred_types(arguments))
     if seen != expected:

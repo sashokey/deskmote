@@ -32,10 +32,29 @@ if [[ "$(<Version.xcconfig)" != "${committed_config}" ]]; then
   printf 'Version.xcconfig must match the source commit.\n' >&2
   exit 2
 fi
+changes="$(set -e; git status --porcelain=v1 --untracked-files=all)"
+if [[ -n "${changes}" ]]; then
+  printf 'Release builds require a clean source tree.\n' >&2
+  exit 2
+fi
 
 build_dir="${DESKMOTE_BUILD_DIR:-${root}/build}"
 mkdir -p "${build_dir}"
+build_dir="$(cd "${build_dir}" && pwd -P)"
 output="$(mktemp -d "${build_dir}/${variant}.XXXXXXXX")"
+sources="${output}/Sources"
+mkdir "${sources}"
+git archive --format=tar "${revision}" | tar -xf - -C "${sources}"
+current_revision="$(set -e; git rev-parse --verify HEAD)"
+if [[ "${current_revision}" != "${revision}" ]]; then
+  printf 'Source revision changed while preparing release inputs.\n' >&2
+  exit 2
+fi
+
+tools="${DESKMOTE_TOOLS:-${root}/.build/checks}"
+if [[ "${tools}" != /* ]]; then tools="${root}/${tools}"; fi
+export DESKMOTE_TOOLS="${tools}"
+cd "${sources}"
 xcodebuild build \
   -project DeskMote.xcodeproj \
   -scheme DeskMote \
