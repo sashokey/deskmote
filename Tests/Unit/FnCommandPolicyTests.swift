@@ -38,6 +38,13 @@ final class FnCommandPolicyTests: XCTestCase {
         }
     }
 
+    func testPreservesDictationKeyOnF5() {
+        var policy = FnCommandPolicy()
+        let dictationKeyCode = 0xB0
+        let flags: CGEventFlags = [.maskSecondaryFn, .maskNonCoalesced]
+        assertKeyEdges(&policy, code: dictationKeyCode, input: flags, expected: flags)
+    }
+
     func testStandaloneFnPreservesModifierEvents() {
         var policy = FnCommandPolicy()
         let press = modifier(&policy, kVK_Function, .maskSecondaryFn)
