@@ -94,6 +94,8 @@ def check_bundle(app: Path, variant: str, version: str, source: str) -> None:
 
     plugins = app / "Contents/PlugIns"
     actual_extensions = {entry.name for entry in plugins.iterdir()} if plugins.exists() else set()
+    if FINDER in VARIANTS[variant]:
+        require(FINDER in actual_extensions, f"Missing required extension: Contents/PlugIns/{FINDER}")
     require(actual_extensions == VARIANTS[variant],
             f"Unexpected extensions in {variant}: {', '.join(sorted(actual_extensions))}")
     info = check_info(app, BUNDLE_ID, "APPL", "DeskMote")
@@ -110,10 +112,12 @@ def check_bundle(app: Path, variant: str, version: str, source: str) -> None:
         require(mapping(extension_info["NSExtension"])["NSExtensionPointIdentifier"] == point,
                 f"Unexpected extension point in {extension}")
         if extension == FINDER:
+            misplaced = app / "Contents/XPCServices" / FINDER_SERVICE
+            require(not misplaced.exists(), f"Misplaced XPC service: {misplaced.relative_to(app)}")
             services = bundle / "Contents/XPCServices"
-            require(services.is_dir() and {entry.name for entry in services.iterdir()} == {FINDER_SERVICE},
-                    "Unexpected Finder XPC services")
             service = services / FINDER_SERVICE
+            require(service.is_dir(), f"Missing nested XPC service: {service.relative_to(app)}")
+            require({entry.name for entry in services.iterdir()} == {FINDER_SERVICE}, "Unexpected Finder XPC services")
             service_info = check_info(service, f"{BUNDLE_ID}.finder-sync.service", "XPC!", "DeskMoteFinderService")
             require(mapping(service_info["XPCService"])["ServiceType"] == "Application", "Unexpected Finder XPC service type")
             check_signature(service, {})

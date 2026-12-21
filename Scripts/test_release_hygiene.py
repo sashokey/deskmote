@@ -3,12 +3,14 @@ from __future__ import annotations
 import os
 import subprocess
 import plistlib
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import check_bundle
+from validated_data import catalog_strings
 from check_release_inputs import check_registrations, FULL, NESTED, VARIANT_TARGETS, audit_symbols, check_source, validate_link_map
 
 
@@ -47,6 +49,20 @@ class ReleaseHygieneTests(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(SystemExit, "Unexpected archive member"):
                         validate_link_map(link, known, {"CommandShift"}, sdk, products)
+
+    def test_finder_objects_stay_with_their_owner(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            sdk = root / "Developer/Platforms/macOS/Developer/SDKs/MacOS.sdk"
+            host = root / "DeskMote.o"
+            finder = root / "FinderSync.o"
+            known = {"DeskMote": {host.name: host}, "DeskMoteFinder": {finder.name: finder}}
+            link = root / "DeskMote-LinkMap-normal-arm64.txt"
+            link.write_text(f"# Object files:\n[  1] {host}\n# Sections:\n")
+            self.assertSetEqual(validate_link_map(link, known, {"DeskMote"}, sdk, root), set[str](["DeskMote"]))
+            link.write_text(f"# Object files:\n[  1] {host}\n[  2] {finder}\n# Sections:\n")
+            with self.assertRaisesRegex(SystemExit, r"Unowned linked object: .*FinderSync\.o"):
+                validate_link_map(link, known, {"DeskMote"}, sdk, root)
 
     def test_archive_contents_must_equal_the_audited_compiler_object(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -201,6 +217,74 @@ class ReleaseHygieneTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             check_bundle.verify_entitlements({"sandbox": 1}, {"sandbox": True})
 
+    def test_full_product_damage(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pristine = self.full_app(root / "reference")
+            self.verify_full_product(pristine)
+            for defect, reason in (
+                ("extension", r"Missing required extension.*DeskMoteFinder\.appex"),
+                ("service", r"Missing nested XPC service.*DeskMoteFinderService\.xpc"),
+                ("location", r"Misplaced XPC service.*Contents/XPCServices/DeskMoteFinderService\.xpc"),
+                ("executable", "Unexpected executable layout.*Resources/ExtraTool"),
+            ):
+                with self.subTest(defect=defect):
+                    app = shutil.copytree(pristine, root / defect / pristine.name)
+                    self.damage_product(app, defect)
+                    with self.assertRaisesRegex(SystemExit, reason):
+                        self.verify_full_product(app)
+
+    def damage_product(self, app: Path, defect: str) -> None:
+        extension = app / "Contents/PlugIns/DeskMoteFinder.appex"
+        service = extension / "Contents/XPCServices/DeskMoteFinderService.xpc"
+        if defect == "extension":
+            shutil.rmtree(extension)
+        elif defect == "service":
+            shutil.rmtree(service)
+        elif defect == "location":
+            folder = app / "Contents/XPCServices"
+            folder.mkdir()
+            service.rename(folder / service.name)
+        elif defect == "executable":
+            (app / "Contents/Resources/ExtraTool").write_bytes(b"\xcf\xfa\xed\xfe")
+        else:
+            self.fail(defect)
+
+    def verify_full_product(self, app: Path) -> None:
+        signed = subprocess.CompletedProcess(["codesign"], 0, stdout="", stderr="Signature=adhoc\n")
+        with patch.object(check_bundle, "run", side_effect=self.mock_binary_read), \
+                patch.object(subprocess, "run", return_value=signed):
+            check_bundle.check_bundle(app, "full", "1.8.1", "a" * 40)
+
+    def full_app(self, root: Path) -> Path:
+        app = self.base_app(root)
+        extension = app / "Contents/PlugIns/DeskMoteFinder.appex"
+        service = extension / "Contents/XPCServices/DeskMoteFinderService.xpc"
+        self.add_nested_product(extension, "finder-sync", NSExtension={
+            "NSExtensionAttributes": {}, "NSExtensionPointIdentifier": "com.apple.FinderSync",
+            "NSExtensionPrincipalClass": "DeskMoteFinder.FinderSync",
+        })
+        self.add_nested_product(service, "finder-sync.service", XPCService={"ServiceType": "Application"})
+        tables: dict[str, dict[str, str]] = {}
+        for key, entries in catalog_strings(ROOT / "Modules/Apps/Resources/Apps.xcstrings").items():
+            for language, value in entries.items():
+                tables.setdefault(language, {})[key] = value
+        for language, values in tables.items():
+            path = app / "Contents/Resources" / f"{language}.lproj/Apps.strings"
+            path.parent.mkdir()
+            path.write_bytes(plistlib.dumps(values))
+        return app
+
+    @staticmethod
+    def add_nested_product(bundle: Path, suffix: str, **registration: object) -> None:
+        executable = bundle / "Contents/MacOS" / bundle.stem
+        executable.parent.mkdir(parents=True)
+        executable.write_bytes(b"\xcf\xfa\xed\xfe")
+        info = {"CFBundleIdentifier": f"io.github.sashokey.deskmote.{suffix}", "CFBundlePackageType": "XPC!",
+                "CFBundleExecutable": bundle.stem, "CFBundleShortVersionString": "1.8.1", "CFBundleVersion": "1.8.1",
+                "LSMinimumSystemVersion": "27.0", **registration}
+        (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+
     def test_bundle_refuses_an_external_url_command_registration(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             app = self.base_app(Path(directory), CFBundleURLTypes=[{"CFBundleURLSchemes": ["deskmote-dev"]}])
@@ -260,6 +344,11 @@ class ReleaseHygieneTests(unittest.TestCase):
 
     @staticmethod
     def mock_binary_read(executable: str, *args: str) -> bytes:
+        if Path(executable).name == "plutil":
+            return Path(args[-1]).read_bytes()
+        if Path(executable).name == "codesign" and "--entitlements" in args and args[-1].endswith(".appex"):
+            entitlements = {"com.apple.security.app-sandbox": True}
+            return plistlib.dumps(entitlements)
         if Path(executable).name == "lipo":
             return b"arm64"
         if Path(executable).name == "otool" and args[0] == "-L":

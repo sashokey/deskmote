@@ -122,6 +122,11 @@ class LocalBuildTests(unittest.TestCase):
                 check_apps_table(app, variant, catalog)
             with self.assertRaisesRegex(SystemExit, "Unexpected Apps"):
                 check_apps_table(app, "base", catalog)
+            english = resources / "en.lproj/Apps.strings"
+            english.write_bytes(plistlib.dumps(dict[str, str]()))
+            with self.subTest(defect="missing key"), self.assertRaisesRegex(SystemExit, "Unexpected Apps translation for en: Pinned"):
+                check_apps_table(app, "full", catalog)
+            english.write_bytes(plistlib.dumps(expected["en"]))
             wrong = {"Pinned": "Pinned"}
             (resources / "ru.lproj/Apps.strings").write_bytes(plistlib.dumps(wrong))
             with self.assertRaisesRegex(SystemExit, "Unexpected Apps translation"):
