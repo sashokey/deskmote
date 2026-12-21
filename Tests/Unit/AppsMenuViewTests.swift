@@ -650,6 +650,7 @@ final class AppsMenuViewTests: XCTestCase {
                 let bubble = try XCTUnwrap(label.parentView)
                 if expected == "1" {
                     XCTAssertEqual(bubble.frame.width, bubble.frame.height)
+                    try assertContinuousBadgeFill(bubble)
                 } else {
                     XCTAssertGreaterThan(bubble.frame.width, bubble.frame.height)
                 }
@@ -665,6 +666,30 @@ final class AppsMenuViewTests: XCTestCase {
             }
         }
         XCTAssertEqual(fixture.clock.starts, 0)
+    }
+
+    private func assertContinuousBadgeFill(_ badge: NSView) throws {
+        let image = try XCTUnwrap(badge.bitmapImageRepForCachingDisplay(in: badge.bounds))
+        badge.cacheDisplay(in: badge.bounds, to: image)
+        let width = image.pixelsWide
+        let height = image.pixelsHigh
+        XCTAssertLessThan(try XCTUnwrap(image.colorAt(x: 0, y: 0)).alphaComponent, 0.05)
+        let inset = width * 3 / 10
+        for x in [inset, width - inset - 1] {
+            var previous: NSColor?
+            for y in (height / 5)..<(height * 4 / 5) {
+                let pixel = try XCTUnwrap(image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+                XCTAssertGreaterThan(pixel.alphaComponent, 0.99)
+                XCTAssertGreaterThan(pixel.redComponent, 0.8)
+                XCTAssertGreaterThan(pixel.redComponent, 2 * max(pixel.greenComponent, pixel.blueComponent))
+                if let previous {
+                    XCTAssertEqual(pixel.redComponent, previous.redComponent, accuracy: 0.04, "Row \(y)")
+                    XCTAssertEqual(pixel.greenComponent, previous.greenComponent, accuracy: 0.04, "Row \(y)")
+                    XCTAssertEqual(pixel.blueComponent, previous.blueComponent, accuracy: 0.04, "Row \(y)")
+                }
+                previous = pixel
+            }
+        }
     }
 
     func testRunningFooterStartsBadgeUpdatesWhenEarlySearchClears() async throws {

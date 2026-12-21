@@ -170,16 +170,14 @@ final class AppsRunningTiles {
 }
 
 private final class AppsRunningBadge: NSView {
-    private static let background = NSGradient(
-        starting: NSColor(srgbRed: 1, green: 0.26, blue: 0.22, alpha: 1),
-        ending: NSColor(srgbRed: 0.91, green: 0.13, blue: 0.09, alpha: 1)
-    )
     private let label: NSTextField
     var text: String { label.stringValue }
 
     init(text: String, iconFrame: CGRect) {
         label = NSTextField(labelWithString: text)
         super.init(frame: .zero)
+        wantsLayer = true
+        clipsToBounds = true
         setAccessibilityElement(false)
         label.setAccessibilityElement(false)
         label.textColor = .white
@@ -202,13 +200,17 @@ private final class AppsRunningBadge: NSView {
         let size = label.fittingSize
         let width = min(icon.width, max(height, ceil(size.width) + padding))
         frame = CGRect(x: icon.maxX - width, y: floor(icon.minY), width: width, height: height)
+        layer?.cornerRadius = height / 2
         label.frame = CGRect(x: 0, y: (height - size.height) / 2, width: width, height: size.height)
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        let radius = bounds.height / 2
-        let capsule = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
-        Self.background?.draw(in: capsule, angle: -90)
+    override func makeBackingLayer() -> CALayer {
+        let gradient = CAGradientLayer()
+        gradient.colors = [
+            NSColor(srgbRed: 0.91, green: 0.13, blue: 0.09, alpha: 1).cgColor,
+            NSColor(srgbRed: 1, green: 0.26, blue: 0.22, alpha: 1).cgColor
+        ]
+        return gradient
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
