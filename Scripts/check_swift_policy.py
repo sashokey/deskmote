@@ -11,6 +11,7 @@ from collections.abc import Iterator, Mapping, Sequence
 
 from check_release_inputs import VARIANT_TARGETS
 from check_static import language
+from module_rules import check_edges, check_inputs, isolated_sources, typecheck_host
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -119,10 +120,10 @@ def configurations(objects: dict[str, dict[str, object]]) -> Iterator[tuple[dict
 
 def check_project(root: Path) -> list[str]:
     objects = project_objects(root)
-    errors = []
-    targets = {string_value(obj["name"]) for obj in objects.values() if obj["isa"] == "PBXNativeTarget"}
-    if targets != TARGETS:
-        errors.append(f"Unexpected project targets: {sorted(targets ^ TARGETS)}")
+    errors = check_edges(objects)
+    if not errors:
+        sources = {name: {str(path.relative_to(ROOT)) for path in expected_sources(name, "full")} for name in TARGETS}
+        errors.extend(check_inputs(objects, sources))
     expected = {(target, mode) for target in TARGETS | {"Project"} for mode in CONFIGURATIONS}
     for owner, config in configurations(objects):
         pair = string_value(owner.get("name", "Project")), string_value(config["name"])
@@ -413,6 +414,10 @@ def inspect_sources() -> list[str]:
             swift = Path(subprocess.check_output(["xcrun", "--find", "swift"], text=True).strip())
             host = str(swift.parents[1] / "lib/swift/host")
             errors.extend(check_inferred_types(["-I", host, "-L", host, str(ROOT / "Scripts/SwiftExceptions.swift")]))
+            if not errors:
+                sdk = Path(subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True).strip())
+                files = isolated_sources(ROOT, expected_sources("DeskMote", "full"))
+                errors.extend(typecheck_host(files, sdk, DRIVER_FLAGS))
         if not errors:
             errors = check_project(ROOT) + check_scripts(ROOT) + check_sources(ROOT)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:

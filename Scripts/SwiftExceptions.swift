@@ -49,6 +49,26 @@ private let reviewed: [String: Set<String>] = [
     ]
 ]
 
+private enum ModuleImports {
+    static let inputAdapter = "App/DesktopRuntime/DeskMoteModules.swift"
+    static let appsAdapter = "App/DesktopRuntime/FullTaskbarAccessories.swift"
+
+    static func permits(_ module: String, in path: String) -> Bool {
+        switch module {
+        case "DeskMoteFinder", "DeskMoteFinderService":
+            false
+        case "DeskMote":
+            path.hasPrefix("Tests/Unit/")
+        case "DeskMoteApps":
+            path == appsAdapter || path.hasPrefix("Tests/Unit/")
+        case "CommandShift", "NaturalSwitch", "FnCommand":
+            path == inputAdapter || path.hasPrefix("Tests/Unit/")
+        default:
+            true
+        }
+    }
+}
+
 private final class ExceptionVisitor: SyntaxVisitor {
     let path: String
     let locations: SourceLocationConverter
@@ -61,6 +81,15 @@ private final class ExceptionVisitor: SyntaxVisitor {
         locations = SourceLocationConverter(fileName: path, tree: tree)
         remaining = reviewed[path, default: []]
         super.init(viewMode: .sourceAccurate)
+    }
+
+    override func visit(_ node: ImportDeclSyntax) -> SyntaxVisitorContinueKind {
+        let module = node.path.first?.name.text.trimmingCharacters(in: CharacterSet(charactersIn: "`")) ?? ""
+        if module.isEmpty || !ModuleImports.permits(module, in: path) {
+            let line = locations.location(for: node.positionAfterSkippingLeadingTrivia).line
+            print("\(path):\(line): forbidden module import \(module)")
+        }
+        return .visitChildren
     }
 
     override func visit(_ token: TokenSyntax) -> SyntaxVisitorContinueKind {
