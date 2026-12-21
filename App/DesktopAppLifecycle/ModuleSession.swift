@@ -61,7 +61,7 @@ final class ApplicationModules {
     private let session: ModuleSession
 
     init(environment: ApplicationEnvironment, desktop: DesktopSession) {
-        let modules = environment.makeModules?() ?? DeskMoteModuleRegistry.production()
+        let modules = environment.makeModules?() ?? []
         let isActive = environment.moduleSessionIsActive
         for toggle in modules {
             toggle.mayStartWithAccessibility = { [weak desktop] in desktop?.hasStarted == true && isActive() }

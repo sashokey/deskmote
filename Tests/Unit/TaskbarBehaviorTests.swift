@@ -2696,6 +2696,89 @@ final class ApplicationBehaviorTests: XCTestCase {
         XCTAssertTrue(predicate(), file: file, line: line)
     }
 
+    func testEmptyRegistryStartsDesktopOnce() async {
+        let notifications = NotificationCenter()
+        var inventoryStarts = 0
+        let fixture = Fixture(trusted: true, startInventory: { inventoryStarts += 1 }, configureEnvironment: { environment, _ in
+            environment.moduleSessionNotifications = notifications
+            environment.moduleSessionIsActive = { true }
+            environment.makeModules = { [] }
+        })
+        defer { fixture.stop() }
+        fixture.launch()
+        await wait { fixture.runtime.snapshot.windows.count == 3 }
+        notifications.post(name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        XCTAssertEqual(inventoryStarts, 1)
+        XCTAssertEqual(fixture.effects.panelCreations, 1)
+    }
+
+    func testOnlySavedInputStarts() async {
+        let notifications = NotificationCenter()
+        var calls: [String] = []
+        let fixture = Fixture(trusted: true, configureEnvironment: { environment, defaults in
+            environment.moduleSessionNotifications = notifications
+            environment.moduleSessionIsActive = { true }
+            defaults.set(true, forKey: "deskmote.module.keyboard")
+            environment.makeModules = {
+                ["pointer", "keyboard"].map { id in
+                    DeskMoteModuleToggle(id: id, title: id, defaults: defaults, start: { _ in
+                        calls.append("start \(id)")
+                        return .running
+                    }, stop: { calls.append("stop \(id)") })
+                }
+            }
+        })
+        fixture.launch()
+        await wait { fixture.effects.panelCreations == 1 }
+        for _ in 0..<2 { notifications.post(name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil) }
+        XCTAssertEqual(calls, ["start keyboard"])
+        fixture.stop()
+        fixture.stop()
+        XCTAssertEqual(calls, ["start keyboard", "stop keyboard"])
+    }
+
+    func testFailedInputDoesNotBlockNextInput() async throws {
+        let cases: [(DeskMoteModuleToggle.StartResult, Int)] = [(.permissionRequired, 1), (.unavailable, 0)]
+        for (failure, expectedRetries) in cases {
+            let notifications = NotificationCenter()
+            var failed: DeskMoteModuleToggle?
+            var next: DeskMoteModuleToggle?
+            var failedStarts = 0
+            var healthyStarts = 0
+            var healthyStops = 0
+            let fixture = Fixture(trusted: true, configureEnvironment: { environment, defaults in
+                environment.moduleSessionNotifications = notifications
+                environment.moduleSessionIsActive = { true }
+                defaults.set(true, forKey: "deskmote.module.first")
+                defaults.set(true, forKey: "deskmote.module.next")
+                let first = DeskMoteModuleToggle(id: "first", title: "First", defaults: defaults,
+                    start: { _ in failedStarts += 1; return failure }, stop: { XCTFail("Unstarted input stopped") })
+                let second = DeskMoteModuleToggle(id: "next", title: "Next", defaults: defaults,
+                    start: { _ in healthyStarts += 1; return .running }, stop: { healthyStops += 1 })
+                failed = first
+                next = second
+                environment.makeModules = { [first, second] }
+            })
+            defer { fixture.stop() }
+            fixture.launch()
+            await wait { fixture.runtime.snapshot.windows.count == 3 }
+            let rejected = try XCTUnwrap(failed)
+            let healthy = try XCTUnwrap(next)
+            XCTAssertEqual(fixture.effects.panelCreations, 1)
+            XCTAssertGreaterThan(failedStarts, 0)
+            let attemptsBeforeActivation = failedStarts
+            notifications.post(name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+            XCTAssertEqual(failedStarts - attemptsBeforeActivation, expectedRetries)
+            XCTAssertFalse(rejected.isRunning)
+            XCTAssertTrue(healthy.isRunning)
+            XCTAssertEqual(healthyStarts, 1)
+            healthy.choose()
+            XCTAssertFalse(healthy.isRunning)
+            XCTAssertEqual(healthyStops, 1)
+            XCTAssertFalse(fixture.defaults.bool(forKey: "deskmote.module.next"))
+        }
+    }
+
     func testInstallationCheckLoadsModulesWithoutStartingTheDesktop() {
         for trusted in [true, false] {
             var titles: [String] = []

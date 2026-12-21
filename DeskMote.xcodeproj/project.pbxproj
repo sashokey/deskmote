@@ -30,6 +30,7 @@
 		D20000000000000000000013   = {isa = PBXBuildFile; fileRef = D10000000000000000000003  ; };
 		D20000000000000000000017   = {isa = PBXBuildFile; fileRef = D10000000000000000000007  ; };
 		A00000000000000000001040   = {isa = PBXBuildFile; fileRef = A00000000000000000000066  ; };
+		B6CF3B24771CBECF3FD04EA9   = {isa = PBXBuildFile; fileRef = 190DC9D9A3316A57A73F651E  ; };
 		101C2D61D21A4134588AF396   = {isa = PBXBuildFile; fileRef = 151738B775E8A0D5B26CC5BF  ; };
 		5A05D5004E3062BA7243B8C6   = {isa = PBXBuildFile; fileRef = A0936B5B47AB8E6D5C6D4065  ; };
 		445E2F45ED5CC9C30F27A602   = {isa = PBXBuildFile; fileRef = 40F88E2CB914B30732FCDCFB  ; };
@@ -314,6 +315,7 @@
 		3D6F8FADD13C415338102877   = {isa = PBXBuildFile; fileRef = A000000000000000000019B1  ; };
 		A5C4F3D3F0682560434054DA   = {isa = PBXBuildFile; fileRef = A000000000000000000000F1  ; };
 		324AB434679B3F4420C12AE4   = {isa = PBXBuildFile; fileRef = A00000000000000000000066  ; };
+		C9E5D83E6476C57760A0DA6B   = {isa = PBXBuildFile; fileRef = 190DC9D9A3316A57A73F651E  ; };
 		509F8BF99750EAF056755C1D   = {isa = PBXBuildFile; fileRef = 151738B775E8A0D5B26CC5BF  ; };
 		1896B146F54EE3F48F723B1E   = {isa = PBXBuildFile; fileRef = A0936B5B47AB8E6D5C6D4065  ; };
 		04C0039540F49184BBBD7926   = {isa = PBXBuildFile; fileRef = 40F88E2CB914B30732FCDCFB  ; };
@@ -386,7 +388,9 @@
 		FC0D00000000000000000008 = {isa = PBXBuildFile; fileRef = FC0D00000000000000000013; };
 		CD7BB4E0499BAF7DB80730FA = {isa = PBXBuildFile; fileRef = FEC41A171F2D24815F8B1F51; settings = {ATTRIBUTES = (RemoveHeadersOnCopy,); };};
 		FA2847D2380B01C51F7100AA = {isa = PBXBuildFile; fileRef = 5CCC06B77EF66D2376E00AFA; };
+		718D7C2081B7639D0DC12E63 = {isa = PBXBuildFile; fileRef = 64AB72E3F90FFE80C9ADF38E; };
 		1BA9782C14658F9B7F8C27E4 = {isa = PBXBuildFile; fileRef = 5CCC06B77EF66D2376E00AFA; };
+		38349C97E0B5053A7D869FAD = {isa = PBXBuildFile; fileRef = 64AB72E3F90FFE80C9ADF38E; };
 		302418196D8EDBCC88B22E9A = {isa = PBXBuildFile; fileRef = 47377F586B101D6C48A77E87; };
 		C0EED34FCB04A4D9EFA1D036 = {isa = PBXBuildFile; fileRef = C71A3DA444F7E2DC08E59AAB; };
 		227209AF4022F7F3CD6F2A10 = {isa = PBXBuildFile; fileRef = 14F2B782F3A4831912F28010; };
@@ -543,6 +547,7 @@
 		A00000000000000000000C00   = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelHostTests.swift; sourceTree = "<group>"; };
 		A0000000000000000000ACC0   = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskbarPanelGeometryTests.swift; sourceTree = "<group>"; };
 		A00000000000000000000066   = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+		190DC9D9A3316A57A73F651E   = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApplicationEnvironment.swift; sourceTree = "<group>"; };
 		151738B775E8A0D5B26CC5BF   = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApplicationStartup.swift; sourceTree = "<group>"; };
 		A0936B5B47AB8E6D5C6D4065   = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModuleSession.swift; sourceTree = "<group>"; };
 		40F88E2CB914B30732FCDCFB   = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionGuideWindow.swift; sourceTree = "<group>"; };
@@ -732,6 +737,7 @@
 		F100C0000000000000000012 = {isa = PBXFileReference; explicitFileType = "wrapper.xpc-service"; includeInIndex = 0; path = "DeskMoteFinderService.xpc"; sourceTree = BUILT_PRODUCTS_DIR;};
 		F100C0000000000000000013 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "Service-Info.plist"; path = "Extensions/FinderFileCreator/Service-Info.plist"; sourceTree = SOURCE_ROOT;};
 		5CCC06B77EF66D2376E00AFA = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DeskMoteModules.swift"; path = "App/DesktopRuntime/DeskMoteModules.swift"; sourceTree = SOURCE_ROOT;};
+		64AB72E3F90FFE80C9ADF38E = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ModuleControls.swift"; path = "App/DesktopRuntime/ModuleControls.swift"; sourceTree = SOURCE_ROOT;};
 		47377F586B101D6C48A77E87 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CommandShiftAlertsTests.swift"; path = "Tests/Unit/CommandShiftAlertsTests.swift"; sourceTree = SOURCE_ROOT;};
 		C71A3DA444F7E2DC08E59AAB = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CommandShiftInputSourceCycleTests.swift"; path = "Tests/Unit/CommandShiftInputSourceCycleTests.swift"; sourceTree = SOURCE_ROOT;};
 		14F2B782F3A4831912F28010 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CommandShiftKeyboardMonitorTests.swift"; path = "Tests/Unit/CommandShiftKeyboardMonitorTests.swift"; sourceTree = SOURCE_ROOT;};
@@ -888,6 +894,7 @@
 				E9000000000000000000002D  ,
 				A00000000000000000000001  ,
 				A00000000000000000000066  ,
+				190DC9D9A3316A57A73F651E  ,
 				151738B775E8A0D5B26CC5BF  ,
 				A0936B5B47AB8E6D5C6D4065  ,
 				40F88E2CB914B30732FCDCFB  ,
@@ -910,6 +917,7 @@
 			children = (
 
 				5CCC06B77EF66D2376E00AFA,
+				64AB72E3F90FFE80C9ADF38E,
 				63BC9803AA93A08F173B96D2  ,
 				00CA80E0636DB56463BD2EB3  ,
 				6E1FE66353D7C0449746CD6D  ,
@@ -1499,6 +1507,7 @@
 				AF9900000000000000000025,
 				AF9900000000000000000027,
 				FA2847D2380B01C51F7100AA,
+				718D7C2081B7639D0DC12E63,
 
 				1784BD54159BE4E96DFC0B9C  ,
 				45EF0B1EEFA3151E1C731F65  ,
@@ -1544,6 +1553,7 @@
 				E90000000000000000001006  ,
 					A00000000000000000001001  ,
 					A00000000000000000001040  ,
+					B6CF3B24771CBECF3FD04EA9  ,
 					101C2D61D21A4134588AF396  ,
 					5A05D5004E3062BA7243B8C6  ,
 					445E2F45ED5CC9C30F27A602  ,
@@ -1655,6 +1665,7 @@
 				AF9900000000000000000029,
 				AF990000000000000000002A,
 				1BA9782C14658F9B7F8C27E4,
+				38349C97E0B5053A7D869FAD,
 				302418196D8EDBCC88B22E9A,
 				C0EED34FCB04A4D9EFA1D036,
 				227209AF4022F7F3CD6F2A10,
@@ -1702,6 +1713,7 @@
 				F1A270000000000000000013  ,
 				A64C3AFE2E1B4F498F554E08  ,
 				324AB434679B3F4420C12AE4  ,
+				C9E5D83E6476C57760A0DA6B  ,
 				509F8BF99750EAF056755C1D  ,
 				1896B146F54EE3F48F723B1E  ,
 				04C0039540F49184BBBD7926  ,

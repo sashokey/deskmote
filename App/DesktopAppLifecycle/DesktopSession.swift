@@ -27,7 +27,6 @@ final class DesktopSession {
         onReady()
         runtime.start()
         let coordinator = makePanels(runtime, stripOrderStore, displayTopologyStore)
-        coordinator.leadingSlotFactory = DeskMoteModuleRegistry.makeLeadingSlotFactory()
         panelCoordinator = coordinator
         coordinator.windowAdjustmentAllowed = canAdjust
         coordinator.onSpaceCompatibilityFailure = { [weak notice] code, details in

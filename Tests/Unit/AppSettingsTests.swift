@@ -421,6 +421,41 @@ final class StatusMenuControllerTests: XCTestCase {
         toggle.stop()
     }
 
+    func testStopDuringPermissionRetry() async throws {
+        let domain = "DeskMote.Retry.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let key = "deskmote.module.access"
+        defaults.set(true, forKey: key)
+        var retryPrompts: [Bool] = []
+        var retry: CheckedContinuation<DeskMoteModuleToggle.StartResult, Never>?
+        var stops = 0
+        var completed = false
+        let toggle = DeskMoteModuleToggle(id: "access", title: "Access", defaults: defaults,
+            startAction: .deferred { prompt in
+                retryPrompts.append(prompt)
+                if retryPrompts.count == 1 { return .permissionRequired }
+                let result = await withCheckedContinuation { retry = $0 }
+                completed = true
+                return result
+            }, stop: { stops += 1 })
+        toggle.restore()
+        let deadline = ContinuousClock.now + .seconds(2)
+        while retryPrompts.isEmpty && .now < deadline { await Task.yield() }
+        XCTAssertEqual(retryPrompts, [false])
+        toggle.retryWaiting()
+        while retry == nil && .now < deadline { await Task.yield() }
+        let pending = try XCTUnwrap(retry)
+        XCTAssertEqual(retryPrompts, [false, false])
+        toggle.choose()
+        pending.resume(returning: .running)
+        while !completed && .now < deadline { await Task.yield() }
+        XCTAssertTrue(completed)
+        XCTAssertEqual(stops, 1)
+        XCTAssertFalse(toggle.isRunning)
+        XCTAssertEqual(defaults.object(forKey: key) as? Bool, false)
+    }
+
     func testCancellingDeferredStartupInvalidatesOnlyTheOldAttempt() async throws {
         let suite = "DeskMote.DeferredStartup.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
