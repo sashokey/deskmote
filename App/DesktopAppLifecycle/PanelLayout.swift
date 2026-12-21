@@ -70,9 +70,11 @@ extension PanelCoordinator {
         dockContentHost?.layoutContent()
     }
 
-    func screenParametersChanged() {
+    func screenParametersChanged(displaySetChanged: Bool) {
         guard !presentation.isSuspendedForPermissionLoss else { return }
-        taskbarView?.taskbarContent.prepareForHiding()
+        if !displaySetChanged || !panelsAreVisible || taskbarView?.taskbarContent.isLeadingSlotPresented != true {
+            taskbarView?.taskbarContent.prepareForHiding()
+        }
         relayout()
         presentation.applyPanelVisibility()
     }

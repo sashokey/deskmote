@@ -426,7 +426,6 @@ final class AppsMenuViewTests: XCTestCase {
         XCTAssertEqual(running.activateRequests, 1)
     }
 
-    #if DESKMOTE_APPS_TEST_HOOKS
     func testRetiredOrReboundButtonCannotOpenReplacement() async throws {
         var opened: [URL] = []
         let fixture = try makeCatalog(names: ["Anchor", "After Reopen"], openApplication: { url, _ in opened.append(url) })
@@ -460,7 +459,6 @@ final class AppsMenuViewTests: XCTestCase {
         XCTAssertEqual(dismissals, 1)
     }
 
-    #endif
 
     func testRetainedAccessibilityElementCannotLaunchInReopenedMenu() async throws {
         var opened: [URL] = []
@@ -2010,7 +2008,6 @@ final class AppsMenuViewTests: XCTestCase {
         XCTAssertTrue(row === allRow)
     }
 
-    #if DESKMOTE_APPS_TEST_HOOKS
     func testAllModesPrepareBeforeTheFirstSwitch() async throws {
         let names = (0..<180).map { "Test App " + String(("00" + String($0)).suffix(3)) }
         let fixture = try makeCatalog(names: names)
@@ -2028,7 +2025,6 @@ final class AppsMenuViewTests: XCTestCase {
         XCTAssertTrue(button("Test App 000", in: view) === listRow)
         XCTAssertNil(button("Test App 179", in: view))
     }
-    #endif
 
     func testAlphabeticalGeometryRevealsUninstantiatedTarget() throws {
         let apps = (0..<90).map { index in
@@ -2065,7 +2061,6 @@ final class AppsMenuViewTests: XCTestCase {
         }
     }
 
-    #if DESKMOTE_APPS_TEST_HOOKS
     func testListGridSwitchFixtureTiming() async throws {
         let names = (0..<180).map { "Catalog Fixture " + String(("00" + String($0)).suffix(3)) }
         for scale in [1.0, 2.0] as [CGFloat] {
@@ -2103,7 +2098,6 @@ final class AppsMenuViewTests: XCTestCase {
             }
         }
     }
-    #endif
 
     func testListGridKeepsOneAllHostAndBoundsMaterializedRows() async throws {
         let names = (0..<90).map { "Catalog App " + String(("00" + String($0)).suffix(3)) }
@@ -2503,15 +2497,11 @@ final class AppsMenuViewTests: XCTestCase {
         XCTAssertEqual(list.itemTitles, ["Category", "Grid", "List"])
         XCTAssertEqual(list.itemArray.filter { $0.state == .on }.map(\.title), ["List"])
         XCTAssertEqual(list.titleOfSelectedItem, "List")
-        #if DESKMOTE_APPS_TEST_HOOKS
         let before = view.catalogClipReconciliationCount
-        #endif
         try selectMode(.grid, in: list)
         XCTAssertEqual(fixture.store.preferences.catalogMode, .grid)
         XCTAssertEqual(fixture.defaults.string(forKey: "deskmote.appsMenu.catalogMode"), "grid")
-        #if DESKMOTE_APPS_TEST_HOOKS
         XCTAssertEqual(view.catalogClipReconciliationCount - before, 1)
-        #endif
         let grid = try modePopup(in: view)
         XCTAssertEqual(grid.titleOfSelectedItem, "Grid")
         XCTAssertEqual(grid.itemArray.filter { $0.state == .on }.map(\.title), ["Grid"])
@@ -2519,15 +2509,11 @@ final class AppsMenuViewTests: XCTestCase {
         XCTAssertFalse(originalRow === gridTile)
         XCTAssertTrue(gridTile.parentView === host)
 
-        #if DESKMOTE_APPS_TEST_HOOKS
         let beforeSameMode = view.catalogClipReconciliationCount
-        #endif
         try selectMode(.grid, in: grid)
         XCTAssertTrue(try modePopup(in: view) === grid)
         XCTAssertTrue(button("Café Viewer", in: view) === gridTile)
-        #if DESKMOTE_APPS_TEST_HOOKS
         XCTAssertEqual(view.catalogClipReconciliationCount, beforeSameMode)
-        #endif
         let reopened = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
             frame: frame, store: fixture.store) {}
         XCTAssertEqual(try modePopup(in: reopened).titleOfSelectedItem, "Grid")
@@ -2543,16 +2529,12 @@ final class AppsMenuViewTests: XCTestCase {
         try selectMode(.category, in: modePopup(in: view))
         try XCTUnwrap(button("Other", in: view)).performClick(nil)
         XCTAssertNotNil(viewWithIdentifier("category-back", in: view))
-        #if DESKMOTE_APPS_TEST_HOOKS
         let beforeCategory = view.catalogClipReconciliationCount
-        #endif
         try selectMode(.category, in: modePopup(in: view))
         XCTAssertNil(viewWithIdentifier("category-back", in: view))
         XCTAssertNotNil(button("Other", in: view))
         XCTAssertEqual(fixture.store.preferences.catalogMode, .category)
-        #if DESKMOTE_APPS_TEST_HOOKS
         XCTAssertEqual(view.catalogClipReconciliationCount - beforeCategory, 1)
-        #endif
         XCTAssertEqual(fixture.store.pinboard.pins, pins)
         XCTAssertTrue(launched.isEmpty)
     }
@@ -2577,16 +2559,12 @@ final class AppsMenuViewTests: XCTestCase {
         let list = try XCTUnwrap(button("Calculator", in: view))
         XCTAssertNil(original.attachedWindow)
         XCTAssertFalse(original === fresh)
-        #if DESKMOTE_APPS_TEST_HOOKS
         let beforeReplay = view.catalogClipReconciliationCount
-        #endif
         try replayMode(old)
         XCTAssertEqual(fixture.store.preferences.catalogMode, .list)
         XCTAssertEqual(fixture.defaults.string(forKey: "deskmote.appsMenu.catalogMode"), previousPreference)
         XCTAssertTrue(button("Calculator", in: view) === list)
-        #if DESKMOTE_APPS_TEST_HOOKS
         XCTAssertEqual(view.catalogClipReconciliationCount, beforeReplay)
-        #endif
         try selectMode(.grid, in: fresh)
         XCTAssertEqual(fixture.store.preferences.catalogMode, .grid)
         XCTAssertEqual(try modePopup(in: view).titleOfSelectedItem, "Grid")
@@ -2613,9 +2591,7 @@ final class AppsMenuViewTests: XCTestCase {
         view.stopMenuActions()
         panel.contentView = nil
 
-        #if DESKMOTE_APPS_TEST_HOOKS
         let beforeReopen = view.catalogClipReconciliationCount
-        #endif
         view.prepareForPresentation(size: frame.size)
         panel.contentView = view
         let reopened = try modePopup(in: view)
@@ -2624,26 +2600,20 @@ final class AppsMenuViewTests: XCTestCase {
         XCTAssertEqual(reopened.titleOfSelectedItem, "Grid")
         try replayMode(old)
         XCTAssertEqual(fixture.defaults.string(forKey: "deskmote.appsMenu.catalogMode"), "grid")
-        #if DESKMOTE_APPS_TEST_HOOKS
         XCTAssertEqual(view.catalogClipReconciliationCount, beforeReopen)
-        #endif
 
         let beforeFolder = try modeItem(.category, in: reopened)
         try XCTUnwrap(viewWithIdentifier("pin-\(folder)", in: view) as? NSButton).performClick(nil)
         XCTAssertNil(reopened.attachedWindow)
         XCTAssertNil(viewWithIdentifier("mode", in: view))
-        #if DESKMOTE_APPS_TEST_HOOKS
         let beforeFolderClose = view.catalogClipReconciliationCount
-        #endif
         try closeModeTestFolder(in: view, panel: panel)
         let restored = try modePopup(in: view)
         XCTAssertTrue(restored.parentView === header)
         XCTAssertEqual(restored.titleOfSelectedItem, "Grid")
         try replayMode(beforeFolder)
         XCTAssertEqual(fixture.defaults.string(forKey: "deskmote.appsMenu.catalogMode"), "grid")
-        #if DESKMOTE_APPS_TEST_HOOKS
         XCTAssertEqual(view.catalogClipReconciliationCount, beforeFolderClose)
-        #endif
         try selectMode(.list, in: restored)
         XCTAssertEqual(fixture.store.preferences.catalogMode, .list)
         XCTAssertEqual(try modePopup(in: view).titleOfSelectedItem, "List")
@@ -2774,15 +2744,11 @@ final class AppsMenuViewTests: XCTestCase {
         XCTAssertEqual(fixture.store.preferences.catalogMode, .list)
         let fresh = try modePopup(in: view)
         let freshMenu = try XCTUnwrap(fresh.menu)
-        #if DESKMOTE_APPS_TEST_HOOKS
         let beforeCancel = view.catalogClipReconciliationCount
-        #endif
         NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: freshMenu)
         NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: freshMenu)
         XCTAssertEqual(fixture.store.preferences.catalogMode, .list)
-        #if DESKMOTE_APPS_TEST_HOOKS
         XCTAssertEqual(view.catalogClipReconciliationCount, beforeCancel)
-        #endif
         try selectMode(.grid, in: fresh)
         XCTAssertEqual(fixture.store.preferences.catalogMode, .grid)
     }
@@ -2823,7 +2789,6 @@ final class AppsMenuViewTests: XCTestCase {
         return view.subviews.lazy.compactMap { self.viewWithIdentifier(identifier, in: $0) }.first
     }
 
-    #if DESKMOTE_APPS_TEST_HOOKS
     func testModeSwitchReconcilesVisibleCatalogOnlyOnce() async throws {
         let fixture = try makeCatalog(names: (0..<90).map { "Catalog App \($0)" })
         defer { fixture.cleanUp() }
@@ -2852,7 +2817,6 @@ final class AppsMenuViewTests: XCTestCase {
             XCTAssertEqual(view.catalogClipReconciliationCount - before, 1, "\(from) → \(to)")
         }
     }
-    #endif
 
     func testSearchUsesApplicationRowsAndReclaimsFooterSpace() async throws {
         let fixture = try makeCatalog()

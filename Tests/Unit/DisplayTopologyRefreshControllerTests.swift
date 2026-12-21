@@ -1,6 +1,5 @@
 import CoreGraphics
 import XCTest
-@testable import DeskMote
 
 @MainActor
 final class DisplayTopologyRefreshControllerTests: XCTestCase {

@@ -178,7 +178,7 @@ final class AppsMenuStore {
         pinboard.matchesPinnedTarget(app, in: catalogSnapshot)
     }
 
-    #if DEBUG || DESKMOTE_TEST
+    #if DESKMOTE_TEST
     func installedApplications() -> [AppsMenuApplication] {
         AppsCatalogDiscovery.installedApplications(in: applicationDirectories, fileManagerApplication: systemFileManager).listed
     }

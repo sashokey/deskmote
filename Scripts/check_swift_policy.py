@@ -9,9 +9,9 @@ import subprocess
 import sys
 from collections.abc import Iterator, Mapping, Sequence
 
-from check_release_inputs import VARIANT_TARGETS
+from check_release_inputs import PRODUCT_TARGETS
 from check_static import language
-from module_rules import check_edges, check_inputs, isolated_sources, typecheck_host
+from module_rules import TEST_ALIASES, check_edges, check_inputs, isolated_sources, mismatch, module_aliases, typecheck_host
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,9 +23,7 @@ REQUIRED = {
     "SWIFT_STRICT_MEMORY_SAFETY": {"YES"},
     "SWIFT_STRICT_CONCURRENCY": {"complete"},
 }
-VARIANTS = tuple(name.replace("-", "_") for name in VARIANT_TARGETS)
-CONFIGURATIONS = {"Debug", "Release"}
-TARGETS = VARIANT_TARGETS["full"] | {"DeskMoteTests"}
+TARGETS = PRODUCT_TARGETS | {"DeskMoteTests"}
 EXPLICIT_FLAGS = ("-strict-concurrency=complete", "-require-explicit-sendable", "-enforce-exclusivity=checked",
                   "-enable-upcoming-feature", "ExistentialAny")
 DRIVER_FLAGS = ("-swift-version", "6", "-strict-memory-safety", "-warnings-as-errors", *EXPLICIT_FLAGS)
@@ -111,29 +109,43 @@ def check_settings(settings: Mapping[str, object], location: str, require_defaul
 
 
 def configurations(objects: dict[str, dict[str, object]]) -> Iterator[tuple[dict[str, object], dict[str, object]]]:
+    unused = {key for key, entry in objects.items() if entry["isa"] in {"XCConfigurationList", "XCBuildConfiguration"}}
     for owner in objects.values():
-        if owner["isa"] in ("PBXProject", "PBXNativeTarget"):
-            group = objects[string_value(owner["buildConfigurationList"])]
-            for identifier in sequence(group["buildConfigurations"]):
-                yield owner, objects[string_value(identifier)]
+        if owner["isa"] not in ("PBXProject", "PBXNativeTarget"):
+            continue
+        name = owner.get("name", "Project")
+        key = string_value(owner.get("buildConfigurationList"))
+        group = objects.get(key)
+        if key not in unused or group is None or group["isa"] != "XCConfigurationList":
+            raise ValueError(f"{name}: invalid configuration list {key}")
+        unused.remove(key)
+        ids = sequence(group.get("buildConfigurations"))
+        if group.get("defaultConfigurationName") != "Release" or len(ids) != 1:
+            raise ValueError(f"{name}: expected one Release configuration")
+        identity = string_value(ids[0])
+        entry = objects.get(identity)
+        if identity not in unused or entry is None or entry["isa"] != "XCBuildConfiguration":
+            raise ValueError(f"{name}: invalid configuration reference {identity}")
+        unused.remove(identity)
+        if entry.get("name") != "Release":
+            raise ValueError(f"{name}: expected Release configuration")
+        yield owner, entry
+    if unused:
+        raise ValueError(f"Unreferenced configuration objects: {sorted(unused)}")
 
 
 def check_project(root: Path) -> list[str]:
     objects = project_objects(root)
     errors = check_edges(objects)
     if not errors:
-        sources = {name: {str(path.relative_to(ROOT)) for path in expected_sources(name, "full")} for name in TARGETS}
+        sources = {name: {str(path.relative_to(ROOT)) for path in expected_sources(name)} for name in TARGETS}
         errors.extend(check_inputs(objects, sources))
-    expected = {(target, mode) for target in TARGETS | {"Project"} for mode in CONFIGURATIONS}
-    for owner, config in configurations(objects):
-        pair = string_value(owner.get("name", "Project")), string_value(config["name"])
-        if pair not in expected:
-            errors.append(f"Unexpected configuration: {pair}")
-        expected.discard(pair)
-        location = f"{owner.get('name', 'Project')} {config['name']}"
-        errors.extend(check_settings(mapping(config["buildSettings"]), location, owner["isa"] == "PBXProject"))
-    for pair in sorted(expected):
-        errors.append(f"Missing configuration: {pair}")
+    try:
+        for owner, config in configurations(objects):
+            location = f"{owner.get('name', 'Project')} Release"
+            errors.extend(check_settings(mapping(config["buildSettings"]), location, owner["isa"] == "PBXProject"))
+    except ValueError as error:
+        errors.append(f"Invalid configuration: {error}")
     for obj in objects.values():
         if obj["isa"] == "PBXBuildFile":
             errors.extend(check_flags(str(obj.get("settings", {})), "per-file flags"))
@@ -143,33 +155,31 @@ def check_project(root: Path) -> list[str]:
     return errors
 
 
-def check_effective_settings(records: Sequence[Mapping[str, object]], targets: set[str],
-                             configuration: str, variant: str) -> list[str]:
+def check_effective_settings(records: Sequence[Mapping[str, object]], targets: set[str]) -> list[str]:
     errors = []
     seen = set()
     for settings in records:
         target = string_value(settings["TARGET_NAME"])
-        if settings["CONFIGURATION"] != configuration:
-            errors.append(f"{target}: missing configuration {configuration}")
-        if settings.get("DESKMOTE_VARIANT") != variant:
-            errors.append(f"{target} {configuration}: expected DESKMOTE_VARIANT={variant}")
+        if settings.get("CONFIGURATION") != "Release":
+            errors.append(f"{target}: missing configuration Release")
+        if target in seen:
+            errors.append(f"{target}: duplicate resolved settings")
+        if target not in targets:
+            errors.append(f"{target}: unexpected target")
         seen.add(target)
-        errors.extend(check_settings(settings, f"{target} {configuration}", True))
+        errors.extend(check_settings(settings, f"{target} Release", True))
     for target in targets - seen:
-        errors.append(f"{target} {configuration}: no resolved build settings")
+        errors.append(f"{target} Release: no resolved build settings")
     return errors
 
 
 def check_xcode(root: Path) -> list[str]:
-    errors = []
-    for name in sorted(CONFIGURATIONS):
-        command = ["xcodebuild", "-project", "DeskMote.xcodeproj", "-alltargets", "-configuration", name,
-                   "-disableAutomaticPackageResolution", "-skipPackageUpdates", "-showBuildSettings", "-json"]
-        for variant in VARIANTS:
-            output = subprocess.check_output([*command, f"DESKMOTE_VARIANT={variant}"], cwd=root)
-            records = [mapping(mapping(row)["buildSettings"]) for row in sequence(json_value(output))]
-            errors.extend(check_effective_settings(records, TARGETS, name, variant))
-    return errors
+    targets = [part for name in sorted(TARGETS) for part in ("-target", name)]
+    command = ["xcodebuild", "-project", "DeskMote.xcodeproj", *targets, "-configuration", "Release",
+               "-disableAutomaticPackageResolution", "-skipPackageUpdates", "-showBuildSettings", "-json"]
+    output = subprocess.check_output(command, cwd=root)
+    records = [mapping(mapping(row)["buildSettings"]) for row in sequence(json_value(output))]
+    return check_effective_settings(records, TARGETS)
 
 
 def check_scripts(root: Path) -> list[str]:
@@ -267,7 +277,7 @@ def inspection_arguments(flags: list[str]) -> list[str]:
             raise ValueError(f"uninspected Swift input option {flag}")
     tokens = iter(flags)
     for token in tokens:
-        if token in {"-module-name", "-sdk", "-target", "-I", "-F", "-Isystem", "-plugin-path",
+        if token in {"-module-name", "-module-alias", "-sdk", "-target", "-I", "-F", "-Isystem", "-plugin-path",
                      "-enable-experimental-feature", "-D"}:
             arguments.extend((token, next(tokens)))
         elif token in {"-Xcc", "-Xfrontend"}:
@@ -284,7 +294,7 @@ def inspection_arguments(flags: list[str]) -> list[str]:
     return arguments
 
 
-def expected_sources(name: str, variant: str) -> set[Path]:
+def expected_sources(name: str) -> set[Path]:
     if name in {"DeskMote", "DeskMoteTests"}:
         directories = ["App", "Core", "Platform", "UI"]
         if name == "DeskMoteTests":
@@ -292,12 +302,8 @@ def expected_sources(name: str, variant: str) -> set[Path]:
         excluded = ({"DeskMoteApp.swift"} if name == "DeskMoteTests" else
                     {"WindowIdentityResolver.swift", "ApplicationWindowIdentityRules.swift",
                      "ObservationMergeRules.swift", "WindowDecisions.swift"})
-        paths = {path for directory in directories for path in (ROOT / directory).rglob("*.swift")
-                 if path.name not in excluded}
-        if variant == "base":
-            paths = {path for path in paths if path.name != "FullTaskbarAccessories.swift"
-                     and not re.fullmatch(r"(Apps|CommandShift|NaturalSwitch|FnCommand).*Tests\.swift", path.name)}
-        return paths
+        return {path for directory in directories for path in (ROOT / directory).rglob("*.swift")
+                if path.name not in excluded}
     if name in {"DeskMoteFinderService", "DeskMoteFinder"}:
         files = ({"FileCreator", "FinderFileCreationIPC", "FinderFileCreationServer", "FinderFileCreationServiceMain"}
                  if name == "DeskMoteFinderService" else {"FinderSync", "FinderFileCreationIPC"})
@@ -312,17 +318,17 @@ def generated_asset_source(log: Path, flags: list[str]) -> Path | None:
     if len(lists) != 1:
         return None
     directory = log.parent.resolve()
-    for root, mode in ((directory, "Debug"), (directory, "Release"), (directory / "DerivedData", "Release")):
-        target = root / "Build/Intermediates.noindex/DeskMote.build" / mode / "DeskMote.build"
+    for root in (directory, directory / "DerivedData"):
+        target = root / "Build/Intermediates.noindex/DeskMote.build/Release/DeskMote.build"
         if lists[0] == target / "Objects-normal/arm64/DeskMote.SwiftFileList":
             return target / "DerivedSources/GeneratedAssetSymbols.swift"
     return None
 
 
-def check_membership(name: str, arguments: list[str], variant: str, generated: Path | None = None) -> list[str]:
+def check_membership(name: str, arguments: list[str], generated: Path | None = None) -> list[str]:
     files = [Path(arg).resolve() for arg in arguments if arg.endswith(".swift")]
     inputs = set(files)
-    expected = expected_sources(name, variant)
+    expected = expected_sources(name)
     extra = inputs - expected
     if name == "DeskMote" and generated is not None:
         extra.discard(generated)
@@ -333,7 +339,25 @@ def check_membership(name: str, arguments: list[str], variant: str, generated: P
     return errors
 
 
-def check_build_log(log: Path, expected: set[str], variant: str = "full") -> list[str]:
+def check_target_flags(name: str, flags: list[str]) -> list[str]:
+    tests = name == "DeskMoteTests"
+    errors = mismatch(name, "module alias", module_aliases(flags), TEST_ALIASES if tests else set())
+    if any(flag.startswith("-module-alias=") for flag in flags):
+        errors.append(f"{name}: uninspected module alias")
+    defines = {token[2:] for token in flags if token.startswith("-D") and token != "-D"}
+    defines.update(value for flag, value in zip(flags, flags[1:]) if flag == "-D")
+    if tests:
+        if "DESKMOTE_TEST" not in defines:
+            errors.append(f"{name}: test bundle has no test conditions")
+        return errors
+    forbidden = {"-enable-testing", "-profile-generate", "-profile-coverage-mapping"} & set(flags)
+    forbidden.update(defines & {"DEBUG", "DESKMOTE_TEST", "DESKMOTE_APPS_TEST_HOOKS"})
+    if forbidden:
+        errors.append(f"{name}: unexpected production flags {sorted(forbidden)}")
+    return errors
+
+
+def check_build_log(log: Path, expected: set[str]) -> list[str]:
     errors: list[str] = []
     seen: set[str] = set()
     for line in log.read_text().splitlines():
@@ -346,13 +370,14 @@ def check_build_log(log: Path, expected: set[str], variant: str = "full") -> lis
         seen.add(name)
         errors.extend(check_flags(" ".join(flags), name))
         errors.extend(missing_flags(flags, DRIVER_FLAGS, name))
+        errors.extend(check_target_flags(name, flags))
         if not errors:
             try:
                 arguments = inspection_arguments(flags)
             except ValueError as error:
                 errors.append(f"{name}: {error}")
                 continue
-            errors.extend(check_membership(name, arguments, variant, generated_asset_source(log, flags)))
+            errors.extend(check_membership(name, arguments, generated_asset_source(log, flags)))
             if not errors:
                 errors.extend(check_inferred_types(arguments))
     if seen != expected:
@@ -361,18 +386,19 @@ def check_build_log(log: Path, expected: set[str], variant: str = "full") -> lis
 
 
 def check_build(arguments: list[str]) -> list[str]:
-    log, variant, action = arguments
-    targets = set(VARIANT_TARGETS[variant])
-    if action == "test":
-        targets.add("DeskMoteTests")
-    return check_build_log(Path(log), targets, variant)
+    log, action = arguments
+    if action not in {"build", "test"}:
+        raise ValueError(f"Unexpected build action: {action}")
+    return check_build_log(Path(log), TARGETS if action == "test" else PRODUCT_TARGETS)
 
 
-def check_sources(root: Path) -> list[str]:
+def check_sources(root: Path, inventory: Path | None = None) -> list[str]:
     compiler = Path(subprocess.check_output(["xcrun", "--find", "swift"], text=True).strip())
     host = compiler.parents[1] / "lib/swift/host"
     files = [path.relative_to(root) for path in project_files(root, ".swift")]
     options = ["--complete"] if root == ROOT else []
+    if inventory is not None:
+        options.extend(["--inventory", str(inventory)])
     flags = list(DRIVER_FLAGS)
     flags.insert(flags.index("-require-explicit-sendable"), "-Xfrontend")
     command = [str(compiler), *flags, "-I", str(host), "-L", str(host),
@@ -402,9 +428,8 @@ def inspect_sources() -> list[str]:
         if sys.argv[1:] in (["--xcode-phase"], ["--target-settings"]):
             location = f"{os.environ['TARGET_NAME']} {os.environ['CONFIGURATION']}"
             errors = check_settings(os.environ, location, True)
-            if (os.environ["CONFIGURATION"] == "Release" and os.environ.get("DESKMOTE_APPS_TEST_HOOKS") == "YES"
-                    and os.environ.get("ENABLE_TESTABILITY") != "YES"):
-                errors.append(f"{location}: test hooks require testable dependencies")
+            if os.environ["CONFIGURATION"] != "Release":
+                errors.append(f"{location}: expected Release")
             if sys.argv[1] == "--target-settings":
                 return errors
             if not errors:
@@ -416,10 +441,11 @@ def inspect_sources() -> list[str]:
             errors.extend(check_inferred_types(["-I", host, "-L", host, str(ROOT / "Scripts/SwiftExceptions.swift")]))
             if not errors:
                 sdk = Path(subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True).strip())
-                files = isolated_sources(ROOT, expected_sources("DeskMote", "full"))
+                files = isolated_sources(ROOT, expected_sources("DeskMote"))
                 errors.extend(typecheck_host(files, sdk, DRIVER_FLAGS))
         if not errors:
-            errors = check_project(ROOT) + check_scripts(ROOT) + check_sources(ROOT)
+            inventory = Path(sys.argv[2]) if sys.argv[1:2] == ["--inventory"] else None
+            errors = check_project(ROOT) + check_scripts(ROOT) + check_sources(ROOT, inventory)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         print(f"Swift policy check failed: {error}", file=sys.stderr)
         return ["Swift policy inspection failed"]

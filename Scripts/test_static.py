@@ -61,7 +61,7 @@ class StaticCheckTests(unittest.TestCase):
     def invoke(self, entry: str) -> subprocess.CompletedProcess[str]:
         env = {"PATH": os.environ["PATH"], "TMPDIR": str(self.root),
                "DESKMOTE_TOOLS": os.environ.get("DESKMOTE_TOOLS", str(SCRIPTS.parent / ".build/checks"))}
-        return subprocess.run(["/bin/bash", f"Scripts/{entry}.sh", "base"], cwd=self.root, env=env,
+        return subprocess.run(["/bin/bash", f"Scripts/{entry}.sh"], cwd=self.root, env=env,
                               capture_output=True, text=True)
 
     def test_build_and_test_stop_on_type_erasure(self) -> None:

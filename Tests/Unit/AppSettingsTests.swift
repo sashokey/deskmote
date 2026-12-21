@@ -323,6 +323,27 @@ final class StatusMenuControllerTests: XCTestCase {
         XCTAssertEqual(launch.requests, [true, false])
     }
 
+    func testInputMenuHasProductionOrder() throws {
+        let suite = "DeskMote.InputOrder.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsCoordinator(launchAtLoginService: LaunchServiceStub(state: .off), defaults: defaults)
+        let item = StatusItem()
+        let modules = DeskMoteModuleRegistry.production()
+        let controller = StatusMenuController(settingsCoordinator: settings, statusItem: item, modules: modules, quit: {})
+        defer { withExtendedLifetime(controller) {} }
+        let menu = try XCTUnwrap(item.menu)
+        let inputs = menu.items.drop(while: { !$0.isSectionHeader }).dropFirst()
+        let titles = inputs.prefix(while: { !$0.isSeparatorItem }).map(\.title)
+        let expectedTitles = [
+            String(localized: "Use Shift–Command to Switch Input Sources"),
+            String(localized: "Auto-Switch Scroll Direction"),
+            String(localized: "Use Fn as Command"),
+        ]
+        XCTAssertEqual(titles, expectedTitles)
+        XCTAssertTrue(modules.allSatisfy { !$0.isRunning })
+    }
+
     func testModuleMenuContainsOnlyThePopulatedInputSection() throws {
         let item = StatusItem()
         let suite = "DeskMote.ModuleMenuTests.\(UUID().uuidString)"

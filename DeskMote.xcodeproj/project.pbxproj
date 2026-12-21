@@ -382,9 +382,7 @@
 		F100C0000000000000000002 = {isa = PBXBuildFile; fileRef = F100C0000000000000000012; };
 		6CB30EDB5E1B5DFB73E0A488 = {isa = PBXBuildFile; fileRef = 304C4B1B701E8A51A36273A9; };
 		4BD6568149EF5F8CC79A3104 = {isa = PBXBuildFile; fileRef = DD4B91D71FF62B07FA1FFD9A; };
-		B73E40B0911C91079BB1477C = {isa = PBXBuildFile; fileRef = 304C4B1B701E8A51A36273A9; };
-		28F13851E6F53609E77853D4 = {isa = PBXBuildFile; fileRef = DD4B91D71FF62B07FA1FFD9A; };
-		FC0D00000000000000000003 = {isa = PBXBuildFile; fileRef = FC0D00000000000000000013; };
+
 		FC0D00000000000000000008 = {isa = PBXBuildFile; fileRef = FC0D00000000000000000013; };
 		CD7BB4E0499BAF7DB80730FA = {isa = PBXBuildFile; fileRef = FEC41A171F2D24815F8B1F51; settings = {ATTRIBUTES = (RemoveHeadersOnCopy,); };};
 		FA2847D2380B01C51F7100AA = {isa = PBXBuildFile; fileRef = 5CCC06B77EF66D2376E00AFA; };
@@ -438,7 +436,7 @@
 		AF990000000000000000002A = {isa = PBXBuildFile; fileRef = AF9900000000000000000008; };
 		AF990000000000000000002B = {isa = PBXBuildFile; fileRef = AF9900000000000000000009; };
 		AF990000000000000000002C = {isa = PBXBuildFile; fileRef = AF990000000000000000000A; };
-		AF990000000000000000002D = {isa = PBXBuildFile; fileRef = AF990000000000000000000A; };
+
  
 
  
@@ -775,12 +773,7 @@
 		A0000000000000000000005D   = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
-			files = (
-				B73E40B0911C91079BB1477C,
-				AF990000000000000000002D,
-				28F13851E6F53609E77853D4,
-				FC0D00000000000000000003,
-			);
+			files = ();
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		8133E8BFD7A9C2781DB007C3 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
@@ -1366,6 +1359,79 @@
 			shellPath = /bin/sh;
 			shellScript = "python3 -Werror -B \"$SRCROOT/Scripts/check_swift_policy.py\" --xcode-phase";
 		};
+		D61A3AC10B211054E428CA10 = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = (
+				"$(SRCROOT)/DeskMote.xcodeproj/project.pbxproj",
+				"$(SRCROOT)/Scripts/compile_test_modules.py",
+				"$(SRCROOT)/Scripts/module_rules.py",
+				"$(SRCROOT)/Scripts/check_swift_policy.py",
+				"$(SRCROOT)/Scripts/check_static.py",
+				"$(SRCROOT)/Scripts/validated_data.py",
+				"$(SRCROOT)/Scripts/check_release_inputs.py",
+				"$(SRCROOT)/Scripts/SwiftSafety.json",
+				"$(SRCROOT)/Scripts/SwiftExceptions.swift",
+				"$(SRCROOT)/Modules/Apps/AppsCatalogBrowser.swift",
+				"$(SRCROOT)/Modules/Apps/AppsCatalogCache.swift",
+				"$(SRCROOT)/Modules/Apps/AppsCatalogContent.swift",
+				"$(SRCROOT)/Modules/Apps/AppsCatalogDiscovery.swift",
+				"$(SRCROOT)/Modules/Apps/AppsCatalogPresentation.swift",
+				"$(SRCROOT)/Modules/Apps/AppsCatalogViewport.swift",
+				"$(SRCROOT)/Modules/Apps/AppsLauncher.swift",
+				"$(SRCROOT)/Modules/Apps/AppsMenuFolder.swift",
+				"$(SRCROOT)/Modules/Apps/AppsMenuGeometry.swift",
+				"$(SRCROOT)/Modules/Apps/AppsMenuInteraction.swift",
+				"$(SRCROOT)/Modules/Apps/AppsMenuSelection.swift",
+				"$(SRCROOT)/Modules/Apps/AppsMenuStore.swift",
+				"$(SRCROOT)/Modules/Apps/AppsMenuView.swift",
+				"$(SRCROOT)/Modules/Apps/AppsModule.swift",
+				"$(SRCROOT)/Modules/Apps/AppsPinboard.swift",
+				"$(SRCROOT)/Modules/Apps/AppsPinnedItems.swift",
+				"$(SRCROOT)/Modules/Apps/AppsPopup.swift",
+				"$(SRCROOT)/Modules/Apps/AppsRunningApplications.swift",
+				"$(SRCROOT)/Modules/Apps/AppsRunningFooter.swift",
+				"$(SRCROOT)/Modules/Apps/AppsRunningFooterLayout.swift",
+				"$(SRCROOT)/Modules/Apps/AppsRunningMenu.swift",
+				"$(SRCROOT)/Modules/Apps/AppsRunningMotion.swift",
+				"$(SRCROOT)/Modules/Apps/AppsRunningObservation.swift",
+				"$(SRCROOT)/Modules/Apps/AppsRunningTiles.swift",
+				"$(SRCROOT)/Modules/Apps/AppsRunningViewport.swift",
+				"$(SRCROOT)/Modules/Apps/AppsTaskbarButton.swift",
+				"$(SRCROOT)/Modules/CommandShift/Alerts.swift",
+				"$(SRCROOT)/Modules/CommandShift/CommandShiftModule.swift",
+				"$(SRCROOT)/Modules/CommandShift/InputSourceCycle.swift",
+				"$(SRCROOT)/Modules/CommandShift/KeyboardMonitor.swift",
+				"$(SRCROOT)/Modules/CommandShift/ShortcutRecognizer.swift",
+				"$(SRCROOT)/Modules/CommandShift/SystemInputSources.swift",
+				"$(SRCROOT)/Modules/FnCommand/FnCommandModule.swift",
+				"$(SRCROOT)/Modules/FnCommand/FnCommandPolicy.swift",
+				"$(SRCROOT)/Modules/FnCommand/FnCommandTap.swift",
+				"$(SRCROOT)/Modules/NaturalSwitch/DeviceMonitor.swift",
+				"$(SRCROOT)/Modules/NaturalSwitch/HIDDevice.swift",
+				"$(SRCROOT)/Modules/NaturalSwitch/NaturalSwitchError.swift",
+				"$(SRCROOT)/Modules/NaturalSwitch/NaturalSwitchModule.swift",
+				"$(SRCROOT)/Modules/NaturalSwitch/ScrollController.swift",
+				"$(SRCROOT)/Modules/NaturalSwitch/ScrollCoordinator.swift",
+				"$(SRCROOT)/UI/ButtonPress.swift",
+				"$(SRCROOT)/UI/ViewHierarchy.swift",
+			);
+			name = "Compile test modules";
+			outputPaths = (
+				"$(DERIVED_FILE_DIR)/PrivateModules/CommandShiftUnderTest.o",
+				"$(DERIVED_FILE_DIR)/PrivateModules/DeskMoteAppsUnderTest.o",
+				"$(DERIVED_FILE_DIR)/PrivateModules/FnCommandUnderTest.o",
+				"$(DERIVED_FILE_DIR)/PrivateModules/NaturalSwitchUnderTest.o",
+				"$(DERIVED_FILE_DIR)/PrivateModules/CommandShiftUnderTest.swiftmodule",
+				"$(DERIVED_FILE_DIR)/PrivateModules/DeskMoteAppsUnderTest.swiftmodule",
+				"$(DERIVED_FILE_DIR)/PrivateModules/FnCommandUnderTest.swiftmodule",
+				"$(DERIVED_FILE_DIR)/PrivateModules/NaturalSwitchUnderTest.swiftmodule",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "python3 -Werror -B \"$SRCROOT/Scripts/compile_test_modules.py\"";
+		};
 		A00000000000000000000038   = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = A00000000000000000000039  ;
@@ -1398,6 +1464,7 @@
 			buildConfigurationList = A0000000000000000000005B  ;
 			buildPhases = (
 				B0FE18A356D47A3E00000012,
+				D61A3AC10B211054E428CA10,
 				A0000000000000000000005C  ,
 				A0000000000000000000005D  ,
 				F80000000000000000000003,
@@ -1914,49 +1981,14 @@
  
 
  
-		A00000000000000000000041   = {
-			isa = XCBuildConfiguration;
-			baseConfigurationReference = 117C4FE9F5934BF7B391A46D;
-			buildSettings = {
-				ALWAYS_SEARCH_USER_PATHS = NO;
-				ARCHS = arm64;
-				CLANG_ENABLE_MODULES = YES;
-				CLANG_ENABLE_OBJC_ARC = YES;
-				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
-				CLANG_WARN_EMPTY_BODY = YES;
-				CLANG_WARN_ENUM_CONVERSION = YES;
-				CLANG_WARN_INT_CONVERSION = YES;
-				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
-				CLANG_WARN_UNREACHABLE_CODE = YES;
-				COPY_PHASE_STRIP = NO;
-				DEBUG_INFORMATION_FORMAT = dwarf;
-				ENABLE_STRICT_OBJC_MSGSEND = YES;
-				ENABLE_TESTABILITY = YES;
-				GCC_C_LANGUAGE_STANDARD = gnu17;
-				GCC_NO_COMMON_BLOCKS = YES;
-				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
-				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
-				GCC_WARN_UNDECLARED_SELECTOR = YES;
-				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
-				GCC_WARN_UNUSED_FUNCTION = YES;
-				GCC_WARN_UNUSED_VARIABLE = YES;
-				MACOSX_DEPLOYMENT_TARGET = 27.0;
-				SDKROOT = macosx;
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
-				OTHER_SWIFT_FLAGS = "$(inherited) -continue-building-after-errors -strict-concurrency=complete -require-explicit-sendable -enforce-exclusivity=checked -enable-upcoming-feature ExistentialAny";
-				SWIFT_STRICT_CONCURRENCY = complete;
-				SWIFT_STRICT_MEMORY_SAFETY = YES;
-				SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
-				SWIFT_VERSION = 6.0;
-			};
-			name = Debug;
-		};
 		A00000000000000000000042   = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 117C4FE9F5934BF7B391A46D;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ARCHS = arm64;
+				CLANG_COVERAGE_MAPPING = NO;
+				CLANG_ENABLE_CODE_COVERAGE = NO;
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
@@ -1967,6 +1999,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_CODE_COVERAGE = NO;
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu17;
@@ -1989,48 +2022,10 @@
 			};
 			name = Release;
 		};
-		A00000000000000000000043   = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				DESKMOTE_VARIANT = "full";
-				EXCLUDED_EXPLICIT_TARGET_DEPENDENCIES = "$(inherited) $(VARIANT_TARGETS_$(DESKMOTE_VARIANT))";
-				EXCLUDED_SOURCE_FILE_NAMES = "$(inherited) $(VARIANT_FILES_$(DESKMOTE_VARIANT))";
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) $(VARIANT_CONDITIONS_$(DESKMOTE_VARIANT))";
-				VARIANT_TARGETS_base = "CommandShift NaturalSwitch FnCommand DeskMoteApps DeskMoteFinder";
-				VARIANT_TARGETS_no_finder = "DeskMoteFinder";
-				VARIANT_FILES_base = "libCommandShift.a libNaturalSwitch.a libFnCommand.a libDeskMoteApps.a FullTaskbarAccessories.swift Apps.xcstrings DeskMoteFinder.appex";
-				VARIANT_FILES_no_finder = "DeskMoteFinder.appex";
-				VARIANT_CONDITIONS_base = "DESKMOTE_BASE";
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CODE_SIGNING_ALLOWED = NO;
-				CODE_SIGN_IDENTITY = "-";
-				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = Resources/Info.plist;
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/../Frameworks",
-				);
-				PRODUCT_BUNDLE_IDENTIFIER = io.github.sashokey.deskmote;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SWIFT_EMIT_LOC_STRINGS = YES;
-				LM_SKIP_METADATA_EXTRACTION = YES;
-				SWIFT_VERSION = 6.0;
-			};
-			name = Debug;
-		};
 		A00000000000000000000044   = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				LD_EXPORT_SYMBOLS = "NO";
-				DESKMOTE_VARIANT = "full";
-				EXCLUDED_EXPLICIT_TARGET_DEPENDENCIES = "$(inherited) $(VARIANT_TARGETS_$(DESKMOTE_VARIANT))";
-				EXCLUDED_SOURCE_FILE_NAMES = "$(inherited) $(VARIANT_FILES_$(DESKMOTE_VARIANT))";
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) $(VARIANT_CONDITIONS_$(DESKMOTE_VARIANT))";
-				VARIANT_TARGETS_base = "CommandShift NaturalSwitch FnCommand DeskMoteApps DeskMoteFinder";
-				VARIANT_TARGETS_no_finder = "DeskMoteFinder";
-				VARIANT_FILES_base = "libCommandShift.a libNaturalSwitch.a libFnCommand.a libDeskMoteApps.a FullTaskbarAccessories.swift Apps.xcstrings DeskMoteFinder.appex";
-				VARIANT_FILES_no_finder = "DeskMoteFinder.appex";
-				VARIANT_CONDITIONS_base = "DESKMOTE_BASE";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGNING_ALLOWED = NO;
 				CODE_SIGN_IDENTITY = "-";
@@ -2048,43 +2043,10 @@
 			};
 			name = Release;
 		};
-		A0000000000000000000005F   = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				DESKMOTE_VARIANT = "full";
-				EXCLUDED_EXPLICIT_TARGET_DEPENDENCIES = "$(inherited) $(VARIANT_TARGETS_$(DESKMOTE_VARIANT))";
-				EXCLUDED_SOURCE_FILE_NAMES = "$(inherited) $(VARIANT_FILES_$(DESKMOTE_VARIANT))";
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DESKMOTE_TEST $(VARIANT_CONDITIONS_$(DESKMOTE_VARIANT)) $(APPS_TEST_CONDITIONS_$(DESKMOTE_APPS_TEST_HOOKS))";
-				VARIANT_CONDITIONS_base = DESKMOTE_BASE;
-				APPS_TEST_CONDITIONS_YES = DESKMOTE_APPS_TEST_HOOKS;
-				VARIANT_TARGETS_base = "CommandShift NaturalSwitch FnCommand DeskMoteApps";
-				VARIANT_FILES_base = "libCommandShift.a CommandShift*Tests.swift libNaturalSwitch.a NaturalSwitch*Tests.swift libFnCommand.a FnCommand*Tests.swift libDeskMoteApps.a FullTaskbarAccessories.swift Apps*Tests.swift";
-				CODE_SIGNING_ALLOWED = NO;
-				GENERATE_INFOPLIST_FILE = YES;
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/../Frameworks",
-					"@loader_path/../Frameworks",
-				);
-				MACOSX_DEPLOYMENT_TARGET = 27.0;
-				PRODUCT_BUNDLE_IDENTIFIER = io.github.sashokey.deskmote.tests;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				LM_SKIP_METADATA_EXTRACTION = YES;
-				SWIFT_VERSION = 6.0;
-			};
-			name = Debug;
-		};
 		A00000000000000000000060   = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				DESKMOTE_VARIANT = "full";
-				EXCLUDED_EXPLICIT_TARGET_DEPENDENCIES = "$(inherited) $(VARIANT_TARGETS_$(DESKMOTE_VARIANT))";
-				EXCLUDED_SOURCE_FILE_NAMES = "$(inherited) $(VARIANT_FILES_$(DESKMOTE_VARIANT))";
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DESKMOTE_TEST $(VARIANT_CONDITIONS_$(DESKMOTE_VARIANT)) $(APPS_TEST_CONDITIONS_$(DESKMOTE_APPS_TEST_HOOKS))";
-				APPS_TEST_CONDITIONS_YES = DESKMOTE_APPS_TEST_HOOKS;
-				VARIANT_CONDITIONS_base = DESKMOTE_BASE;
-				VARIANT_TARGETS_base = "CommandShift NaturalSwitch FnCommand DeskMoteApps";
-				VARIANT_FILES_base = "libCommandShift.a CommandShift*Tests.swift libNaturalSwitch.a NaturalSwitch*Tests.swift libFnCommand.a FnCommand*Tests.swift libDeskMoteApps.a FullTaskbarAccessories.swift Apps*Tests.swift";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DESKMOTE_TEST";
 				CODE_SIGNING_ALLOWED = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -2093,6 +2055,15 @@
 					"@loader_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
+				SWIFT_INCLUDE_PATHS = "$(inherited) $(DERIVED_FILE_DIR)/PrivateModules";
+				OTHER_SWIFT_FLAGS = "$(inherited) -module-alias CommandShift=CommandShiftUnderTest -module-alias DeskMoteApps=DeskMoteAppsUnderTest -module-alias FnCommand=FnCommandUnderTest -module-alias NaturalSwitch=NaturalSwitchUnderTest";
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"$(DERIVED_FILE_DIR)/PrivateModules/CommandShiftUnderTest.o",
+					"$(DERIVED_FILE_DIR)/PrivateModules/DeskMoteAppsUnderTest.o",
+					"$(DERIVED_FILE_DIR)/PrivateModules/FnCommandUnderTest.o",
+					"$(DERIVED_FILE_DIR)/PrivateModules/NaturalSwitchUnderTest.o",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.sashokey.deskmote.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_COMPILATION_MODE = wholemodule;
@@ -2102,25 +2073,18 @@
 			};
 			name = Release;
 		};
-		9AF75A02883A291F2D3D930B = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "CommandShift"; DEFINES_MODULE = YES;  ENABLE_TESTABILITY = YES; SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; }; name = Debug;};
 		C499A46D39006542D08AC1EA = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "CommandShift"; DEFINES_MODULE = YES;  SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; }; name = Release;};
-		3E038866449D2325FEEF823D = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "NaturalSwitch"; DEFINES_MODULE = YES;  ENABLE_TESTABILITY = YES; SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; }; name = Debug;};
-		FC0D00000000000000000023 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "FnCommand"; DEFINES_MODULE = YES; ENABLE_TESTABILITY = YES; SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; }; name = Debug;};
 		8FAC4053A67298CDAECB1BC8 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "NaturalSwitch"; DEFINES_MODULE = YES;  SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; }; name = Release;};
 		FC0D00000000000000000024 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "FnCommand"; DEFINES_MODULE = YES; SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; }; name = Release;};
-		F79302686A331F7958EDE4A8 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "DeskMoteFinder"; APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = "Extensions/FinderFileCreator/Finder.entitlements"; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = "Extensions/FinderFileCreator/Info.plist"; PRODUCT_BUNDLE_IDENTIFIER = io.github.sashokey.deskmote.finder-sync; CODE_SIGN_IDENTITY = "-"; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks", "@executable_path/../../../../Frameworks",);  SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; }; name = Debug;};
 		A38F64C7B1159F17F1C866F2 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "DeskMoteFinder"; APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = "Extensions/FinderFileCreator/Finder.entitlements"; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = "Extensions/FinderFileCreator/Info.plist"; PRODUCT_BUNDLE_IDENTIFIER = io.github.sashokey.deskmote.finder-sync; CODE_SIGN_IDENTITY = "-"; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks", "@executable_path/../../../../Frameworks",);  SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; }; name = Release;};
-		F100C0000000000000000052 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "DeskMoteFinderService"; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = "Extensions/FinderFileCreator/Service-Info.plist"; PRODUCT_BUNDLE_IDENTIFIER = io.github.sashokey.deskmote.finder-sync.service; CODE_SIGN_IDENTITY = "-"; SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; }; name = Debug;};
 		F100C0000000000000000053 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "DeskMoteFinderService"; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = "Extensions/FinderFileCreator/Service-Info.plist"; PRODUCT_BUNDLE_IDENTIFIER = io.github.sashokey.deskmote.finder-sync.service; CODE_SIGN_IDENTITY = "-"; SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; }; name = Release;};
-		AF990000000000000000003A = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = DeskMoteApps; DEFINES_MODULE = YES; ENABLE_TESTABILITY = YES; SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) $(APPS_TEST_CONDITIONS_$(DESKMOTE_APPS_TEST_HOOKS))"; APPS_TEST_CONDITIONS_YES = DESKMOTE_TEST; }; name = Debug; };
-		AF990000000000000000003B = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = DeskMoteApps; DEFINES_MODULE = YES; SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) $(APPS_TEST_CONDITIONS_$(DESKMOTE_APPS_TEST_HOOKS))"; APPS_TEST_CONDITIONS_YES = DESKMOTE_TEST; SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; }; name = Release; };
+		AF990000000000000000003B = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = DeskMoteApps; DEFINES_MODULE = YES; SKIP_INSTALL = YES; LM_SKIP_METADATA_EXTRACTION = YES; SWIFT_VERSION = 6.0; }; name = Release; };
  
 
  
 		A00000000000000000000039   = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				A00000000000000000000043  ,
 				A00000000000000000000044  ,
 			);
 			defaultConfigurationIsVisible = 0;
@@ -2129,7 +2093,6 @@
 		A0000000000000000000005B   = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				A0000000000000000000005F  ,
 				A00000000000000000000060  ,
 			);
 			defaultConfigurationIsVisible = 0;
@@ -2138,18 +2101,17 @@
 		A00000000000000000000040   = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				A00000000000000000000041  ,
 				A00000000000000000000042  ,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		D896E5291B04914BBE7D710D = {isa = XCConfigurationList; buildConfigurations = (9AF75A02883A291F2D3D930B, C499A46D39006542D08AC1EA,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
-		9511341CDB2D853B60F19EC8 = {isa = XCConfigurationList; buildConfigurations = (3E038866449D2325FEEF823D, 8FAC4053A67298CDAECB1BC8,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
-		FC0D00000000000000000025 = {isa = XCConfigurationList; buildConfigurations = (FC0D00000000000000000023, FC0D00000000000000000024,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
-		53858066BC7F3E3421444660 = {isa = XCConfigurationList; buildConfigurations = (F79302686A331F7958EDE4A8, A38F64C7B1159F17F1C866F2,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
-		F100C0000000000000000051 = {isa = XCConfigurationList; buildConfigurations = (F100C0000000000000000052, F100C0000000000000000053,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
-		AF9900000000000000000037 = {isa = XCConfigurationList; buildConfigurations = (AF990000000000000000003A, AF990000000000000000003B,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		D896E5291B04914BBE7D710D = {isa = XCConfigurationList; buildConfigurations = (C499A46D39006542D08AC1EA,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+		9511341CDB2D853B60F19EC8 = {isa = XCConfigurationList; buildConfigurations = (8FAC4053A67298CDAECB1BC8,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+		FC0D00000000000000000025 = {isa = XCConfigurationList; buildConfigurations = (FC0D00000000000000000024,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+		53858066BC7F3E3421444660 = {isa = XCConfigurationList; buildConfigurations = (A38F64C7B1159F17F1C866F2,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+		F100C0000000000000000051 = {isa = XCConfigurationList; buildConfigurations = (F100C0000000000000000053,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+		AF9900000000000000000037 = {isa = XCConfigurationList; buildConfigurations = (AF990000000000000000003B,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
  
 
 	};

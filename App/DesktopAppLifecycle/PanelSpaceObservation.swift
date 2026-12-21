@@ -80,16 +80,18 @@ final class PanelSpaceObservation {
 
     func screenParametersChanged(_ snapshot: ScreenTopologySnapshot) {
         guard isRunning else { return }
-        rebuildPanels(snapshot)
-        panels.units.forEach { $0.coordinator.screenParametersChanged() }
+        let displaySetChanged = rebuildPanels(snapshot)
+        panels.units.forEach { $0.coordinator.screenParametersChanged(displaySetChanged: displaySetChanged) }
     }
 
-    func rebuildPanels(_ snapshot: ScreenTopologySnapshot) {
-        guard isRunning, panels.rebuild(snapshot: snapshot) else { return }
+    @discardableResult
+    func rebuildPanels(_ snapshot: ScreenTopologySnapshot) -> Bool {
+        guard isRunning, panels.rebuild(snapshot: snapshot) else { return false }
         applySpaceLayouts(spaceStore.activeLayouts,
                           displays: PanelDisplayState(snapshot: runtime.snapshot, table: snapshot.attributionTable,
                                                       presentation: presentation))
         polling.scheduleWindowHeightPollingReconciliation()
+        return true
     }
 
     private func startSpaceObservation() {

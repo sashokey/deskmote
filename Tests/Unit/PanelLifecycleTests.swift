@@ -3,9 +3,7 @@ import ApplicationServices
 import Combine
 import Synchronization
 import XCTest
-#if !DESKMOTE_BASE
 @testable import DeskMoteApps
-#endif
 
 @MainActor
 private final class PanelInventory: WindowInventoryTracking {
@@ -82,9 +80,6 @@ final class PanelLifecycleTests: XCTestCase {
             return super.makeFirstResponder(responder)
         }
     }
-
-    #if DEBUG
-    #endif
 
     func testInitialPresentationWaitsForConfirmedDesktop() {
         let coordinator = coordinator()
@@ -508,7 +503,6 @@ final class PanelLifecycleTests: XCTestCase {
         XCTAssertEqual(order.liveOrder, ["b"])
     }
 
-    #if !DESKMOTE_BASE && DESKMOTE_APPS_TEST_HOOKS
     func testNativeViewModeCancelsOnFullscreenHideAndPanelStop() async throws {
         _ = NSApplication.shared
         let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
@@ -602,7 +596,6 @@ final class PanelLifecycleTests: XCTestCase {
         XCTAssertTrue(store.pinboard.pins.isEmpty)
         XCTAssertTrue(launches.isEmpty)
     }
-    #endif
 
     func testSuspendedPanelRejectsLaterSpaceVerdict() {
         let coordinator = coordinator()

@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 import tempfile
 from collections import Counter
 from pathlib import Path
 
-from validated_data import sequence, text
+from validated_data import mapping, sequence, text
 
 
 Graph = dict[str, dict[str, object]]
 LIBRARIES = {"DeskMoteApps", "CommandShift", "NaturalSwitch", "FnCommand"}
+TEST_ALIASES = {f"{name}={name}UnderTest" for name in LIBRARIES}
+PRIVATE_MODULES = "$(DERIVED_FILE_DIR)/PrivateModules"
 DEPENDENCIES = {
     "DeskMote": LIBRARIES | {"DeskMoteFinder"},
     "DeskMoteFinder": {"DeskMoteFinderService"},
@@ -143,15 +146,51 @@ def check_edges(objects: Graph) -> list[str]:
         errors = mismatch("Project", "target", names, set(PRODUCTS))
         errors.extend(mismatch("Project", "definition", [text(row["name"]) for row in objects.values()
                                                           if row["isa"] == "PBXNativeTarget"], set(PRODUCTS)))
+        if errors:
+            return errors
         for target in targets:
             name = text(target["name"])
-            if name in PRODUCTS:
-                errors.extend(product_errors(objects, target))
-                errors.extend(mismatch(name, "dependency", dependency_names(objects, project, target),
-                                       DEPENDENCIES.get(name, set())))
+            errors.extend(product_errors(objects, target))
+            errors.extend(mismatch(name, "dependency", dependency_names(objects, project, target),
+                                   DEPENDENCIES.get(name, set())))
         return errors
     except (KeyError, ValueError) as error:
         return [f"Invalid target reference: {error}"]
+
+
+def module_aliases(flags: list[str]) -> list[str]:
+    return [flags[i + 1] if i + 1 < len(flags) else "" for i, flag in enumerate(flags) if flag == "-module-alias"]
+
+
+def test_module_errors(objects: Graph, target: dict[str, object], sources: dict[str, set[str]]) -> list[str]:
+    phases = [objects[text(key)] for key in sequence(target["buildPhases"])]
+    builds = [item for item in phases if item.get("name") == "Compile test modules"]
+    if target["name"] != "DeskMoteTests":
+        return [f"{target['name']}: unexpected test compilation"] if builds else []
+    if len(builds) != 1 or builds[0]["isa"] != "PBXShellScriptBuildPhase":
+        return ["DeskMoteTests: missing unique test module phase"]
+    build = builds[0]
+    required = {f"$(SRCROOT)/{source}" for name in LIBRARIES for source in sources[name]}
+    required.update(f"$(SRCROOT)/Scripts/{name}" for name in (
+        "compile_test_modules.py", "module_rules.py", "check_swift_policy.py", "check_static.py",
+        "validated_data.py", "check_release_inputs.py", "SwiftExceptions.swift", "SwiftSafety.json"))
+    required.add("$(SRCROOT)/DeskMote.xcodeproj/project.pbxproj")
+    inputs = [text(path) for path in sequence(build["inputPaths"])]
+    outputs = [text(path) for path in sequence(build["outputPaths"])]
+    links = {f"{PRIVATE_MODULES}/{name}UnderTest.o" for name in LIBRARIES}
+    modules = {f"{PRIVATE_MODULES}/{name}UnderTest.swiftmodule" for name in LIBRARIES}
+    errors = mismatch("DeskMoteTests", "compile input", inputs, required)
+    errors.extend(mismatch("DeskMoteTests", "compile output", outputs, links | modules))
+    group = objects[text(target["buildConfigurationList"])]
+    for config in references(objects, group["buildConfigurations"], "XCBuildConfiguration"):
+        settings = mapping(config["buildSettings"])
+        flags = shlex.split(text(settings.get("OTHER_SWIFT_FLAGS", "")))
+        errors.extend(mismatch("DeskMoteTests", "module alias", module_aliases(flags), TEST_ALIASES))
+        linker = [text(token) for token in sequence(settings.get("OTHER_LDFLAGS"))]
+        errors.extend(mismatch("DeskMoteTests", "test link", linker, links | {"$(inherited)"}))
+        if PRIVATE_MODULES not in shlex.split(text(settings.get("SWIFT_INCLUDE_PATHS", ""))):
+            errors.append("DeskMoteTests: missing private module search path")
+    return errors
 
 
 def check_inputs(objects: Graph, sources: dict[str, set[str]]) -> list[str]:
@@ -162,7 +201,8 @@ def check_inputs(objects: Graph, sources: dict[str, set[str]]) -> list[str]:
         for target in references(objects, project["targets"], "PBXNativeTarget"):
             name = text(target["name"])
             phases = phase_inputs(objects, paths, target)
-            links = {PRODUCTS[lib][0] for lib in LIBRARIES} if name in {"DeskMote", "DeskMoteTests"} else set()
+            errors.extend(test_module_errors(objects, target, sources))
+            links = {PRODUCTS[lib][0] for lib in LIBRARIES} if name == "DeskMote" else set()
             copies: set[str] = set()
             if name in EMBEDS:
                 product, folder, path = EMBEDS[name]

@@ -20,7 +20,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
     private var lastSize = CGSize.zero
 
     private var query: String { catalog.search.query }
-    #if DEBUG || DESKMOTE_TEST
+    #if DESKMOTE_TEST
     var searchResults: [AppsMenuApplication] { catalog.search.currentPage?.rows ?? [] }
     #endif
 
@@ -291,7 +291,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
         hover.hideTooltip()
     }
 
-    #if DEBUG || DESKMOTE_TEST
+    #if DESKMOTE_TEST
     func refreshRunningApps() { footer.refresh() }
     #endif
 

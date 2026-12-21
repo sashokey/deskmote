@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import check_bundle
 from validated_data import catalog_strings
-from check_release_inputs import check_registrations, FULL, NESTED, VARIANT_TARGETS, audit_symbols, check_source, validate_link_map
+from check_release_inputs import check_registrations, PRODUCT_TARGETS, NESTED, audit_symbols, check_source, validate_link_map
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -100,17 +100,10 @@ class ReleaseHygieneTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "Input injection"):
             audit_symbols("CommandShift", "                 U _CGEventPost\n", "")
         with self.assertRaisesRegex(SystemExit, "Unexpected subprocess"):
-            audit_symbols("DeskMote", "                 U _posix_spawn\n", "", linked_targets=FULL - NESTED)
-
-    def test_registry_registers_fn_command_after_the_existing_input_modules(self) -> None:
-        registry = (ROOT / "App/DesktopRuntime/DeskMoteModules.swift").read_text()
-        self.assertRegex(registry, r"#if DESKMOTE_BASE \|\| DESKMOTE_TEST\s*\[\]\s*#else\s*"
-                         r"\[commandShift\(\), naturalSwitch\(\), fnCommand\(\)\]")
+            audit_symbols("DeskMote", "                 U _posix_spawn\n", "", linked_targets=PRODUCT_TARGETS - NESTED)
 
     def test_fn_command_raw_imports_are_limited_to_the_tap_and_linked_role(self) -> None:
-        self.assertIn("FnCommand", VARIANT_TARGETS["full"])
-        self.assertIn("FnCommand", VARIANT_TARGETS["no-finder"])
-        self.assertNotIn("FnCommand", VARIANT_TARGETS["base"])
+        self.assertIn("FnCommand", PRODUCT_TARGETS)
         source = str(ROOT / "Modules/FnCommand/FnCommandTap.swift")
         quartz = "_CGEventTapCreate\n_CGEventTapEnable\n_CGEventTapIsEnabled\n_CGGetEventTapList\n"
         mutations = "_CGEventSetFlags\n_CGEventSetIntegerValueField\n"
@@ -205,10 +198,10 @@ class ReleaseHygieneTests(unittest.TestCase):
 
     def test_plist_flags_require_booleans_and_extension_attributes_require_a_mapping(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            app = self.base_app(Path(directory), LSUIElement="yes")
+            app = self.full_app(Path(directory), LSUIElement="yes")
             with patch.object(check_bundle, "run", side_effect=self.mock_binary_read), patch.object(check_bundle, "check_signature"):
                 with self.assertRaises(SystemExit):
-                    check_bundle.check_bundle(app, "base", "1.8.1", "a" * 40)
+                    check_bundle.check_bundle(app, "1.8.1", "a" * 40)
         metadata = {"NSExtension": {"NSExtensionPointIdentifier": "com.apple.FinderSync",
                                     "NSExtensionPrincipalClass": "DeskMoteFinder.FinderSync",
                                     "NSExtensionAttributes": False}}
@@ -254,10 +247,10 @@ class ReleaseHygieneTests(unittest.TestCase):
         signed = subprocess.CompletedProcess(["codesign"], 0, stdout="", stderr="Signature=adhoc\n")
         with patch.object(check_bundle, "run", side_effect=self.mock_binary_read), \
                 patch.object(subprocess, "run", return_value=signed):
-            check_bundle.check_bundle(app, "full", "1.8.1", "a" * 40)
+            check_bundle.check_bundle(app, "1.8.1", "a" * 40)
 
-    def full_app(self, root: Path) -> Path:
-        app = self.base_app(root)
+    def full_app(self, root: Path, **additional: object) -> Path:
+        app = self.host_app(root, **additional)
         extension = app / "Contents/PlugIns/DeskMoteFinder.appex"
         service = extension / "Contents/XPCServices/DeskMoteFinderService.xpc"
         self.add_nested_product(extension, "finder-sync", NSExtension={
@@ -287,32 +280,31 @@ class ReleaseHygieneTests(unittest.TestCase):
 
     def test_bundle_refuses_an_external_url_command_registration(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            app = self.base_app(Path(directory), CFBundleURLTypes=[{"CFBundleURLSchemes": ["deskmote-dev"]}])
+            app = self.full_app(Path(directory), CFBundleURLTypes=[{"CFBundleURLSchemes": ["deskmote-dev"]}])
             with patch.object(check_bundle, "run", side_effect=self.mock_binary_read), \
                     patch.object(check_bundle, "check_signature"):
                 with self.assertRaisesRegex(SystemExit, "registration"):
-                    check_bundle.check_bundle(app, "base", "1.8.1", "a" * 40)
+                    check_bundle.check_bundle(app, "1.8.1", "a" * 40)
 
     def test_bundle_refuses_an_unrecognized_ancillary_executable(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            app = self.base_app(Path(directory))
+            app = self.full_app(Path(directory))
             helper = app / "Contents/Resources/UnexpectedHelper"
             helper.write_bytes(b"\xcf\xfa\xed\xfe")
             with patch.object(check_bundle, "run", side_effect=self.mock_binary_read), \
                     patch.object(check_bundle, "check_signature"):
                 with self.assertRaisesRegex(SystemExit, "Unexpected executable"):
-                    check_bundle.check_bundle(app, "base", "1.8.1", "a" * 40)
+                    check_bundle.check_bundle(app, "1.8.1", "a" * 40)
 
-    def test_verified_base_app_has_only_its_main_executable(self) -> None:
+    def test_host_alone_cannot_be_packaged(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            app = self.base_app(Path(directory))
-            with patch.object(check_bundle, "run", side_effect=self.mock_binary_read), \
-                    patch.object(check_bundle, "check_signature"):
-                check_bundle.check_bundle(app, "base", "1.8.1", "a" * 40)
+            app = self.host_app(Path(directory))
+            with self.assertRaisesRegex(SystemExit, "Missing required extension"):
+                self.verify_full_product(app)
 
     def test_bundle_refuses_an_external_library(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            app = self.base_app(Path(directory))
+            app = self.full_app(Path(directory))
 
             def external_dependency(tool: str, *args: str) -> bytes:
                 if Path(tool).name == "otool" and args[0] == "-L":
@@ -322,10 +314,10 @@ class ReleaseHygieneTests(unittest.TestCase):
             with patch.object(check_bundle, "run", side_effect=external_dependency), \
                     patch.object(check_bundle, "check_signature"):
                 with self.assertRaisesRegex(SystemExit, "Unexpected linked library"):
-                    check_bundle.check_bundle(app, "base", "1.8.1", "a" * 40)
+                    check_bundle.check_bundle(app, "1.8.1", "a" * 40)
 
     @staticmethod
-    def base_app(root: Path, **additional: object) -> Path:
+    def host_app(root: Path, **additional: object) -> Path:
         app = root / "DeskMote.app"
         executable = app / "Contents/MacOS/DeskMote"
         executable.parent.mkdir(parents=True)

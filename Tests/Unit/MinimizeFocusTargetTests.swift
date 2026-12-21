@@ -1,5 +1,4 @@
 import XCTest
-@testable import DeskMote
 
 final class MinimizeHandoffTargetTests: XCTestCase {
     private func record(_ id: String, pid: Int32, wid: CGWindowID?, status: WindowStatus = .inactive) -> WindowRecord {

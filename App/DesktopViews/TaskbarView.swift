@@ -124,6 +124,7 @@ final class TaskbarContentView: NSView {
     var overflowButton: TaskbarButtonView? { strip.overflowButton }
     var hasClickedWindowList: Bool { lists.hasClickedWindowList }
     var hasExplicitPopup: Bool { lists.hasExplicitPopup }
+    var isLeadingSlotPresented: Bool { leadingSlot?.isPresented() == true }
     private var leadingSlot: TaskbarLeadingSlot? { lists.leadingSlot }
     private var pointerGeometryObservers: [any NSObjectProtocol] = []
     private var replacingBackgroundSurface = false

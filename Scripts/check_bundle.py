@@ -6,21 +6,11 @@ import re
 import subprocess
 from pathlib import Path
 
+from check_finder_layout import FINDER, finder_products
 from check_release_inputs import check_executables, check_registrations
 
-FINDER = "DeskMoteFinder.appex"
-FINDER_SERVICE = "DeskMoteFinderService.xpc"
 BUNDLE_ID = "io.github.sashokey.deskmote"
-VARIANTS = {
-    "full": {FINDER},
-    "base": set(),
-    "no-finder": set(),
-}
-EXTENSIONS = {
-    FINDER: ("finder-sync", "com.apple.FinderSync", {
-        "com.apple.security.app-sandbox": True,
-    }),
-}
+FINDER_ENTITLEMENTS = {"com.apple.security.app-sandbox": True}
 
 
 def require(condition: object, message: str) -> None:
@@ -47,14 +37,8 @@ def check_signature(bundle: Path, expected: dict[str, bool]) -> None:
     require("Signature=adhoc" in details, f"Expected an ad hoc signature on {bundle.name}")
 
 
-def check_apps_table(app: Path, variant: str, catalog: Path | None = None) -> None:
+def check_apps_table(app: Path, catalog: Path | None = None) -> None:
     resources = app / "Contents/Resources"
-    if variant == "base":
-        require(not any(resources.glob("*.lproj/Apps.strings")) and
-                not any(resources.glob("*.lproj/Apps.stringsdict")),
-                "Unexpected Apps localization in Base")
-        return
-
     if catalog is None:
         catalog = Path(__file__).resolve().parent.parent / "Modules/Apps/Resources/Apps.xcstrings"
     expected: dict[str, dict[str, str]] = {}
@@ -70,7 +54,7 @@ def check_apps_table(app: Path, variant: str, catalog: Path | None = None) -> No
             require(actual.get(key) == value, f"Unexpected Apps translation for {language}: {key}")
 
 
-def check_bundle(app: Path, variant: str, version: str, source: str) -> None:
+def check_bundle(app: Path, version: str, source: str) -> None:
     require(app.name == "DeskMote.app", "Unexpected application name")
     require(re.fullmatch(r"1\.[1-9][0-9]*\.[1-9][0-9]*", version), "Expected a 1.R.B bundle version")
     executables: list[tuple[Path, str]] = []
@@ -92,12 +76,7 @@ def check_bundle(app: Path, variant: str, version: str, source: str) -> None:
         executables.append((binary, executable))
         return info
 
-    plugins = app / "Contents/PlugIns"
-    actual_extensions = {entry.name for entry in plugins.iterdir()} if plugins.exists() else set()
-    if FINDER in VARIANTS[variant]:
-        require(FINDER in actual_extensions, f"Missing required extension: Contents/PlugIns/{FINDER}")
-    require(actual_extensions == VARIANTS[variant],
-            f"Unexpected extensions in {variant}: {', '.join(sorted(actual_extensions))}")
+    finder, service = finder_products(app)
     info = check_info(app, BUNDLE_ID, "APPL", "DeskMote")
     require(info["CFBundleName"] == info["CFBundleDisplayName"] == info["CFBundleExecutable"] == "DeskMote",
             "Unexpected application display name or executable")
@@ -105,33 +84,22 @@ def check_bundle(app: Path, variant: str, version: str, source: str) -> None:
     require(info["LSUIElement"] is True and info["CFBundleIconName"] == "AppIcon", "Unexpected status app or icon setup")
     require(not any(key.startswith(("SU", "NSAppleEventsUsage")) for key in info),
             "Unexpected updater or Apple Events usage")
-    for extension in sorted(actual_extensions):
-        suffix, point, entitlements = EXTENSIONS[extension]
-        bundle = plugins / extension
-        extension_info = check_info(bundle, f"{BUNDLE_ID}.{suffix}", "XPC!", "DeskMoteFinder")
-        require(mapping(extension_info["NSExtension"])["NSExtensionPointIdentifier"] == point,
-                f"Unexpected extension point in {extension}")
-        if extension == FINDER:
-            misplaced = app / "Contents/XPCServices" / FINDER_SERVICE
-            require(not misplaced.exists(), f"Misplaced XPC service: {misplaced.relative_to(app)}")
-            services = bundle / "Contents/XPCServices"
-            service = services / FINDER_SERVICE
-            require(service.is_dir(), f"Missing nested XPC service: {service.relative_to(app)}")
-            require({entry.name for entry in services.iterdir()} == {FINDER_SERVICE}, "Unexpected Finder XPC services")
-            service_info = check_info(service, f"{BUNDLE_ID}.finder-sync.service", "XPC!", "DeskMoteFinderService")
-            require(mapping(service_info["XPCService"])["ServiceType"] == "Application", "Unexpected Finder XPC service type")
-            check_signature(service, {})
-        check_signature(bundle, entitlements)
-    check_apps_table(app, variant)
-    check_executables(app, variant, executables, run)
+    extension_info = check_info(finder, f"{BUNDLE_ID}.finder-sync", "XPC!", "DeskMoteFinder")
+    require(mapping(extension_info["NSExtension"])["NSExtensionPointIdentifier"] == "com.apple.FinderSync",
+            f"Unexpected extension point in {FINDER}")
+    service_info = check_info(service, f"{BUNDLE_ID}.finder-sync.service", "XPC!", "DeskMoteFinderService")
+    require(mapping(service_info["XPCService"])["ServiceType"] == "Application", "Unexpected Finder XPC service type")
+    check_signature(service, {})
+    check_signature(finder, FINDER_ENTITLEMENTS)
+    check_apps_table(app)
+    check_executables(app, executables, run)
     check_signature(app, {})
     run("/usr/bin/codesign", "--verify", "--deep", "--strict", str(app))
-    print(f"Verified {variant} DeskMote {version} for {source}")
+    print(f"Verified DeskMote {version} for {source}")
 
 
 class Arguments(argparse.Namespace):
     app: Path
-    variant: str
     version: str
     source: str
 
@@ -139,12 +107,11 @@ class Arguments(argparse.Namespace):
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("app", type=Path)
-    parser.add_argument("variant", choices=VARIANTS)
     parser.add_argument("version")
     parser.add_argument("source")
     args = parser.parse_args(namespace=Arguments())
     require(re.fullmatch(r"[0-9a-f]{40}", args.source), "Expected a full commit SHA")
-    check_bundle(args.app, args.variant, args.version, args.source)
+    check_bundle(args.app, args.version, args.source)
 
 
 if __name__ == "__main__":

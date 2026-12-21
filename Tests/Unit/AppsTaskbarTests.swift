@@ -707,9 +707,7 @@ final class AppsTaskbarTests: XCTestCase {
         XCTAssertNil(original.attachedWindow)
         XCTAssertNotNil(firstPanel.contentView)
         XCTAssertTrue(menu.attachedWindow === firstPanel)
-        #if DESKMOTE_APPS_TEST_HOOKS
         let before = menu.catalogClipReconciliationCount
-        #endif
         menu.prepareForPresentation(size: frame.size)
         controller.present(content: menu, frame: frame, anchorWindow: nil)
         let secondPanel = try XCTUnwrap(panels.last)
@@ -721,9 +719,7 @@ final class AppsTaskbarTests: XCTestCase {
         XCTAssertEqual(fresh.titleOfSelectedItem, "List")
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(old.action), to: old.target, from: old))
         XCTAssertEqual(store.preferences.catalogMode, .list)
-        #if DESKMOTE_APPS_TEST_HOOKS
         XCTAssertEqual(menu.catalogClipReconciliationCount, before)
-        #endif
         let freshMenu = try XCTUnwrap(fresh.menu)
         let grid = try XCTUnwrap(fresh.item(withTitle: "Grid"))
         freshMenu.performActionForItem(at: fresh.index(of: grid))

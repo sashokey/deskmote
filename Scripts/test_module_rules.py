@@ -84,7 +84,8 @@ class ModuleRulesTests(unittest.TestCase):
             source("App/DesktopRuntime/DeskMoteModules.swift", "import CommandShift\nimport NaturalSwitch\nimport FnCommand")
             source("App/DesktopRuntime/FullTaskbarAccessories.swift", "import DeskMoteApps")
             source("Tests/Unit/Example.swift", "@testable import DeskMoteApps")
-            source("Core/Text.swift", 'let message = "import FnCommand"\n// import NaturalSwitch')
+            source("Core/Text.swift", 'let message = "import FnCommand"\n// import NaturalSwitch or canImport(DeskMoteApps)')
+            source("Core/System.swift", "#if canImport(AppKit)\nimport AppKit\n#endif")
             self.assertFalse(policy.check_sources(root))
             cases = [
                 ("Core/Search.swift", "import DeskMoteApps", "DeskMoteApps"),
@@ -94,6 +95,9 @@ class ModuleRulesTests(unittest.TestCase):
                 ("UI/Palette.swift", "#if UNUSED\nimport DeskMoteFinder\n#endif", "DeskMoteFinder"),
                 ("Platform/Probe.swift", "import DeskMoteFinderService", "DeskMoteFinderService"),
                 ("Core/Factory.swift", "import DeskMote", "DeskMote"),
+                ("App/DesktopViews/Hidden.swift", "#if canImport(DeskMoteApps)\n"
+                 "@MainActor func slot() { _ = makeProductionLeadingSlotFactory() }\n#endif", "DeskMoteApps"),
+                ("Modules/NaturalSwitch/Probe.swift", "#if UNUSED\n#elseif !canImport(FnCommand)\n#endif", "FnCommand"),
             ]
             for path, code, _ in cases:
                 source(path, code)
@@ -103,19 +107,37 @@ class ModuleRulesTests(unittest.TestCase):
                     self.assertTrue(any(path in error and name in error for error in errors), errors)
 
     def test_unqualified_factory_call(self) -> None:
+        def valid_settings(_: Path) -> list[str]:
+            return []
+
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             for folder in ("App", "Core", "Platform", "UI"):
                 shutil.copytree(ROOT / folder, root / folder)
             with (patch.object(sys, "argv", ["check_swift_policy.py"]),
                   patch.object(policy, "ROOT", root),
-                  patch.object(policy, "check_xcode", return_value=list[str]()),
+                  patch.object(policy, "check_xcode", new=valid_settings),
                   patch.object(policy, "check_inferred_types", return_value=list[str]()),
                   patch.object(policy, "check_project", return_value=list[str]()),
                   patch.object(policy, "check_sources", return_value=list[str]())):
                 self.assertFalse(policy.inspect_sources())
                 file = root / "App/DesktopAppLifecycle/DesktopSession.swift"
-                file.write_text(file.read_text() + "\n@MainActor func requestSlot() { _ = makeProductionLeadingSlotFactory() }\n")
-                errors = "\n".join(policy.inspect_sources())
-                self.assertIn("error: cannot find 'makeProductionLeadingSlotFactory' in scope", errors)
-                self.assertEqual(errors.count(": error: "), 1, errors)
+                self.assert_factory_unavailable(file, file.read_text() +
+                                                "\n@MainActor func requestSlot() { _ = makeProductionLeadingSlotFactory() }\n")
+                view = root / "App/DesktopViews/TaskbarView.swift"
+                entry = "func installLeadingSlot(_ factory: TaskbarLeadingSlotFactory?) {"
+                unexpected = "if factory == nil { _ = makeProductionLeadingSlotFactory() }"
+                with self.subTest(scenario="missing attachment must not request Apps"):
+                    self.assert_factory_unavailable(view, view.read_text().replace(entry, entry + "\n        " + unexpected))
+
+    def assert_factory_unavailable(self, file: Path, changed: str) -> None:
+        original = file.read_text()
+        self.assertNotEqual(changed, original)
+        try:
+            file.write_text(changed)
+            errors = "\n".join(policy.inspect_sources())
+            self.assertIn(f"{file.name}:", errors)
+            self.assertIn("error: cannot find 'makeProductionLeadingSlotFactory' in scope", errors)
+            self.assertEqual(errors.count(": error: "), 1, errors)
+        finally:
+            file.write_text(original)

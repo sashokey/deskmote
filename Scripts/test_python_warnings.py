@@ -33,7 +33,7 @@ class PythonWarningTests(unittest.TestCase):
         shutil.copyfile(SCRIPTS / "fixtures/xcode.sh", scripts / "lib/xcode.sh")
         shutil.copyfile(SCRIPTS / "fixtures/binary.sh", scripts / "lib/release_binary.sh")
         shutil.copyfile(SCRIPTS / "fixtures/discovery.py", scripts / "test_discovery.py")
-        for name in ("check_static", "check_swift_policy", "check_release_inputs", "check_bundle",
+        for name in ("check_static", "check_swift_policy", "check_release_inputs", "check_bundle", "check_finder_layout",
                      "check_availability_warnings", "check_localization"):
             (scripts / (name + ".py")).touch()
         return root
@@ -50,7 +50,8 @@ class PythonWarningTests(unittest.TestCase):
 
     def test_build_and_test_checks_stop_on_warnings(self) -> None:
         for entry, checks in (
-            ("build.sh", ("check_static", "check_swift_policy", "check_release_inputs", "check_availability_warnings", "check_bundle")),
+            ("build.sh", ("check_static", "check_swift_policy", "check_release_inputs", "check_finder_layout",
+                          "check_availability_warnings", "check_bundle")),
             ("test.sh", ("check_static", "check_swift_policy", "check_localization", "check_availability_warnings")),
         ):
             for check in checks:
@@ -58,7 +59,7 @@ class PythonWarningTests(unittest.TestCase):
                     path = self.scripts / (check + ".py")
                     path.write_text(PROBE)
                     try:
-                        self.assert_warning_stops(["/bin/bash", "Scripts/" + entry, "base"])
+                        self.assert_warning_stops(["/bin/bash", "Scripts/" + entry])
                     finally:
                         path.write_text("")
 
@@ -70,7 +71,52 @@ class WarningProbe(unittest.TestCase):
     def test_warning(self) -> None:
         warnings.warn("DeskMote warning probe", DeprecationWarning)
 """)
-        self.assert_warning_stops(["/bin/bash", "Scripts/test.sh", "base"])
+        self.assert_warning_stops(["/bin/bash", "Scripts/test.sh"])
+
+    def test_missing_xcode_case_fails_even_when_the_driver_succeeds(self) -> None:
+        for name in ("compare_test_results.py", "validated_data.py"):
+            shutil.copyfile(SCRIPTS / name, self.scripts / name)
+        (self.scripts / "check_swift_policy.py").write_text("""from pathlib import Path
+import sys
+if "--inventory" in sys.argv:
+    Path(sys.argv[-1]).write_text('["Layout/testPanel", "Layout/testMenu"]')
+""")
+        (self.scripts / "lib/xcode.sh").write_text("""require_deskmote_platform() { :; }
+select_deskmote_xcode() { :; }
+xcodebuild() { :; }
+xcrun() {
+    if [[ "$1" == xcresulttool ]]; then
+        cat result.json
+    else
+        printf '#!/bin/sh\\nexit 0\\n' > "${!#}"
+        chmod +x "${!#}"
+    fi
+}
+""")
+        (self.root / "result.json").write_text("""{"testNodes":[{"name":"DeskMote","nodeType":"Test Plan","result":"Passed",
+"children":[{"name":"DeskMoteTests","nodeType":"Unit test bundle","result":"Passed",
+"children":[{"name":"Layout","nodeType":"Test Suite","result":"Passed",
+"children":[{"name":"testMenu","nodeType":"Test Case","result":"Passed",
+"nodeIdentifierURL":"test://com.apple.xcode/DeskMote/DeskMoteTests/Layout/testMenu"}]}]}]}]}""")
+        result = subprocess.run(["/bin/bash", "Scripts/test.sh"], cwd=self.root, capture_output=True, text=True,
+                                env={"PATH": os.environ["PATH"], "TMPDIR": str(self.root)})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("missing", result.stderr)
+        self.assertIn("testPanel", result.stderr)
+
+    def test_python_skip_stops_before_xcode(self) -> None:
+        (self.scripts / "test_skip.py").write_text("""import unittest
+
+class SkipProbe(unittest.TestCase):
+    @unittest.skip("Unavailable input")
+    def test_missing(self) -> None:
+        pass
+""")
+        result = subprocess.run(["/bin/bash", "Scripts/test.sh"], cwd=self.root, capture_output=True, text=True,
+                                env={"PATH": os.environ["PATH"], "TMPDIR": str(self.root), "FIXTURE_PRINT_ARGUMENTS": "YES"})
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("skipped=1", result.stderr)
+        self.assertNotIn("-scheme", result.stdout)
 
     def test_archive_publisher_interpreter_stops_on_warnings(self) -> None:
         (self.scripts / "publish_archive.py").write_text(PROBE)
@@ -90,6 +136,12 @@ class WarningProbe(unittest.TestCase):
         for phase in phases:
             with self.subTest(phase=phase["shellScript"]):
                 self.assert_warning_stops([text(phase["shellPath"]), "-c", text(phase["shellScript"])])
+
+    def test_test_module_compiler_stops_on_warnings(self) -> None:
+        (self.scripts / "compile_test_modules.py").write_text(PROBE)
+        phases = [obj for obj in project_objects(SCRIPTS.parent).values() if obj.get("name") == "Compile test modules"]
+        self.assertEqual(len(phases), 1)
+        self.assert_warning_stops([text(phases[0]["shellPath"]), "-c", text(phases[0]["shellScript"])])
 
     def test_coverage_subprocess_stops_on_warnings(self) -> None:
         shutil.copyfile(SCRIPTS / "test_coverage_summary.py", self.scripts / "test_coverage_summary.py")

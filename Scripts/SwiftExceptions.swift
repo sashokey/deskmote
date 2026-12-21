@@ -84,12 +84,23 @@ private final class ExceptionVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: ImportDeclSyntax) -> SyntaxVisitorContinueKind {
-        let module = node.path.first?.name.text.trimmingCharacters(in: CharacterSet(charactersIn: "`")) ?? ""
-        if module.isEmpty || !ModuleImports.permits(module, in: path) {
-            let line = locations.location(for: node.positionAfterSkippingLeadingTrivia).line
-            print("\(path):\(line): forbidden module import \(module)")
+        checkModule(node.path.first?.name, at: Syntax(node))
+        return .visitChildren
+    }
+
+    override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
+        if node.calledExpression.as(DeclReferenceExprSyntax.self)?.baseName.text == "canImport" {
+            checkModule(node.arguments.first?.expression.firstToken(viewMode: .sourceAccurate), at: Syntax(node))
         }
         return .visitChildren
+    }
+
+    private func checkModule(_ name: TokenSyntax?, at node: Syntax) {
+        let module = name?.text.trimmingCharacters(in: CharacterSet(charactersIn: "`")) ?? ""
+        if module.isEmpty || !ModuleImports.permits(module, in: path) {
+            let line = locations.location(for: node.positionAfterSkippingLeadingTrivia).line
+            print("\(path):\(line): forbidden module dependency \(module)")
+        }
     }
 
     override func visit(_ token: TokenSyntax) -> SyntaxVisitorContinueKind {
@@ -228,11 +239,55 @@ private final class ExceptionVisitor: SyntaxVisitor {
     }
 }
 
+private final class TestInventory: SyntaxVisitor {
+    private(set) var cases: [String] = []
+
+    override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
+        let suite = suitePath(of: node)
+        let name = node.name.text
+        let parameters = node.signature.parameterClause.parameters
+        if let test = node.attributes.compactMap({ $0.as(AttributeSyntax.self) }).first(where: {
+            $0.attributeName.trimmedDescription == "Test"
+        }) {
+            let labels = parameters.map { $0.firstName.text + ":" }.joined()
+            let method = suite + name + "(" + labels + ")"
+            if case let .argumentList(arguments) = test.arguments,
+               let values = arguments.first(where: { $0.label?.text == "arguments" }) {
+                guard let array = values.expression.as(ArrayExprSyntax.self), !array.elements.isEmpty else {
+                    print("Missing explicit parameter cases for \(method)")
+                    return .skipChildren
+                }
+                for element in array.elements {
+                    cases.append(method + "?value=" + element.expression.trimmedDescription)
+                }
+            } else {
+                cases.append(method)
+            }
+        } else if name.hasPrefix("test"), parameters.isEmpty, !suite.isEmpty {
+            cases.append(suite + name)
+        }
+        return .skipChildren
+    }
+
+    private func suitePath(of node: FunctionDeclSyntax) -> String {
+        var parent = node.parent
+        while let scope = parent {
+            if let type = scope.as(ClassDeclSyntax.self) { return type.name.text + "/" }
+            if let type = scope.as(StructDeclSyntax.self) { return type.name.text + "/" }
+            if let type = scope.as(ExtensionDeclSyntax.self) { return type.extendedType.trimmedDescription + "/" }
+            parent = scope.parent
+        }
+        return ""
+    }
+}
+
 private let manifest = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("SwiftSafety.json")
 private let reviewedOperations = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: manifest))
 
 private let complete = CommandLine.arguments.dropFirst().first == "--complete"
-private let paths = CommandLine.arguments.dropFirst(complete ? 2 : 1)
+private let arguments = CommandLine.arguments.dropFirst(complete ? 2 : 1)
+private let inventory = arguments.first == "--inventory" ? TestInventory(viewMode: .sourceAccurate) : nil
+private let paths = arguments.dropFirst(inventory == nil ? 0 : 2)
 if complete {
     for path in Set(reviewed.keys).union(reviewedOperations.keys).subtracting(paths).sorted() {
         print("\(path): missing reviewed source")
@@ -241,6 +296,7 @@ if complete {
 for path in paths {
     let source = try String(contentsOfFile: path, encoding: .utf8)
     let tree = Parser.parse(source: source)
+    if path.hasPrefix("Tests/Unit/") { inventory?.walk(tree) }
     let visitor = ExceptionVisitor(path: path, tree: tree)
     visitor.walk(tree)
     try visitor.verifyReview()
@@ -249,4 +305,7 @@ for path in paths {
             print("\(path): unused review \(entry)")
         }
     }
+}
+if let inventory, let destination = arguments.dropFirst().first {
+    try JSONEncoder().encode(inventory.cases.sorted()).write(to: URL(fileURLWithPath: destination))
 }

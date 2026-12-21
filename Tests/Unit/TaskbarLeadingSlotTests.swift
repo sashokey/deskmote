@@ -1,8 +1,6 @@
 import AppKit
 import XCTest
-#if !DESKMOTE_BASE
 @testable import DeskMoteApps
-#endif
 
 @MainActor
 final class TaskbarLeadingSlotTests: XCTestCase {
@@ -14,7 +12,8 @@ final class TaskbarLeadingSlotTests: XCTestCase {
     }
 
     private func makeOrchestrator(snapshot: @escaping @MainActor () -> ScreenTopologySnapshot) -> TaskbarScreenOrchestrator {
-        Self.detachedOrchestrator(runtime: AppRuntime(tracker: BehaviorInventory(BehaviorDesktop())), ordering: StripOrderStore(),
+        Self.detachedOrchestrator(runtime: AppRuntime(tracker: BehaviorInventory(BehaviorDesktop())),
+                                  ordering: StripOrderStore(defaults: TaskbarMemoryDefaults()),
                                   topology: DisplayTopologyStore(initialSnapshot: snapshot()), snapshot: snapshot)
     }
 
@@ -102,38 +101,14 @@ final class TaskbarLeadingSlotTests: XCTestCase {
         XCTAssertEqual(activated, ["document"])
     }
 
-    #if DESKMOTE_BASE
-    func testBaseUsesOriginalInsetAndHasNoLeadingSlot() throws {
-        _ = try XCTUnwrap(NSScreen.main)
-        var called = false
-        let initial = ScreenTopologySnapshot(physicalDisplayCount: 1, identifiedDisplayUUIDs: [], attributionTable: .empty)
-        let orchestrator = makeOrchestrator { initial }
-        orchestrator.leadingSlotFactory = DeskMoteModuleRegistry.makeLeadingSlotFactory {
-            called = true
-            return { _ in
-                TaskbarLeadingSlot(view: NSView(), leadingInset: 41, isPresented: { false },
-                                  update: { _, _ in }, dismiss: { _ in })
-            }
-        }
-        defer { orchestrator.stop() }
-        orchestrator.start()
-        let content = try XCTUnwrap(orchestrator.units.first?.coordinator.taskbarView?.taskbarContent)
-        XCTAssertFalse(called)
-        XCTAssertFalse(content.subviews.contains { $0.accessibilityIdentifier() == "DeskMote.Apps" })
-        XCTAssertEqual(TaskbarMetrics.leadingInset, 10)
-        XCTAssertEqual(TaskbarMetrics.trailingInset, 10)
-        XCTAssertEqual(TaskbarMetrics.buttonSpacing, 2)
-    }
-    #endif
-
-    #if !DESKMOTE_BASE
     func testMenuOwnerSurvivesOtherDisplayRemoval() throws {
         func topology(_ keys: [String]) -> ScreenTopologySnapshot {
             ScreenTopologySnapshot(physicalDisplayCount: keys.count, identifiedDisplayUUIDs: keys, attributionTable: .empty)
         }
         let initial = topology(["A", "B"])
         let panels = TaskbarPanelSet(runtime: AppRuntime(tracker: BehaviorInventory(BehaviorDesktop())),
-                                     stripOrderStore: StripOrderStore(), displayTopologyStore: DisplayTopologyStore(initialSnapshot: initial),
+                                     stripOrderStore: StripOrderStore(defaults: TaskbarMemoryDefaults()),
+                                     displayTopologyStore: DisplayTopologyStore(initialSnapshot: initial),
                                      spaceStore: TaskbarSpaceStore(read: { _ in nil }, notifications: NotificationCenter()),
                                      startCoordinator: Self.startPanel)
         let apps = AppsModule(store: makeAppsFixtureStore(), appearance: appsTaskbarAppearance,
@@ -155,6 +130,54 @@ final class TaskbarLeadingSlotTests: XCTestCase {
         XCTAssertFalse(panels.units.first?.coordinator === removed)
         XCTAssertEqual(content.subviews.compactMap { $0 as? NSButton }.count, 1)
         owner.presentation.applySpaceFullscreen(true)
+        XCTAssertFalse(content.hasExplicitPopup)
+    }
+
+    func testScreenNotificationPreservesOnlyUnmovedOwnerAndRetiresOldButton() async throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let display = try XCTUnwrap(DisplayIdentity.uuidString(for: screen))
+        let table = WindowDisplayAttribution.Table(displays: [.init(uuid: display, cgFrame: screen.frame)], primaryUUID: display)
+        let two = ScreenTopologySnapshot(physicalDisplayCount: 2, identifiedDisplayUUIDs: [display, "other"], attributionTable: table)
+        let topology = MainActorFixture(two)
+        let desktop = SpaceLayoutSnapshot(orderedSpaceIDs: [1], fullscreenSpaceIDs: [], currentSpaceID: 1)
+        let spaces = TaskbarSpaceStore(read: { _ in .init(layouts: ["Main": desktop]) }, notifications: NotificationCenter())
+        let panels = TaskbarScreenOrchestrator(runtime: AppRuntime(tracker: BehaviorInventory(BehaviorDesktop())),
+            stripOrderStore: StripOrderStore(defaults: TaskbarMemoryDefaults()),
+            displayTopologyStore: DisplayTopologyStore(initialSnapshot: two), spaceStore: spaces,
+            topologySnapshotProvider: { topology.value }, startCoordinator: Self.startPanel, windowAdjustmentEnabled: false)
+        let apps = AppsModule(store: makeAppsFixtureStore(), appearance: appsTaskbarAppearance,
+                              makePanel: Self.makePanel, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
+                              observeWorkspace: false, reduceMotion: { true })
+        panels.leadingSlotFactory = makeFullLeadingSlotFactory(module: apps)
+        defer { panels.stop() }
+        panels.start()
+        let owner = try XCTUnwrap(panels.units.first?.coordinator)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !owner.panelsAreVisible && .now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        XCTAssertTrue(owner.panelsAreVisible)
+        let content = try XCTUnwrap(owner.taskbarView?.taskbarContent)
+        let panel = try XCTUnwrap(owner.dockPanel)
+        let frame = panel.frame
+        let trigger = try XCTUnwrap(content.subviews.compactMap { $0 as? NSButton }.first)
+        let retired = try XCTUnwrap(panels.units.last?.coordinator.taskbarView?.taskbarContent)
+        let oldTrigger = try XCTUnwrap(retired.subviews.compactMap { $0 as? NSButton }.first)
+        trigger.performClick(nil)
+        XCTAssertTrue(content.hasExplicitPopup)
+        topology.value = ScreenTopologySnapshot(physicalDisplayCount: 1, identifiedDisplayUUIDs: [display], attributionTable: table)
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        XCTAssertEqual(panels.units.count, 1)
+        XCTAssertTrue(panels.units.first?.coordinator === owner)
+        XCTAssertEqual(panel.frame, frame)
+        XCTAssertTrue(content.hasExplicitPopup)
+        topology.value = two
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        XCTAssertEqual(panels.units.count, 2)
+        oldTrigger.performClick(nil)
+        XCTAssertFalse(retired.hasExplicitPopup)
+        XCTAssertTrue(content.hasExplicitPopup)
+        panel.setFrame(frame.offsetBy(dx: 4, dy: 0), display: false)
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        XCTAssertEqual(panel.frame, frame)
         XCTAssertFalse(content.hasExplicitPopup)
     }
 
@@ -195,5 +218,4 @@ final class TaskbarLeadingSlotTests: XCTestCase {
         XCTAssertTrue(orchestrator.units.isEmpty)
         XCTAssertFalse(last.hasExplicitPopup)
     }
-    #endif
 }

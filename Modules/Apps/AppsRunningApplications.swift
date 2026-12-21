@@ -30,7 +30,7 @@ struct AppsRunningApplications {
         }
     }
 
-    #if DEBUG || DESKMOTE_TEST
+    #if DESKMOTE_TEST
     static func runningApplications<Application>(in snapshot: [Application],
                                                   state: (Application) -> RunningApplicationState) -> [Application] {
         identifiedRunningApplications(in: snapshot, state: state).map(\.application)

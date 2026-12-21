@@ -1,34 +1,21 @@
 import Foundation
 
-#if !DESKMOTE_BASE && !DESKMOTE_TEST
 import CommandShift
 import FnCommand
 import NaturalSwitch
-#endif
 
 @MainActor
 enum DeskMoteModuleRegistry {
     static func makeLeadingSlotFactory(
         makeFull: (@MainActor () -> TaskbarLeadingSlotFactory)? = nil
     ) -> TaskbarLeadingSlotFactory? {
-        #if DESKMOTE_BASE
-        nil
-        #elseif DESKMOTE_TEST
-        makeFull?()
-        #else
         makeFull?() ?? makeProductionLeadingSlotFactory()
-        #endif
     }
 
     static func production() -> [DeskMoteModuleToggle] {
-        #if DESKMOTE_BASE || DESKMOTE_TEST
-        []
-        #else
         [commandShift(), naturalSwitch(), fnCommand()]
-        #endif
     }
 
-    #if !DESKMOTE_BASE && !DESKMOTE_TEST
     private static func commandShift() -> DeskMoteModuleToggle {
         let service = CommandShiftModule()
         let toggle = DeskMoteModuleToggle(
@@ -74,5 +61,4 @@ enum DeskMoteModuleRegistry {
         service.onInterruption = { [weak toggle] _ in toggle?.moduleStopped(.unavailable) }
         return toggle
     }
-    #endif
 }

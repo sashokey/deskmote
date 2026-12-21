@@ -1,7 +1,6 @@
 import Combine
 import CoreGraphics
 import XCTest
-@testable import DeskMote
 
 @MainActor
 final class DisplayTopologyStoreTests: XCTestCase {

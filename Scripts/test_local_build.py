@@ -23,17 +23,53 @@ def write_version_config(root: Path, version: str) -> None:
 
 
 class LocalBuildTests(unittest.TestCase):
-    def test_only_finder_is_packaged_and_only_in_full(self) -> None:
-        import check_bundle
+    def test_misplaced_xpc_stops_before_signing(self) -> None:
+        for owner in ("extension", "host"):
+            with self.subTest(owner=owner), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                scripts = shutil.copytree(ROOT / "Scripts", root / "Scripts")
+                write_version_config(root, "1.42.2")
+                for check in ("static", "swift_policy", "release_inputs", "availability_warnings", "bundle"):
+                    (scripts / ("check_" + check + ".py")).write_text("")
+                shutil.copyfile(FIXTURES / "xcode.sh", scripts / "lib/xcode.sh")
+                shutil.copyfile(FIXTURES / "binary.sh", scripts / "lib/release_binary.sh")
+                calls = root / "signatures"
+                env = {"PATH": os.environ["PATH"], "FIXTURE_SIGN_LOG": str(calls), "FIXTURE_XPC_LOCATION": owner}
+                result = subprocess.run(["/bin/bash", "Scripts/build.sh"], cwd=root, env=env, capture_output=True, text=True)
+                if owner == "extension":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(len(calls.read_text().splitlines()), 3)
+                else:
+                    self.assertFalse(calls.exists(), "Signing began with XPC embedded in the host")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("Misplaced XPC service: Contents/XPCServices/DeskMoteFinderService.xpc", result.stderr)
 
-        expected: dict[str, set[str]] = {
-            "full": {"DeskMoteFinder.appex"}, "base": set(), "no-finder": set(),
-        }
-        self.assertEqual(check_bundle.VARIANTS, expected)
-        finder = {"DeskMoteFinder.appex"}
-        actual = set(check_bundle.EXTENSIONS)
-        self.assertEqual(actual, finder)
-        self.assertEqual(check_bundle.FINDER_SERVICE, "DeskMoteFinderService.xpc")
+    def test_all_commands_reject_selectors(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scripts = root / "Scripts"
+            lib = scripts / "lib"
+            lib.mkdir(parents=True)
+            for name in ("version.sh", "xcode.sh", "release_binary.sh"):
+                (lib / name).write_text('touch setup-started\nexit 91\n')
+            for command in ("test.sh", "build.sh", "package_release.sh"):
+                shutil.copyfile(ROOT / "Scripts" / command, scripts / command)
+                for args in (["base"], ["full"], ["no-finder"], ["Debug"], ["Release"], ["full", "Release"]):
+                    with self.subTest(command=command, args=args):
+                        result = subprocess.run(["/bin/bash", str(scripts / command), *args],
+                                                cwd=root, capture_output=True, text=True)
+                        self.assertEqual(result.returncode, 2, result.stderr)
+                        self.assertIn("Usage:", result.stderr)
+                        self.assertFalse((root / "setup-started").exists())
+
+    def test_finder_is_the_only_extension_in_the_app(self) -> None:
+        graph = subprocess.check_output(["/usr/bin/plutil", "-convert", "json", "-o", "-",
+                                         str(ROOT / "DeskMote.xcodeproj/project.pbxproj")])
+        objects = dictionaries(mapping(json_value(graph))["objects"])
+        products = [text(objects[text(objects[text(key)]["fileRef"])]["path"])
+                    for phase in objects.values() if phase["isa"] == "PBXCopyFilesBuildPhase"
+                    and phase["dstSubfolderSpec"] == "13" for key in sequence(phase["files"])]
+        self.assertEqual(products, list[str](["DeskMoteFinder.appex"]))
 
     def test_widget_has_no_target_or_implicit_embed(self) -> None:
         project = ROOT / "DeskMote.xcodeproj/project.pbxproj"
@@ -91,10 +127,7 @@ class LocalBuildTests(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0, result.stderr)
                     self.assertIn("test entry", result.stderr)
 
-    def test_base_excludes_apps_target(self) -> None:
-        self.assert_excluded_build_target("base", "DeskMoteApps")
-
-    def test_apps_strings_table_matches_variant(self) -> None:
+    def test_apps_strings_table_matches_catalog(self) -> None:
         import check_bundle
 
         check_apps_table = check_bundle.check_apps_table
@@ -111,48 +144,22 @@ class LocalBuildTests(unittest.TestCase):
                 for language, entries in expected.items()
             }}}}
             catalog.write_text(json.dumps(contents))
-            check_apps_table(app, "base", catalog)
             with self.assertRaisesRegex(SystemExit, "Missing Apps"):
-                check_apps_table(app, "full", catalog)
+                check_apps_table(app, catalog)
             for language, entries in expected.items():
                 table = resources / f"{language}.lproj/Apps.strings"
                 table.parent.mkdir(parents=True)
                 table.write_bytes(plistlib.dumps(entries))
-            for variant in ("full", "no-finder"):
-                check_apps_table(app, variant, catalog)
-            with self.assertRaisesRegex(SystemExit, "Unexpected Apps"):
-                check_apps_table(app, "base", catalog)
+            check_apps_table(app, catalog)
             english = resources / "en.lproj/Apps.strings"
             english.write_bytes(plistlib.dumps(dict[str, str]()))
             with self.subTest(defect="missing key"), self.assertRaisesRegex(SystemExit, "Unexpected Apps translation for en: Pinned"):
-                check_apps_table(app, "full", catalog)
+                check_apps_table(app, catalog)
             english.write_bytes(plistlib.dumps(expected["en"]))
             wrong = {"Pinned": "Pinned"}
             (resources / "ru.lproj/Apps.strings").write_bytes(plistlib.dumps(wrong))
             with self.assertRaisesRegex(SystemExit, "Unexpected Apps translation"):
-                check_apps_table(app, "full", catalog)
-
-    def test_exclusion_builds_reject_excluded_targets_even_if_the_bundle_is_valid(self) -> None:
-        self.assert_excluded_build_target("no-finder", "DeskMoteFinderService")
-
-    def assert_excluded_build_target(self, variant: str, target: str) -> None:
-        with self.subTest(variant=variant), tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            scripts = root / "Scripts"
-            (scripts / "lib").mkdir(parents=True)
-            write_version_config(root, "1.29.1")
-            (scripts / "check_static.py").touch()
-            (scripts / "check_swift_policy.py").touch()
-            (scripts / "check_bundle.py").touch()
-            (scripts / "check_availability_warnings.py").touch()
-            shutil.copyfile(FIXTURES / "binary.sh", scripts / "lib/release_binary.sh")
-            shutil.copyfile(FIXTURES / "xcode.sh", scripts / "lib/xcode.sh")
-            shutil.copyfile(Path(__file__).with_name("build.sh"), scripts / "build.sh")
-            shutil.copyfile(Path(__file__).with_name("lib") / "version.sh", scripts / "lib/version.sh")
-            result = subprocess.run(["/bin/bash", "Scripts/build.sh", variant], cwd=root,
-                                    env={"PATH": os.environ["PATH"], "FIXTURE_TARGET": target}, capture_output=True, text=True)
-            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-            self.assertIn(variant, result.stderr)
+                check_apps_table(app, catalog)
 
     def test_failed_archive_verification_leaves_the_release_name_available(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -201,9 +208,13 @@ class LocalBuildTests(unittest.TestCase):
                     self.assertNotEqual(failed_startup.returncode, 0)
                     self.assertIn("installation", failed_startup.stderr)
                     self.assertFalse(archive.exists())
+            calls = root / "build-calls"
+            environment["FIXTURE_BUILD_CALLS"] = str(calls)
             retried = package()
             self.assertEqual(retried.returncode, 0, retried.stderr)
             self.assertTrue(archive.is_file())
+            self.assertTrue(calls.exists())
+            self.assertEqual(calls.read_text().splitlines(), list[str](["0"]))
 
     def test_local_build_reads_version_from_xcode_configuration(self) -> None:
         scripts = Path(__file__).resolve().parent
@@ -217,12 +228,15 @@ class LocalBuildTests(unittest.TestCase):
             (root / "Scripts/check_swift_policy.py").touch()
             (root / "Scripts/lib/release_binary.sh").touch()
             shutil.copyfile(FIXTURES / "xcode.sh", root / "Scripts/lib/xcode.sh")
-            command = ["/bin/bash", "Scripts/build.sh", "full"]
+            command = ["/bin/bash", "Scripts/build.sh"]
             environment = {"PATH": os.environ["PATH"], "DESKMOTE_VERSION": "42", "FIXTURE_REVISION": revision}
             write_version_config(root, "1.42.2")
             result = subprocess.run(command, cwd=root, env=environment, capture_output=True, text=True)
             self.assertEqual(result.returncode, 42, result.stderr)
-            self.assertIn(f"DESKMOTE_SOURCE_REVISION={revision}", result.stderr.splitlines())
+            options = result.stderr.splitlines()
+            self.assertIn(f"DESKMOTE_SOURCE_REVISION={revision}", options)
+            self.assertEqual(options[options.index("-configuration") + 1], "Release")
+            self.assertFalse(any(value.startswith("DESKMOTE_VARIANT=") for value in options))
             self.assertNotIn("MARKETING_VERSION=", result.stderr)
             self.assertNotIn("CURRENT_PROJECT_VERSION=", result.stderr)
             for status in (" M Core/Window.swift", "M  Scripts/test.sh", "?? Extra.swift"):

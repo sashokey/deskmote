@@ -2,7 +2,6 @@ import Foundation
 import ServiceManagement
 import Synchronization
 import XCTest
-@testable import DeskMote
 
 final class LaunchAtLoginServiceTests: XCTestCase {
     func testModernStatusMappingPreservesApprovalRequirement() {

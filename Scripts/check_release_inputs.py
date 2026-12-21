@@ -39,8 +39,7 @@ DEV_MARKER = re.compile(r"deskmote-dev-(?:test|fill-check)|Dev(?:TestScenario|Te
 IPC = re.compile(r"NSXPC(?:Connection|Listener)|GlobalMachService|MachServiceName|CFSocket|NWListener|DistributedNotificationCenter|NSScriptCommand")
 PROCESS = re.compile(r"OBJC_CLASS_\$_NSTask|Foundation7Process|\b_posix_spawnp?\b|\b_execv[a-z]*\b|\b_system\b")
 NESTED = {"DeskMoteFinder", "DeskMoteFinderService"}
-FULL = {"DeskMote", "DeskMoteApps", "CommandShift", "NaturalSwitch", "FnCommand", *NESTED}
-VARIANT_TARGETS = {"full": FULL, "base": {"DeskMote"}, "no-finder": FULL - NESTED}
+PRODUCT_TARGETS = {"DeskMote", "DeskMoteApps", "CommandShift", "NaturalSwitch", "FnCommand", *NESTED}
 MACHO = {bytes.fromhex(value) for value in ("feedface", "cefaedfe", "feedfacf", "cffaedfe", "cafebabe", "bebafeca", "cafebabf", "bfbafeca")}
 
 
@@ -116,7 +115,7 @@ def check_dependencies(path: Path, target: str, reader: Reader) -> None:
             f"Unexpected dynamic loader configuration in {target}")
 
 
-def check_executables(app: Path, variant: str, executables: list[tuple[Path, str]], reader: Reader) -> None:
+def check_executables(app: Path, executables: list[tuple[Path, str]], reader: Reader) -> None:
     expected = {path for path, _ in executables}
     actual = set()
     for path in app.rglob("*"):
@@ -129,7 +128,7 @@ def check_executables(app: Path, variant: str, executables: list[tuple[Path, str
             actual.add(path)
     require(actual == expected, f"Unexpected executable layout: {sorted(str(path.relative_to(app)) for path in actual ^ expected)}")
     for path, target in executables:
-        links = VARIANT_TARGETS[variant] - NESTED if target == "DeskMote" else None
+        links = PRODUCT_TARGETS - NESTED if target == "DeskMote" else None
         audit_symbols(target, *symbols(path, reader), linked_targets=links)
         check_dependencies(path, target, reader)
 
@@ -259,11 +258,11 @@ def validate_link_map(path: Path, known_objects: dict[str, dict[str, Path]], all
     return seen
 
 
-def check_build(derived_data: Path, variant: str) -> None:
+def check_build(derived_data: Path) -> None:
     root = derived_data / "Build/Intermediates.noindex/DeskMote.build/Release"
     products = (derived_data / "Build/Products/Release").resolve(strict=True)
     sdk = Path(run("/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-path").decode().strip()).resolve(strict=True)
-    expected = VARIANT_TARGETS[variant]
+    expected = PRODUCT_TARGETS
     known_objects = {}
     maps = {}
     for target in sorted(expected):
@@ -295,18 +294,16 @@ def check_build(derived_data: Path, variant: str) -> None:
 
 
 class Arguments(argparse.Namespace):
-    variant: str
     derived_data: Path
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("variant", choices=VARIANT_TARGETS)
     parser.add_argument("derived_data", type=Path)
     args = parser.parse_args(namespace=Arguments())
     check_source(ROOT)
-    check_build(args.derived_data, args.variant)
-    print(f"Verified source and compiled input ownership for {args.variant}")
+    check_build(args.derived_data)
+    print("Verified source and compiled input ownership")
 
 
 if __name__ == "__main__":
