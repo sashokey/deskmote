@@ -280,6 +280,7 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
 
     func stopMenuActions() {
         commands.stop()
+        footer.stopObserving()
         picker.invalidateCatalogModeControl()
         runningMenu.invalidate()
         clearPointer()

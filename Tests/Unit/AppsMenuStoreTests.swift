@@ -504,6 +504,7 @@ extension XCTestCase {
         defaults: UserDefaults? = nil,
         applicationDirectories: [URL] = [],
         runningApplicationSnapshot: @escaping () -> [NSRunningApplication] = { [] },
+        readDockBadges: (@MainActor () async -> [String: String])? = nil,
         readIcon: (@MainActor (URL) async -> NSImage)? = nil,
         readIndex: AppsMenuStore.ReadIndex? = nil,
         systemFileManager: AppsMenuApplication? = nil,
@@ -519,7 +520,7 @@ extension XCTestCase {
             addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         }
         return AppsMenuStore(isDeskMote: ApplicationIdentity.isDeskMote, defaults: fixtureDefaults, applicationDirectories: applicationDirectories,
-                             runningApplicationSnapshot: runningApplicationSnapshot,
+                             runningApplicationSnapshot: runningApplicationSnapshot, readDockBadges: readDockBadges,
                              readIcon: readIcon ?? { _ in
                                  NSImage(size: NSSize(width: 64, height: 64), flipped: false) { rect in
                                      NSColor.systemGreen.setFill()

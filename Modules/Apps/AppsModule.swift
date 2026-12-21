@@ -69,8 +69,9 @@ public final class AppsModule {
 
     public convenience init(appearance: AppsAppearance, makePanel: @escaping @MainActor (CGRect) -> NSPanel,
                             makeMenuItem: @escaping AppsMenuItemFactory,
+                            readDockBadges: @escaping @MainActor () async -> [String: String],
                             isDeskMote: @escaping @Sendable (String?) -> Bool) {
-        self.init(store: AppsMenuStore(isDeskMote: isDeskMote),
+        self.init(store: AppsMenuStore(isDeskMote: isDeskMote, readDockBadges: readDockBadges),
                   appearance: appearance, makePanel: makePanel, makeMenuItem: makeMenuItem,
                   observeWorkspace: true,
                   reduceMotion: { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion })

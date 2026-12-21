@@ -20,6 +20,7 @@ func makeProductionLeadingSlotFactory() -> TaskbarLeadingSlotFactory {
     return makeFullLeadingSlotFactory(module: AppsModule(
         appearance: appsTaskbarAppearance, makePanel: TaskbarPopupController.makeStandardPanel,
         makeMenuItem: TaskbarNativeMenuFactory.actionItem,
+        readDockBadges: { await AXDockBadges.read() },
         isDeskMote: ApplicationIdentity.isDeskMote
     ))
 }

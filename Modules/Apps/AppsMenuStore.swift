@@ -138,6 +138,7 @@ final class AppsMenuStore {
     let pinboard: AppsPinboard
     let launcher: AppsLauncher
     let running: AppsRunningApplications
+    let readDockBadges: (@MainActor () async -> [String: String])?
     let icons: AppsIconQueue
 
     var catalogSnapshot: AppsMenuCatalog? { cache.catalogSnapshot }
@@ -145,6 +146,7 @@ final class AppsMenuStore {
     init(isDeskMote: @escaping @Sendable (String?) -> Bool = { _ in false },
          defaults: UserDefaults = .standard, applicationDirectories: [URL]? = nil,
          runningApplicationSnapshot: @escaping () -> [NSRunningApplication] = { NSWorkspace.shared.runningApplications },
+         readDockBadges: (@MainActor () async -> [String: String])? = nil,
          readIcon: (@MainActor (URL) async -> NSImage)? = nil,
          readIndex: ReadIndex? = nil,
          systemFileManager: AppsMenuApplication? = nil,
@@ -165,6 +167,7 @@ final class AppsMenuStore {
         self.catalogNow = catalogNow
         icons = AppsIconQueue(readIcon: readIcon)
         running = AppsRunningApplications(snapshot: runningApplicationSnapshot)
+        self.readDockBadges = readDockBadges
         cache = AppsCatalogCache(defaults: defaults, applicationDirectories: applicationDirectories,
                                  usesIndex: catalogIndex != nil)
         pinboard = AppsPinboard(defaults: defaults)

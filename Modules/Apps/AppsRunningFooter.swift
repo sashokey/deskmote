@@ -18,6 +18,8 @@ final class AppsRunningFooter: AppsMenuCanvas {
     private let footerRule = AppsMenuBox(radius: 0, fill: .white.withAlphaComponent(0.12))
     var isSettled = false
     private let observation: AppsRunningObservation
+    private var isObserving = false
+    private var badgeTask: Task<Void, Never>?
     private let viewport: AppsRunningViewport
     private let motion: AppsRunningMotion
 
@@ -58,6 +60,7 @@ final class AppsRunningFooter: AppsMenuCanvas {
     required init?(coder: NSCoder) { nil }
 
     isolated deinit {
+        badgeTask?.cancel()
         motion.stopFrames()
         observation.stopObserving()
     }
@@ -89,8 +92,49 @@ final class AppsRunningFooter: AppsMenuCanvas {
         viewport.tiles.content(for: key, button: button)
     }
 
-    func startObserving() { observation.startObserving() }
-    func stopObserving() { observation.stopObserving() }
+    func startObserving() {
+        isObserving = true
+        observation.startObserving()
+        startBadgeUpdates()
+    }
+
+    func stopObserving() {
+        isObserving = false
+        observation.stopObserving()
+        stopBadgeUpdates()
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        stopBadgeUpdates()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        startBadgeUpdates()
+    }
+
+    private func startBadgeUpdates() {
+        guard isObserving, badgeTask == nil, acceptsMenuActions, !isHiddenOrHasHiddenAncestor,
+              let read = store.readDockBadges else { return }
+        badgeTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let labels = await read()
+                guard !Task.isCancelled, self?.acceptsMenuActions == true else { return }
+                self?.viewport.tiles.updateBadges(labels)
+                do {
+                    try await Task.sleep(for: .seconds(1), tolerance: .milliseconds(100))
+                } catch { return }
+            }
+        }
+    }
+
+    private func stopBadgeUpdates() {
+        badgeTask?.cancel()
+        badgeTask = nil
+        viewport.tiles.updateBadges([:])
+    }
+
     func refresh() { observation.refresh() }
     func stopMotion(settle: Bool) { motion.stopMotion(settle: settle) }
 

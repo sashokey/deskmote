@@ -3,6 +3,61 @@ import Combine
 import Synchronization
 import XCTest
 
+final class AXDockBadgeTests: XCTestCase {
+    func testReadsOnlyApplicationLabelsFromTheDockList() {
+        let reader = AXDockBadges(accessibility: DockFixture())
+        XCTAssertEqual(reader.labels(for: -1), ["/fixture/Chat Room.app": "7", "/fixture/Mail.app": "•"])
+    }
+
+    func testUnavailableDockHasNoBadges() {
+        XCTAssertTrue(AXDockBadges(accessibility: DockFixture()).labels(for: -99).isEmpty)
+    }
+
+    private struct DockFixture: AccessibilityOperations {
+        func application(_ pid: pid_t) -> AXUIElement { AXUIElementCreateApplication(pid) }
+        func copy(_ element: AXUIElement, _ attribute: CFString) -> (AXError, CFTypeRef?) {
+            if attribute as String == kAXRoleAttribute {
+                return (.success, element == application(-3) ? kAXListRole as CFString : kAXGroupRole as CFString)
+            }
+            guard attribute as String == kAXChildrenAttribute else { return (.attributeUnsupported, nil) }
+            if element == application(-1) { return (.success, [application(-2), application(-3)] as CFArray) }
+            if element == application(-3) { return (.success, (4...10).map { application(-pid_t($0)) } as CFArray) }
+            return (.cannotComplete, nil)
+        }
+
+        func copyAttributes(_ element: AXUIElement, _ attributes: [String]) -> (AXError, [CFTypeRef]?) {
+            let rows = [
+                ("Chat Room", "7"), ("Mail", "•"), ("Empty", "  "), ("Missing", ""),
+                ("Folder", "4"), ("WrongType", "2"), ("InvalidURL", "3")
+            ]
+            guard let index = rows.indices.first(where: { application(-pid_t($0 + 4)) == element }) else {
+                return (.invalidUIElement, nil)
+            }
+            let (name, label) = rows[index]
+            return (.success, attributes.map { key -> CFTypeRef in
+                switch key {
+                case kAXSubroleAttribute:
+                    return name == "Folder" ? kAXFolderDockItemSubrole as CFString : kAXApplicationDockItemSubrole as CFString
+                case kAXURLAttribute:
+                    if name == "InvalidURL" { return kCFNull }
+                    return URL(fileURLWithPath: "/fixture/\(name).app", isDirectory: true) as CFURL
+                case "AXStatusLabel":
+                    if name == "WrongType" { return kCFBooleanTrue }
+                    return label.isEmpty ? kCFNull : label as CFString
+                default: return kCFNull
+                }
+            })
+        }
+
+        func setTimeout(_ element: AXUIElement, _ timeout: Float) -> AXError { .success }
+        func pid(_ element: AXUIElement) -> pid_t? { nil }
+        func windowID(_ element: AXUIElement) -> CGWindowID? { nil }
+        func isSettable(_ element: AXUIElement, _ attribute: CFString) -> (AXError, Bool) { (.notImplemented, false) }
+        func set(_ element: AXUIElement, _ attribute: CFString, _ value: CFTypeRef) -> AXError { .notImplemented }
+        func perform(_ element: AXUIElement, _ action: CFString) -> AXError { .notImplemented }
+    }
+}
+
 final class ExternalWindowGeometryTests: XCTestCase {
     func testInventoryRejectsInvalidKnownGeometryBeforeTabFolding() {
         let app = AppTrackerWindowEligibility.Application(

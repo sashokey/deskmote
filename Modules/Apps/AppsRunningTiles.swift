@@ -7,11 +7,27 @@ final class AppsRunningTiles {
     private let icons: AppsMenuIcons
     private var runningTiles: [Key: Tile] = [:]
     private var runningFooterOrder: [Key] = []
+
+    @MainActor
     private struct Tile {
         let button: AppsMenuButton
         let content: Content
         let icon: NSImageView
         let indicator: AppsMenuBox?
+        let badgePath: String?
+        var badge: AppsRunningBadge?
+
+        mutating func showBadge(_ text: String?) {
+            guard text != badge?.text else { return }
+            badge?.removeFromSuperview()
+            badge = text.map { AppsRunningBadge(text: $0, iconFrame: icon.frame) }
+            if let badge { button.addSubview(badge) }
+            updateAccessibilityLabel()
+        }
+
+        func updateAccessibilityLabel() {
+            button.setAccessibilityLabel(badge.map { "\(content.name), \($0.text)" } ?? content.name)
+        }
     }
 
     struct Change {
@@ -27,6 +43,13 @@ final class AppsRunningTiles {
     var frames: [Key: CGRect] { runningTiles.mapValues { $0.button.frame } }
 
     func button(for key: Key) -> AppsMenuButton? { runningTiles[key]?.button }
+
+    func updateBadges(_ labelsByPath: [String: String]) {
+        for key in runningFooterOrder {
+            let path = runningTiles[key]?.badgePath
+            runningTiles[key]?.showBadge(path.flatMap { labelsByPath[$0] })
+        }
+    }
 
     func removeInsertionAnimations() {
         for tile in runningTiles.values { tile.button.layer?.removeAnimation(forKey: "apps-running-appear") }
@@ -133,7 +156,60 @@ final class AppsRunningTiles {
             previous?.indicator?.removeFromSuperview()
             indicator = nil
         }
-        runningTiles[key] = Tile(button: button, content: content, icon: icon, indicator: indicator)
+        var tile = Tile(button: button, content: content, icon: icon, indicator: indicator,
+                        badgePath: content.url?.standardizedFileURL.path, badge: previous?.badge)
+        if previous?.content.url != content.url || previous?.content.process !== content.process {
+            tile.showBadge(nil)
+        } else if let badge = tile.badge {
+            badge.position(over: iconFrame)
+            if previous?.content.name != content.name { tile.updateAccessibilityLabel() }
+        }
+        runningTiles[key] = tile
         return button
     }
+}
+
+private final class AppsRunningBadge: NSView {
+    private static let background = NSGradient(
+        starting: NSColor(srgbRed: 1, green: 0.26, blue: 0.22, alpha: 1),
+        ending: NSColor(srgbRed: 0.91, green: 0.13, blue: 0.09, alpha: 1)
+    )
+    private let label: NSTextField
+    var text: String { label.stringValue }
+
+    init(text: String, iconFrame: CGRect) {
+        label = NSTextField(labelWithString: text)
+        super.init(frame: .zero)
+        setAccessibilityElement(false)
+        label.setAccessibilityElement(false)
+        label.textColor = .white
+        label.alignment = .center
+        label.lineBreakMode = .byTruncatingTail
+        label.maximumNumberOfLines = 1
+        addSubview(label)
+        position(over: iconFrame)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func position(over icon: CGRect) {
+        let height: CGFloat = 15
+        let padding: CGFloat = 2
+        for size in stride(from: 8.0, through: 5.0, by: -0.5) {
+            label.font = .systemFont(ofSize: size)
+            if label.fittingSize.width + padding <= icon.width { break }
+        }
+        let size = label.fittingSize
+        let width = min(icon.width, max(height, ceil(size.width) + padding))
+        frame = CGRect(x: icon.maxX - width, y: floor(icon.minY), width: width, height: height)
+        label.frame = CGRect(x: 0, y: (height - size.height) / 2, width: width, height: size.height)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let radius = bounds.height / 2
+        let capsule = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
+        Self.background?.draw(in: capsule, angle: -90)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

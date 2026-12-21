@@ -590,7 +590,8 @@ final class AppsMenuViewTests: XCTestCase {
         let finder: AppsMenuApplication
     }
 
-    private func footerFixture(_ running: [RunningFixture], width: CGFloat = 642) -> FooterFixture {
+    private func footerFixture(_ running: [RunningFixture], width: CGFloat = 642,
+                               readDockBadges: (@MainActor () async -> [String: String])? = nil) -> FooterFixture {
         let inventory = FooterInventory(running: running)
         let clock = FooterClock()
         let finder = AppsMenuApplication(id: "test.finder", name: "Finder Fixture",
@@ -600,6 +601,7 @@ final class AppsMenuViewTests: XCTestCase {
         panel.isReleasedWhenClosed = false
         panel.simulatesVisibility = true
         let store = makeAppsFixtureStore(applicationDirectories: [], runningApplicationSnapshot: { inventory.running },
+            readDockBadges: readDockBadges,
             systemFileManager: finder, openApplication: { url, _ in inventory.opened.append(url) })
         let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
             frame: frame, store: store, reduceMotion: { inventory.reduceMotion },
@@ -608,6 +610,103 @@ final class AppsMenuViewTests: XCTestCase {
         panel.contentView = view
         view.presentedOpeningFinished()
         return FooterFixture(panel: panel, view: view, clock: clock, inventory: inventory, store: store, finder: finder)
+    }
+
+    func testRunningFooterMirrorsDockBadgesWithoutReplacingButtons() async throws {
+        let apps = makeRunningFixtures(count: 2)
+        apps[0].location = URL(fileURLWithPath: "/fixture/Chat.app", isDirectory: true)
+        apps[1].location = URL(fileURLWithPath: "/other/Chat.app", isDirectory: true)
+        let snapshots = [
+            ["/fixture/Chat.app": "1", "/fixture/Finder.app": "•"],
+            ["/fixture/Chat.app": "123"],
+            ["/fixture/Chat.app": "123456789"],
+            [:]
+        ]
+        var index = 0
+        let fixture = footerFixture(apps) { snapshots[index] }
+        defer { fixture.panel.close() }
+        let chat = try XCTUnwrap(button(apps[0].name, in: fixture.view))
+        let other = try XCTUnwrap(button(apps[1].name, in: fixture.view))
+        let finder = try XCTUnwrap(button(fixture.finder.name, in: fixture.view))
+        let initialFrame = chat.frame
+        let icon = try XCTUnwrap(chat.subviews.compactMap { $0 as? NSImageView }.first)
+        func badge(_ button: NSButton) -> NSTextField? {
+            descendants(of: button, as: NSTextField.self).first { !$0.isHiddenOrHasHiddenAncestor }
+        }
+        for expected in ["1", "123", "123456789", nil] {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while badge(chat)?.stringValue != expected, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertEqual(badge(chat)?.stringValue, expected)
+            XCTAssertNil(badge(other))
+            XCTAssertEqual(badge(finder)?.stringValue, index == 0 ? "•" : nil)
+            XCTAssertTrue(button(apps[0].name, in: fixture.view) === chat)
+            XCTAssertEqual(chat.frame, initialFrame)
+            XCTAssertTrue(chat.subviews.contains(icon))
+            if let expected {
+                let label = try XCTUnwrap(badge(chat))
+                XCTAssertLessThanOrEqual(label.fittingSize.width, label.frame.width)
+                let bubble = try XCTUnwrap(label.parentView)
+                if expected == "1" {
+                    XCTAssertEqual(bubble.frame.width, bubble.frame.height)
+                } else {
+                    XCTAssertGreaterThan(bubble.frame.width, bubble.frame.height)
+                }
+                let rect = label.convert(label.bounds, to: chat)
+                XCTAssertTrue(chat.hitTest(chat.convert(CGPoint(x: rect.midX, y: rect.midY), to: chat.parentView)) === chat)
+                XCTAssertTrue(chat.bounds.contains(rect))
+                XCTAssertEqual(rect.maxX, icon.frame.maxX)
+                XCTAssertLessThan(rect.midY, icon.frame.midY)
+                XCTAssertEqual(chat.accessibilityLabel(), "\(apps[0].name), \(expected)")
+                index += 1
+            } else {
+                XCTAssertEqual(chat.accessibilityLabel(), apps[0].name)
+            }
+        }
+        XCTAssertEqual(fixture.clock.starts, 0)
+    }
+
+    func testRunningFooterStartsBadgeUpdatesWhenEarlySearchClears() async throws {
+        let app = RunningFixture()
+        app.location = URL(fileURLWithPath: "/fixture/Chat.app")
+        let store = makeAppsFixtureStore(runningApplicationSnapshot: { [app] },
+                                         readDockBadges: { ["/fixture/Chat.app": "5"] })
+        let frame = CGRect(x: 0, y: 0, width: 642, height: 676)
+        let panel = PointerPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        defer { panel.close() }
+        let menu = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
+                                frame: frame, store: store, reduceMotion: { true }, deferCatalog: true) {}
+        menu.prepareForPresentation(size: frame.size)
+        panel.contentView = menu
+        try editSearch("chat", in: menu)
+        menu.presentedFirstFrame()
+        let chat = try XCTUnwrap(button(app.name, in: menu))
+        XCTAssertTrue(chat.isHiddenOrHasHiddenAncestor)
+        try editSearch("", in: menu)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while chat.accessibilityLabel() == app.name, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(chat.accessibilityLabel(), "\(app.name), 5")
+    }
+
+    func testRunningFooterRejectsLateBadgesAfterDismissal() async throws {
+        let app = RunningFixture()
+        app.location = URL(fileURLWithPath: "/fixture/Chat.app")
+        var pending: CheckedContinuation<[String: String], Never>?
+        let fixture = footerFixture([app]) { await withCheckedContinuation { pending = $0 } }
+        defer { fixture.panel.close() }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while pending == nil, ContinuousClock.now < deadline { await Task.yield() }
+        let read = try XCTUnwrap(pending)
+        fixture.view.stopMenuActions()
+        read.resume(returning: ["/fixture/Chat.app": "42"])
+        await Task.yield()
+        let chat = try XCTUnwrap(button(app.name, in: fixture.view))
+        XCTAssertEqual(chat.accessibilityLabel(), app.name)
+        XCTAssertTrue(descendants(of: chat, as: NSTextField.self).allSatisfy(\.isHiddenOrHasHiddenAncestor))
     }
 
     func testRunningFooterMembershipStartsAtCurrentGeometry() throws {
