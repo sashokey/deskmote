@@ -67,7 +67,12 @@ struct TaskbarPointerPosition {
 }
 
 @MainActor
-final class TaskbarButtonView: NSButton {
+@objc protocol TaskbarIndicatorAnimating: AnyObject {
+    var indicatorProgress: CGFloat { get set }
+}
+
+@MainActor
+final class TaskbarButtonView: NSButton, TaskbarIndicatorAnimating {
     enum ActionTargets: Equatable {
         case window(WindowActionIdentity)
         case list(Set<WindowActionIdentity>)
@@ -100,6 +105,7 @@ final class TaskbarButtonView: NSButton {
     var onEndDrag: ((NSEvent?, Bool) -> Void)?
     var reduceMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     @objc dynamic var indicatorProgress: CGFloat = 0 { didSet { updateIndicator() } }
+    var indicatorAnimator: (TaskbarButtonView) -> any TaskbarIndicatorAnimating = { $0.animator() }
     let selectionView = NSBox()
     let iconView = NSImageView()
     let titleLabel = NSTextField(labelWithString: "")
@@ -345,7 +351,7 @@ final class TaskbarButtonView: NSButton {
         NSAnimationContext.runAnimationGroup { context in
             context.duration = duration
             selectionView.animator().alphaValue = selection.opacity
-            animator().indicatorProgress = progress
+            indicatorAnimator(self).indicatorProgress = progress
             if duration == 0 { indicatorProgress = progress }
         }
     }
