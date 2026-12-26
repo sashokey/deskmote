@@ -1978,12 +1978,13 @@ final class InventoryLifecycleTests: XCTestCase {
         XCTAssertEqual(tracker.snapshot.windows.values.map(\.title), ["Dashboard"])
     }
 
-    private func ownedTracker(reader: any AppTrackerWindowReading, process: OwnedApplicationProcess) -> AppTracker {
-        let pid = NSRunningApplication.current.processIdentifier
+    private func ownedTracker(reader: any AppTrackerWindowReading, process: OwnedApplicationProcess,
+                              pid: pid_t = NSRunningApplication.current.processIdentifier) -> AppTracker {
         let cg = AppTrackerCGWindowSnapshot(allWindowIDs: [77], onScreenWindowIDs: [77],
             windowIDsByPID: [pid: [77]], alphaByWindowID: [77: 1])
         return AppTracker(reader: reader, processProvider: process,
-                          cgSnapshotProvider: { cg }, onScreenWindowIDsProvider: { [77] }, frontmostPIDProvider: { -43000 })
+                          cgSnapshotProvider: { cg }, onScreenWindowIDsProvider: { [77] }, frontmostPIDProvider: { -43000 },
+                          makeWindowObserver: { AppWindowObserver(pid: $0, makeSession: { _, _ in nil }) })
     }
 
     func testLateAdmissionCannotReplaceTheBindingOfAnAlreadyAdmittedHelper() async {
@@ -2042,9 +2043,10 @@ final class InventoryLifecycleTests: XCTestCase {
         for hostDied in [true, false] {
             let reader = AdmissionWindowReader()
             let process = OwnedApplicationProcess()
-            let tracker = ownedTracker(reader: reader, process: process)
+            let helper = FamilyRunningApplication.family[1]
+            let tracker = ownedTracker(reader: reader, process: process, pid: helper.processIdentifier)
             defer { tracker.stop() }
-            tracker.runAdmissionForTesting(source: "seed", application: embeddedApplication)
+            tracker.runAdmissionForTesting(source: "seed", app: helper, application: helper.eligibility)
             for task in tracker.pendingInventoryWorkForTesting { await task.value }
             let first = try XCTUnwrap(tracker.snapshot.windows.values.first)
             XCTAssertEqual(first.owningApplication?.generation, ProcessGeneration(timeval(tv_sec: 10, tv_usec: 1)))
