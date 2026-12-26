@@ -1276,7 +1276,7 @@ final class TaskbarBehaviorTests: XCTestCase {
         let topology = DisplayTopologyStore(initialSnapshot: .init(physicalDisplayCount: 0,
             identifiedDisplayUUIDs: [], attributionTable: .empty))
         let coordinator = PanelCoordinator(placement: .fixed(displayUUID: "left"),
-            runtime: fixture.runtime, stripOrderStore: StripOrderStore(), displayTopologyStore: topology,
+            runtime: fixture.runtime, stripOrderStore: StripOrderStore(defaults: TaskbarMemoryDefaults()), displayTopologyStore: topology,
             screenProvider: { [] }, mainScreenProvider: { nil })
         coordinator.taskbarPresenter = fixture.presenter
         coordinator.taskbarView = fixture.view
@@ -1359,11 +1359,14 @@ final class TaskbarBehaviorTests: XCTestCase {
                 guard let key = coordinator.fixedUnitDisplayUUID else { return false }
                 let popup = BehaviorPopup()
                 popups[key] = popup
-                return coordinator.setupDockPanel { frame in
+                return coordinator.setupDockPanel(makeTaskbarView: { frame in
                     TaskbarView(frame: frame, popup: popup, contextMenu: BehaviorMenu(),
                                 delay: { _ in completedDelays += 1 })
-                }
-            })
+                }, makeDockPanel: { frame in
+                    PanelLifecycleTests.DetachedDockPanel(contentRect: frame, styleMask: .borderless,
+                                                          backing: .buffered, defer: true)
+                })
+            }, windowAdjustmentEnabled: false)
         defer { orchestrator.stop() }
         orchestrator.start()
         await wait { spaces.activeLayouts.count == 2 }
@@ -2674,7 +2677,8 @@ final class ApplicationBehaviorTests: XCTestCase {
                 effects.panelCreations += 1
                 let panels = TaskbarScreenOrchestrator(runtime: runtime, stripOrderStore: ordering, displayTopologyStore: topology,
                     spaceStore: TaskbarSpaceStore(read: { _ in nil }, notifications: NotificationCenter()),
-                    topologySnapshotProvider: { .init(physicalDisplayCount: 0, identifiedDisplayUUIDs: [], attributionTable: .empty) })
+                    topologySnapshotProvider: { .init(physicalDisplayCount: 0, identifiedDisplayUUIDs: [], attributionTable: .empty) },
+                    windowAdjustmentEnabled: false)
                 effects.panels = panels
                 return panels
             }

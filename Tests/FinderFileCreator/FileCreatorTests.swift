@@ -31,9 +31,11 @@ enum FileCreatorTests {
     }
 
     private static func testFinderMenuOffersOnlyNewTextDocument() throws {
+        let failureSignals = Mutex(0)
         let finder = FinderSync(
             targetedURL: { URL(fileURLWithPath: "/tmp", isDirectory: true) },
-            submit: { _, _ in .failed }
+            submit: { _, _ in .failed },
+            signalFailure: { failureSignals.withLock { $0 += 1 } }
         )
         guard let menu = finder.menu(for: .contextualMenuForContainer) else {
             throw Failure("Finder must receive the menu")
@@ -43,11 +45,14 @@ enum FileCreatorTests {
                    "Finder must show exactly New Text Document, found \(items.map(\.title))")
         try expect(items.allSatisfy { $0.isEnabled && $0.action != nil && $0.submenu == nil },
                    "The creation command must be directly actionable")
+        try expect(failureSignals.withLock { $0 } == 0, "Opening the Finder menu must be silent")
     }
 
     private static func testFinderMenuRequiresAFileContainer() throws {
         let target = Mutex<URL?>(URL(fileURLWithPath: "/tmp", isDirectory: true))
-        let finder = FinderSync(targetedURL: { target.withLock { $0 } }, submit: { _, _ in .failed })
+        let failureSignals = Mutex(0)
+        let finder = FinderSync(targetedURL: { target.withLock { $0 } }, submit: { _, _ in .failed },
+                                signalFailure: { failureSignals.withLock { $0 += 1 } })
         try expect(finder.menu(for: .contextualMenuForItems) == nil, "Selected items must have no creation menu")
         try expect(finder.menu(for: .contextualMenuForSidebar) == nil, "Sidebar items must have no creation menu")
         try expect(finder.menu(for: .toolbarItemMenu) == nil, "The toolbar must have no creation menu")
@@ -56,6 +61,7 @@ enum FileCreatorTests {
         try expect(finder.menu(for: .contextualMenuForContainer) == nil, "A non-file URL must have no creation menu")
         target.withLock { $0 = nil }
         try expect(finder.menu(for: .contextualMenuForContainer) == nil, "A missing target must have no creation menu")
+        try expect(failureSignals.withLock { $0 } == 0, "Unavailable menus must be silent")
     }
 
     private static func testFinderActionUsesCurrentTarget() throws {
@@ -66,6 +72,8 @@ enum FileCreatorTests {
                 let request = Mutex<(directory: URL, identity: FinderDirectoryIdentity, asynchronous: Bool)?>(nil)
                 let actionReturned = DispatchSemaphore(value: 0)
                 let requestSubmitted = DispatchSemaphore(value: 0)
+                let queue = DispatchQueue(label: "Finder action test")
+                let failureSignals = Mutex(0)
                 let finder = FinderSync(
                     targetedURL: { target.withLock { $0 } },
                     submit: { directory, identity in
@@ -73,7 +81,9 @@ enum FileCreatorTests {
                         request.withLock { $0 = (directory, identity, asynchronous) }
                         requestSubmitted.signal()
                         return .created
-                    }
+                    },
+                    requestQueue: queue,
+                    signalFailure: { failureSignals.withLock { $0 += 1 } }
                 )
                 guard let item = finder.menu(for: .contextualMenuForContainer)?.item(withTitle: "New Text Document"),
                       let action = item.action else {
@@ -87,6 +97,8 @@ enum FileCreatorTests {
 
                 try expect(requestSubmitted.wait(timeout: .now() + .seconds(2)) == .success,
                            "Finder must submit the chosen command")
+                queue.sync {}
+                try expect(failureSignals.withLock { $0 } == 0, "Successful creation must be silent")
                 let sent = request.withLock { $0 }
                 try expect(sent?.directory == actionTarget && sent?.identity == FinderDirectoryIdentity.capture(at: actionTarget),
                            "Finder must submit the current target and its identity")

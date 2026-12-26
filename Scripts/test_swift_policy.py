@@ -35,6 +35,39 @@ class SwiftPolicyTests(unittest.TestCase):
         path.write_text(contents)
         return path
 
+    def test_desktop_fixtures_must_isolate_system_effects(self) -> None:
+        self.write("Tests/Unit/Local.swift", """
+            TaskbarScreenOrchestrator(runtime: runtime, windowAdjustmentEnabled: false)
+            TaskbarScreenOrchestrator(runtime: runtime, windowPoller: poller, makeHeightFallback: { _ in fixture })
+            coordinator.setupDockPanel(makeDockPanel: detached)
+            StripOrderStore(defaults: memory)
+            center.post(name: NSWorkspace.didActivateApplicationNotification, object: nil)
+            FinderSync(targetedURL: target, submit: send, signalFailure: recordFailure)
+        """)
+        self.write("Extensions/FinderFileCreator/Live.swift", "FinderSync(targetedURL: target, submit: send)")
+        self.assertFalse(policy.check_sources(self.root))
+        cases = [
+            ("Tests/Unit/Panel.swift", "coordinator.setupDockPanel { makeView($0) }"),
+            ("Tests/Unit/Display.swift", "TaskbarScreenOrchestrator(runtime: runtime)"),
+            ("Tests/Unit/Height.swift", "TaskbarScreenOrchestrator(windowPoller: poller)"),
+            ("Tests/Unit/Capture.swift", "TaskbarScreenOrchestrator(makeHeightFallback: makeFallback)"),
+            ("Tests/Unit/Real.swift", "TaskbarScreenOrchestrator(windowAdjustmentEnabled: true)"),
+            ("Tests/Unit/Order.swift", "StripOrderStore()"),
+            ("Tests/Unit/Standard.swift", "StripOrderStore(defaults: .standard)"),
+            ("Tests/Unit/Missing.swift", "TaskbarScreenOrchestrator(windowPoller: nil, makeHeightFallback: fixture)"),
+            ("Tests/Unit/Workspace.swift", "NSWorkspace.shared.notificationCenter.post(name: event, object: nil)"),
+            ("Tests/FinderFileCreator/Alerts.swift", "FinderSync(targetedURL: target, submit: send)"),
+            ("Tests/FinderFileCreator/Sound.swift", "FinderSync.init(targetedURL: target, submit: send, signalFailure: NSSound.beep)"),
+            ("Tests/FinderFileCreator/Explicit.swift", "FinderSync.init(targetedURL: target, submit: send)"),
+        ]
+        for path, code in cases:
+            self.write(path, code)
+        errors = policy.check_sources(self.root)
+        for path, _ in cases:
+            with self.subTest(path=path):
+                self.assertTrue(any(error.startswith(f"{path}:1:") for error in errors), errors)
+        self.assertEqual(len(errors), len(cases))
+
     def test_apps_requires_exact_shared_view_sources(self) -> None:
         app = str(self.write("Modules/Apps/View.swift", ""))
         hierarchy = str(self.write("UI/ViewHierarchy.swift", ""))

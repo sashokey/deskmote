@@ -749,13 +749,13 @@ final class AppTrackerDisplayAttributionTests: XCTestCase {
         let snapshot = MainActorFixture(incomplete)
         var retryCallbacks: [() -> Void] = []
         let orchestrator = TaskbarScreenOrchestrator(runtime: AppRuntime(tracker: tracker),
-            stripOrderStore: StripOrderStore(), displayTopologyStore: store,
-            spaceStore: TaskbarSpaceStore(read: { _ in nil }),
+            stripOrderStore: StripOrderStore(defaults: TaskbarMemoryDefaults()), displayTopologyStore: store,
+            spaceStore: TaskbarSpaceStore(read: { _ in nil }, notifications: NotificationCenter()),
             topologySnapshotProvider: { snapshot.value }, startCoordinator: { _ in true },
             topologyRetryScheduler: { _, action in
                 retryCallbacks.append(action)
                 return DispatchWorkItem(block: action)
-            })
+            }, windowAdjustmentEnabled: false)
         defer { orchestrator.stop() }
         orchestrator.start()
         XCTAssertNil(tracker.snapshot.windows[windowID]?.displayUUID)

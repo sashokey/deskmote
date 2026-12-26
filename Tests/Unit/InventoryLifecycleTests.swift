@@ -667,12 +667,12 @@ final class InventoryLifecycleTests: XCTestCase {
     }
 
     private func focusTracker(_ reader: FocusLifecycleReader, process: LifecycleProcess = LifecycleProcess(),
-                              focused: CGWindowID? = nil) -> AppTracker {
+                              focused: CGWindowID? = nil, notifications: NotificationCenter = NotificationCenter()) -> AppTracker {
         let windowIDs: Set<CGWindowID> = [77, 88]
         let snapshot = AppTrackerCGWindowSnapshot(allWindowIDs: windowIDs, onScreenWindowIDs: windowIDs,
                                                   windowIDsByPID: [42: windowIDs], alphaByWindowID: [77: 1, 88: 1])
         let tracker = AppTracker(reader: reader, processProvider: process, cgSnapshotProvider: { snapshot },
-                                 onScreenWindowIDsProvider: { windowIDs })
+                                 onScreenWindowIDsProvider: { windowIDs }, workspaceNotifications: notifications)
         tracker.installFixtureForTesting(focusFixtureApp(focused))
         tracker.setFrontmostPIDForTesting(42)
         tracker.rebuildSnapshotForTesting(onScreenCGIDs: windowIDs)
@@ -1639,7 +1639,8 @@ final class InventoryLifecycleTests: XCTestCase {
                                                   policy: .regular, path: "/Applications/DeskMote.app"),
                          FamilyRunningApplication(pid: -46000, identifier: "test.Excluded", policy: .prohibited,
                                                   path: "/Applications/Excluded.app")] {
-            let tracker = focusTracker(FocusLifecycleReader(blockFirst: false), focused: 77)
+            let notifications = NotificationCenter()
+            let tracker = focusTracker(FocusLifecycleReader(blockFirst: false), focused: 77, notifications: notifications)
             tracker.runAdmissionForTesting(source: "seed", app: excluded, application: excluded.eligibility)
             for task in tracker.pendingInventoryWorkForTesting { await task.value }
             tracker.start()
@@ -1648,8 +1649,8 @@ final class InventoryLifecycleTests: XCTestCase {
             tracker.setFrontmostPIDForTesting(42)
             tracker.rebuildSnapshotForTesting(onScreenCGIDs: [77, 88])
             XCTAssertEqual(tracker.snapshot.windows[WindowID(rawValue: "cgw-77")]?.status, .active)
-            NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didActivateApplicationNotification,
-                object: NSWorkspace.shared, userInfo: [NSWorkspace.applicationUserInfoKey: excluded])
+            notifications.post(name: NSWorkspace.didActivateApplicationNotification, object: nil,
+                               userInfo: [NSWorkspace.applicationUserInfoKey: excluded])
             for _ in 0..<10 { await Task.yield() }
             XCTAssertEqual(tracker.snapshot.windows[WindowID(rawValue: "cgw-77")]?.status, .inactive)
         }

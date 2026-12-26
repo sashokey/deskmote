@@ -69,6 +69,36 @@ private enum ModuleImports {
     }
 }
 
+private enum TestIsolation {
+    static func violation(_ node: FunctionCallExprSyntax) -> String? {
+        let callee = node.calledExpression
+        let member = callee.as(MemberAccessExprSyntax.self)
+        let name = callee.as(DeclReferenceExprSyntax.self)?.baseName.text
+            ?? (member?.declName.baseName.text == "init" ? member?.base?.trimmedDescription : member?.declName.baseName.text)
+        func argument(_ label: String) -> String? {
+            node.arguments.first { $0.label?.text == label }?.expression.trimmedDescription
+        }
+        switch name {
+        case "FinderSync" where argument("signalFailure") == nil:
+            return "inject Finder failure feedback"
+        case "setupDockPanel" where argument("makeDockPanel") == nil:
+            return "inject a detached panel"
+        case "StripOrderStore":
+            guard let defaults = argument("defaults"), !defaults.hasSuffix(".standard") else {
+                return "inject isolated order defaults"
+            }
+        case "TaskbarScreenOrchestrator":
+            if argument("windowAdjustmentEnabled") == "false" { return nil }
+            guard let poller = argument("windowPoller"), poller != "nil",
+                  let fallback = argument("makeHeightFallback"), fallback != "nil" else {
+                return "isolate window polling and adjustment"
+            }
+        default: break
+        }
+        return nil
+    }
+}
+
 private final class ExceptionVisitor: SyntaxVisitor {
     let path: String
     let locations: SourceLocationConverter
@@ -89,10 +119,28 @@ private final class ExceptionVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
+        if path.hasPrefix("Tests/"), let violation = TestIsolation.violation(node) {
+            reportFixture(violation, at: Syntax(node))
+        }
         if node.calledExpression.as(DeclReferenceExprSyntax.self)?.baseName.text == "canImport" {
             checkModule(node.arguments.first?.expression.firstToken(viewMode: .sourceAccurate), at: Syntax(node))
         }
         return .visitChildren
+    }
+
+    override func visit(_ node: MemberAccessExprSyntax) -> SyntaxVisitorContinueKind {
+        guard path.hasPrefix("Tests/") else { return .visitChildren }
+        switch (node.base?.trimmedDescription, node.declName.baseName.text) {
+        case ("NSWorkspace", "shared"), ("NSSound", "beep"):
+            reportFixture("isolate \(node.trimmedDescription)", at: Syntax(node))
+        default: break
+        }
+        return .visitChildren
+    }
+
+    private func reportFixture(_ violation: String, at node: Syntax) {
+        let line = locations.location(for: node.positionAfterSkippingLeadingTrivia).line
+        print("\(path):\(line): \(violation)")
     }
 
     private func checkModule(_ name: TokenSyntax?, at node: Syntax) {

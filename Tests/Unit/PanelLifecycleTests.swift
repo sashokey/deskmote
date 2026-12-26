@@ -117,7 +117,7 @@ final class PanelLifecycleTests: XCTestCase {
             runtime: runtime, stripOrderStore: StripOrderStore(defaults: TaskbarMemoryDefaults()),
             displayTopologyStore: DisplayTopologyStore(initialSnapshot: topology), spaceStore: store,
             topologySnapshotProvider: { topology }, startCoordinator: { _ in true },
-            presentationChanges: presentation.eraseToAnyPublisher()
+            windowAdjustmentEnabled: false, presentationChanges: presentation.eraseToAnyPublisher()
         )
         defer {
             orchestrator.stop()
@@ -211,7 +211,7 @@ final class PanelLifecycleTests: XCTestCase {
         let orchestrator = TaskbarScreenOrchestrator(
             runtime: runtime, stripOrderStore: StripOrderStore(defaults: TaskbarMemoryDefaults()),
             displayTopologyStore: DisplayTopologyStore(initialSnapshot: topology), spaceStore: store,
-            topologySnapshotProvider: { topology }, startCoordinator: { _ in true }
+            topologySnapshotProvider: { topology }, startCoordinator: { _ in true }, windowAdjustmentEnabled: false
         )
         defer {
             shouldBlock.withLock { $0 = false }
@@ -871,7 +871,8 @@ final class PanelLifecycleTests: XCTestCase {
             stripOrderStore: StripOrderStore(defaults: TaskbarMemoryDefaults()),
             displayTopologyStore: DisplayTopologyStore(initialSnapshot: snapshot),
             spaceStore: TaskbarSpaceStore(read: { _ in nil }, notifications: NotificationCenter()),
-            topologySnapshotProvider: { snapshot }, startCoordinator: { _ in starts += 1; return true })
+            topologySnapshotProvider: { snapshot }, startCoordinator: { _ in starts += 1; return true },
+            windowAdjustmentEnabled: false)
         panels.start()
         panels.start()
         XCTAssertEqual(starts, 2)
@@ -889,7 +890,8 @@ final class PanelLifecycleTests: XCTestCase {
             stripOrderStore: StripOrderStore(defaults: TaskbarMemoryDefaults()),
             displayTopologyStore: DisplayTopologyStore(initialSnapshot: snapshot.value),
             spaceStore: TaskbarSpaceStore(read: { _ in nil }, notifications: NotificationCenter()),
-            topologySnapshotProvider: { snapshot.value }, startCoordinator: { _ in starts += 1; return true })
+            topologySnapshotProvider: { snapshot.value }, startCoordinator: { _ in starts += 1; return true },
+            windowAdjustmentEnabled: false)
         orchestrator.start()
         XCTAssertTrue(orchestrator.units.isEmpty)
         snapshot.value = ScreenTopologySnapshot(physicalDisplayCount: 2, identifiedDisplayUUIDs: ["A", "B"], attributionTable: .empty)
