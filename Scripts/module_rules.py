@@ -165,11 +165,20 @@ def module_aliases(flags: list[str]) -> list[str]:
 def test_module_errors(objects: Graph, target: dict[str, object], sources: dict[str, set[str]]) -> list[str]:
     phases = [objects[text(key)] for key in sequence(target["buildPhases"])]
     builds = [item for item in phases if item.get("name") == "Compile test modules"]
+    checks = [item for item in phases if item.get("name") == "Check test isolation"]
     if target["name"] != "DeskMoteTests":
-        return [f"{target['name']}: unexpected test compilation"] if builds else []
+        return [f"{target['name']}: unexpected test compilation or isolation"] if builds or checks else []
     if len(builds) != 1 or builds[0]["isa"] != "PBXShellScriptBuildPhase":
         return ["DeskMoteTests: missing unique test module phase"]
     build = builds[0]
+    source_phases = [item for item in phases if item["isa"] == "PBXSourcesBuildPhase"]
+    if (len(checks) != 1 or len(source_phases) != 1
+            or not phases.index(build) < phases.index(checks[0]) < phases.index(source_phases[0])
+            or checks[0].get("isa") != "PBXShellScriptBuildPhase" or checks[0].get("alwaysOutOfDate") != "1"
+            or checks[0].get("runOnlyForDeploymentPostprocessing") != "0"
+            or checks[0].get("buildActionMask") != "2147483647" or checks[0].get("shellPath") != "/bin/sh"
+            or checks[0].get("shellScript") != 'python3 -Werror -B "$SRCROOT/Scripts/check_swift_policy.py" --test-isolation'):
+        return ["DeskMoteTests: invalid test isolation phase"]
     required = {f"$(SRCROOT)/{source}" for name in LIBRARIES for source in sources[name]}
     required.update(f"$(SRCROOT)/Scripts/{name}" for name in (
         "compile_test_modules.py", "module_rules.py", "check_swift_policy.py", "check_static.py",

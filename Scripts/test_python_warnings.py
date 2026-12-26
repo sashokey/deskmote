@@ -133,7 +133,9 @@ class SkipProbe(unittest.TestCase):
         objects = project_objects(SCRIPTS.parent)
         phases = [obj for obj in objects.values() if obj.get("name") == "Check Swift policy"]
         self.assertEqual(len(phases), 8)
-        for phase in phases:
+        isolation = [obj for obj in objects.values() if obj.get("name") == "Check test isolation"]
+        self.assertEqual(len(isolation), 1)
+        for phase in phases + isolation:
             with self.subTest(phase=phase["shellScript"]):
                 self.assert_warning_stops([text(phase["shellPath"]), "-c", text(phase["shellScript"])])
 

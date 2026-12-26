@@ -78,10 +78,14 @@ private enum TestIsolation {
         func argument(_ label: String) -> String? {
             node.arguments.first { $0.label?.text == label }?.expression.trimmedDescription
         }
+        func hasHandler(_ label: String, after prior: String) -> Bool {
+            argument(label) != nil || node.additionalTrailingClosures.contains { $0.label.text == label }
+                || node.trailingClosure != nil && argument(prior) != nil
+        }
         switch name {
-        case "FinderSync" where argument("signalFailure") == nil:
+        case "FinderSync" where !hasHandler("signalFailure", after: "submit"):
             return "inject Finder failure feedback"
-        case "setupDockPanel" where argument("makeDockPanel") == nil:
+        case "setupDockPanel" where !hasHandler("makeDockPanel", after: "makeTaskbarView"):
             return "inject a detached panel"
         case "StripOrderStore":
             guard let defaults = argument("defaults"), !defaults.hasSuffix(".standard") else {

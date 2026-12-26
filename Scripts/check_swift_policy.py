@@ -219,10 +219,99 @@ DECLARATION = re.compile(rb'\((?:pattern_binding_decl|if_stmt) .*?range=\[.+?\.s
 CLOSURE = re.compile(r'\(closure_expr type="([^"]*\bAny\b[^"]*)"')
 BINDING = re.compile(r'\(pattern_named type="([^"]*\bAny\b[^"]*)" "([^"]+)"')
 SOURCE = re.compile(r'^\(source_file "([^"]+)"')
+SYSTEM_REFERENCES = {
+    "AppKit.(file).NSSound.beep()": "NSSound.beep",
+    "AppKit.(file).NSWorkspace.shared": "NSWorkspace.shared",
+    "Foundation.(file).UserDefaults.standard": "UserDefaults.standard",
+}
+TEST_DEFAULTS = {
+    ("FinderSync", "init"): "signalFailure",
+    ("StripOrderStore", "init"): "defaults",
+    ("SettingsCoordinator", "init"): "defaults",
+    ("PanelCoordinator", "setupDockPanel"): "makeDockPanel",
+    ("TaskbarScreenOrchestrator", "init"): "startCoordinator",
+}
+REFERENCE = re.compile(r' decl="([^"@]+)')
+DEFAULT_OWNER = re.compile(r' default_args_owner="[^"]+?\.\(file\)\.(\w+)(?: extension)?\.(\w+)\(([^)]*)\)[^"]*" param=(\d+)')
+USE_LOCATION = re.compile(r' location=.+?\.swift:(\d+):(\d+) ')
+SCREEN_INIT = re.compile(rb' decl="[^"]+\.\(file\)\.TaskbarScreenOrchestrator\.init\(')
+
+
+def use_location(path: str, raw: bytes) -> str:
+    use = USE_LOCATION.search(raw.decode())
+    return f"{path}:{use[1]}:{use[2]}" if use else path
+
+
+class ScreenConstruction:
+    def __init__(self, path: str, declaration: bytes) -> None:
+        self.location = use_location(path, declaration)
+        self.argument_prefix: bytes | None = None
+        self.label = b""
+        self.value_nodes: list[bytes] = []
+        self.disabled = False
+        self.missing: list[str] = []
+
+    def inspect(self, raw: bytes) -> bool:
+        if self.argument_prefix is None:
+            if b"(argument_list labels=" in raw and b"windowAdjustmentEnabled:" in raw:
+                depth = len(raw) - len(raw.lstrip()) + 2
+                self.argument_prefix = b" " * depth + b'(argument label="'
+            return False
+        if raw.startswith(self.argument_prefix):
+            self.label = raw[len(self.argument_prefix):].partition(b'"')[0]
+            self.value_nodes.clear()
+            return False
+        label = self.label
+        if label == b"windowAdjustmentEnabled":
+            self.disabled = b"(boolean_literal_expr " in raw and b" value=false " in raw
+        elif label in (b"windowPoller", b"makeHeightFallback"):
+            self.value_nodes.append(raw.lstrip())
+            if self.value_nodes[0].startswith(b"(call_expr ") and len(self.value_nodes) < 3:
+                return False
+            if not self.has_value():
+                self.missing.append(label.decode())
+        self.label = b""
+        return label == b"makeHeightFallback"
+
+    def has_value(self) -> bool:
+        nodes = self.value_nodes
+        return nodes[0].startswith(b"(inject_into_optional ") or (
+            len(nodes) == 3 and nodes[1].startswith(b"(dot_syntax_call_expr ")
+            and b' decl="Swift.(file).Optional.some ' in nodes[2]
+        )
+
+
+def resolved_test_effect(raw: bytes) -> str | None:
+    if b"default_argument_expr " in raw:
+        owner = DEFAULT_OWNER.search(raw.decode())
+        if owner is None:
+            return None
+        name, method = string_value(owner[1]), string_value(owner[2])
+        dependency = TEST_DEFAULTS.get((name, method))
+        if dependency is None:
+            return None
+        labels = string_value(owner[3]).split(":")
+        index = int(string_value(owner[4]))
+        if index >= len(labels) or not labels[index]:
+            raise ValueError(f"Unknown default argument for {name}.{method}")
+        return f"{name}.{dependency}" if labels[index] == dependency else None
+    if b"declref_expr " not in raw and b"member_ref_expr " not in raw:
+        return None
+    if b"NSSound" not in raw and b"NSWorkspace" not in raw and b"UserDefaults" not in raw and b"FinderSync" not in raw:
+        return None
+    reference = REFERENCE.search(raw.decode())
+    if reference is None:
+        return None
+    symbol = string_value(reference[1]).replace(" extension.", ".")
+    if symbol.endswith(".(file).FinderSync.init()"):
+        return "FinderSync.init()"
+    return SYSTEM_REFERENCES.get(symbol)
 
 
 def check_inferred_types(arguments: Sequence[str]) -> list[str]:
     errors: list[str] = []
+    effects: set[str] = set()
+    screens: list[ScreenConstruction] = []
     remaining = dict(NATIVE_BINDINGS)
     line_number = 0
     lines: list[str] = []
@@ -232,6 +321,15 @@ def check_inferred_types(arguments: Sequence[str]) -> list[str]:
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
         assert process.stdout is not None
         for raw in process.stdout:
+            if path.startswith("Tests/"):
+                if screens and screens[-1].inspect(raw):
+                    screen = screens.pop()
+                    if not screen.disabled:
+                        effects.update(f"{screen.location}: isolate TaskbarScreenOrchestrator.{name}" for name in screen.missing)
+                if b"TaskbarScreenOrchestrator.init(" in raw and b"function_ref=single apply" in raw and SCREEN_INIT.search(raw):
+                    screens.append(ScreenConstruction(path, raw))
+                if effect := resolved_test_effect(raw):
+                    effects.add(f"{use_location(path, raw)}: isolate {effect}")
             if raw.startswith(b"(source_file "):
                 match = SOURCE.match(raw.decode())
                 if match is None:
@@ -265,7 +363,8 @@ def check_inferred_types(arguments: Sequence[str]) -> list[str]:
     inputs = {Path(arg).resolve() for arg in arguments if arg.endswith(".swift")}
     if not inputs or inputs != seen:
         errors.append(f"Swift did not inspect the expected source files: {sorted(inputs ^ seen)}")
-    return errors
+    errors.extend(f"{screen.location}: incomplete screen arguments" for screen in screens)
+    return errors + sorted(effects)
 
 
 def inspection_arguments(flags: list[str]) -> list[str]:
@@ -419,8 +518,28 @@ def check_direct(name: str, flags: list[str]) -> list[str]:
     return errors or check_inferred_types(arguments)
 
 
+def check_test_isolation() -> list[str]:
+    if os.environ["TARGET_NAME"] != "DeskMoteTests" or os.environ["CONFIGURATION"] != "Release":
+        return ["Test isolation requires the Release test bundle"]
+    platform = Path(os.environ["PLATFORM_DIR"]) / "Developer"
+    modules = Path(os.environ["DERIVED_FILE_DIR"]) / "PrivateModules"
+    conditions = shlex.split(os.environ["SWIFT_ACTIVE_COMPILATION_CONDITIONS"])
+    flags = shlex.split(os.environ["OTHER_SWIFT_FLAGS"])
+    arguments = ["-module-name", "DeskMoteTests", "-sdk", os.environ["SDKROOT"],
+                 "-target", "arm64-apple-macos" + os.environ["MACOSX_DEPLOYMENT_TARGET"],
+                 "-I", str(modules), "-Isystem", str(platform / "usr/lib"),
+                 "-F", str(platform / "Library/Frameworks"), *inspection_arguments(flags),
+                 *("-D" + condition for condition in conditions)]
+    errors = check_target_flags("DeskMoteTests", arguments)
+    if errors:
+        return errors
+    return check_inferred_types([*arguments, *map(str, sorted(expected_sources("DeskMoteTests")))])
+
+
 def inspect_sources() -> list[str]:
     try:
+        if sys.argv[1:] == ["--test-isolation"]:
+            return check_test_isolation()
         if sys.argv[1:2] == ["--build-log"]:
             return check_build(sys.argv[2:])
         if sys.argv[1:2] == ["--direct"]:

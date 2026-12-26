@@ -4,7 +4,7 @@ import XCTest
 final class LegacyLaunchSettingsTests: XCTestCase {
     func testSelectingLoginRechecksForApprovalAfterPublishingAnEnabledState() async throws {
         let service = StoreRegressionLoginService()
-        let coordinator = SettingsCoordinator(launchAtLoginService: service)
+        let coordinator = SettingsCoordinator(launchAtLoginService: service, defaults: TaskbarMemoryDefaults())
         let initialAccepted = await coordinator.refreshLaunchAtLoginState()
         XCTAssertTrue(initialAccepted)
         XCTAssertEqual(coordinator.launchAtLoginState, .on)

@@ -484,7 +484,10 @@ final class PanelLifecycleTests: XCTestCase {
         let topology = ScreenTopologySnapshot(physicalDisplayCount: 0, identifiedDisplayUUIDs: [], attributionTable: .empty)
         let orchestrator = TaskbarScreenOrchestrator(runtime: runtime, stripOrderStore: order,
             displayTopologyStore: DisplayTopologyStore(initialSnapshot: topology), spaceStore: store,
-            topologySnapshotProvider: { topology }, windowAdjustmentEnabled: false)
+            topologySnapshotProvider: { topology }, startCoordinator: { _ in
+                XCTFail("An empty topology must not start a panel")
+                return false
+            }, windowAdjustmentEnabled: false)
         defer { orchestrator.stop(); runtime.stop() }
         runtime.start()
         orchestrator.start()

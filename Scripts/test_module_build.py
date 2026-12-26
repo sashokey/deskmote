@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import os
 import shlex
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,6 +18,60 @@ MODULES = ("CommandShift", "NaturalSwitch", "FnCommand", "DeskMoteApps")
 
 
 class TestModuleBuildTests(unittest.TestCase):
+    def test_native_isolation_phase_rejects_resolved_effects_before_launch(self) -> None:
+        objects = policy.project_objects(ROOT)
+        phase = next(row for row in objects.values() if row.get("name") == "Check test isolation")
+        command = [text(phase["shellPath"]), "-c", text(phase["shellScript"])]
+        sdk = ["xcrun", "--sdk", "macosx"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            shutil.copytree(ROOT / "Scripts", root / "Scripts")
+            (root / "PrivateModules").mkdir()
+            fixture = root / "Tests/Unit/Fixture.swift"
+            fixture.parent.mkdir(parents=True)
+            env = {
+                "PATH": os.environ["PATH"], "SRCROOT": str(root), "DERIVED_FILE_DIR": str(root),
+                "TARGET_NAME": "DeskMoteTests", "CONFIGURATION": "Release",
+                "PLATFORM_DIR": subprocess.check_output([*sdk, "--show-sdk-platform-path"], text=True).strip(),
+                "SDKROOT": subprocess.check_output([*sdk, "--show-sdk-path"], text=True).strip(),
+                "MACOSX_DEPLOYMENT_TARGET": "27.0", "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "DESKMOTE_TEST",
+                "OTHER_SWIFT_FLAGS": " ".join(f"-module-alias {name}={name}UnderTest" for name in MODULES),
+            }
+            fixture.write_text("import AppKit\ntypealias Tone = NSSound\n#if DESKMOTE_TEST\n"
+                               "@MainActor func play() { Tone.beep() }\n#endif")
+            rejected = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("Fixture.swift:4:", rejected.stderr)
+            self.assertIn("NSSound.beep", rejected.stderr)
+            fixture.write_text("struct Tone { static func beep() {} }\nfunc play() { Tone.beep() }")
+            accepted = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True)
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
+
+    def test_isolation_check_runs_after_private_modules_before_test_compilation(self) -> None:
+        objects = policy.project_objects(ROOT)
+        tests = next(row for row in objects.values() if row.get("name") == "DeskMoteTests"
+                     and row["isa"] == "PBXNativeTarget")
+        keys = sequence(tests["buildPhases"])
+        checks = [key for key in keys if objects[text(key)].get("name") == "Check test isolation"]
+        self.assertEqual(len(checks), 1)
+        check = checks[0]
+        phase = objects[text(check)]
+        with patch.object(policy, "project_objects", return_value=objects):
+            self.assertFalse(policy.check_project(ROOT))
+            for key, value in (("alwaysOutOfDate", "0"), ("shellScript", "exit 0"), ("runOnlyForDeploymentPostprocessing", "1")):
+                original = phase[key]
+                phase[key] = value
+                with self.subTest(key=key):
+                    self.assertIn("isolation", str(policy.check_project(ROOT)))
+                phase[key] = original
+            keys.remove(check)
+            self.assertIn("isolation", str(policy.check_project(ROOT)))
+            keys.insert(0, check)
+            self.assertIn("isolation", str(policy.check_project(ROOT)))
+            keys.remove(check)
+            keys.append(check)
+            self.assertIn("isolation", str(policy.check_project(ROOT)))
+
     def test_release_test_inputs_are_private(self) -> None:
         objects = policy.project_objects(ROOT)
         tests = next(row for row in objects.values() if row.get("name") == "DeskMoteTests"

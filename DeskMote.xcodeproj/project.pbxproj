@@ -1363,6 +1363,18 @@
 			shellPath = /bin/sh;
 			shellScript = "python3 -Werror -B \"$SRCROOT/Scripts/check_swift_policy.py\" --xcode-phase";
 		};
+		D61A3AC10B211054E428CA11 = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ();
+			name = "Check test isolation";
+			outputPaths = ();
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "python3 -Werror -B \"$SRCROOT/Scripts/check_swift_policy.py\" --test-isolation";
+		};
 		D61A3AC10B211054E428CA10 = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
@@ -1469,6 +1481,7 @@
 			buildPhases = (
 				B0FE18A356D47A3E00000012,
 				D61A3AC10B211054E428CA10,
+				D61A3AC10B211054E428CA11,
 				A0000000000000000000005C  ,
 				A0000000000000000000005D  ,
 				F80000000000000000000003,

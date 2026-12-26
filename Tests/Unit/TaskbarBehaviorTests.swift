@@ -2678,7 +2678,10 @@ final class ApplicationBehaviorTests: XCTestCase {
                 let panels = TaskbarScreenOrchestrator(runtime: runtime, stripOrderStore: ordering, displayTopologyStore: topology,
                     spaceStore: TaskbarSpaceStore(read: { _ in nil }, notifications: NotificationCenter()),
                     topologySnapshotProvider: { .init(physicalDisplayCount: 0, identifiedDisplayUUIDs: [], attributionTable: .empty) },
-                    windowAdjustmentEnabled: false)
+                    startCoordinator: { _ in
+                        XCTFail("The application fixture has no displays")
+                        return false
+                    }, windowAdjustmentEnabled: false)
                 effects.panels = panels
                 return panels
             }

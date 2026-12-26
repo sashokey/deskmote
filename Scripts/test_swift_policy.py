@@ -68,6 +68,155 @@ class SwiftPolicyTests(unittest.TestCase):
                 self.assertTrue(any(error.startswith(f"{path}:1:") for error in errors), errors)
         self.assertEqual(len(errors), len(cases))
 
+    def test_resolved_desktop_dependencies_cannot_hide_behind_aliases(self) -> None:
+        fixture = self.write("Tests/Unit/Fixture.swift", """import AppKit
+typealias Tone = NSSound
+typealias Workspace = NSWorkspace
+@MainActor func exercise() {
+    AppKit.NSSound.beep()
+    _ = AppKit.NSWorkspace.shared
+    Tone.beep()
+    _ = Workspace.shared
+    let shared = UserDefaults.standard
+    _ = StripOrderStore(defaults: shared)
+    let store: StripOrderStore = .init()
+    _ = store
+}
+""")
+        model = self.write("App/Store.swift", """import Foundation
+struct StripOrderStore {
+    init(defaults: UserDefaults = .standard) {}
+}
+""")
+        flags = ["-module-name", "Probe", "-parse-as-library", str(model), str(fixture)]
+        with unittest.mock.patch.object(policy, "ROOT", self.root.resolve()):
+            errors = policy.check_inferred_types(flags)
+            for line, name in ((5, "NSSound.beep"), (6, "NSWorkspace.shared"), (7, "NSSound.beep"),
+                               (8, "NSWorkspace.shared"), (9, "UserDefaults.standard"), (11, "StripOrderStore.defaults")):
+                with self.subTest(line=line):
+                    self.assertTrue(any(f"Fixture.swift:{line}:" in error and name in error for error in errors), errors)
+            self.assertEqual(len(errors), 6, errors)
+            fixture.write_text("""import Foundation
+struct Tone { static func beep() {} }
+func exercise(_ defaults: UserDefaults) {
+    Tone.beep()
+    _ = StripOrderStore(defaults: defaults)
+}
+""")
+            self.assertFalse(policy.check_inferred_types(flags))
+
+    def test_panel_defaults_are_checked_across_extensions(self) -> None:
+        model = self.write("App/PanelSetup.swift", "")
+        fixture = self.write("Tests/Unit/Panel.swift", """
+func exercise(_ panel: PanelCoordinator) {
+    panel.setupDockPanel()
+    panel.setupDockPanel(makeDockPanel: {})
+}
+""")
+        flags = ["-module-name", "Probe", "-parse-as-library", str(model), str(fixture)]
+        method = "func setupDockPanel(makeTaskbarView: () -> Void = {}, makeDockPanel: () -> Void = {}) {}"
+        for owner in ("class PanelCoordinator", "class PanelCoordinator {}\nextension PanelCoordinator"):
+            with self.subTest(owner=owner), unittest.mock.patch.object(policy, "ROOT", self.root.resolve()):
+                model.write_text(owner + " { " + method + " }")
+                errors = policy.check_inferred_types(flags)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("Panel.swift:3:", errors[0])
+                self.assertIn("PanelCoordinator.makeDockPanel", errors[0])
+
+    def test_implicit_finder_initializer_requires_failure_feedback(self) -> None:
+        fixture = self.write("Tests/FinderFileCreator/Fixture.swift", """
+func exercise() {
+    let sync: FinderSync = .init(targetedURL: { nil }, submit: { _, _ in .failed })
+    _ = sync
+}
+""")
+        folder = ROOT / "Extensions/FinderFileCreator"
+        flags = ["-module-name", "Probe", "-parse-as-library", str(folder / "FinderSync.swift"),
+                 str(folder / "FinderFileCreationIPC.swift"), str(fixture)]
+        with unittest.mock.patch.object(policy, "ROOT", self.root.resolve()):
+            errors = policy.check_inferred_types(flags)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("Fixture.swift:3:", errors[0])
+            self.assertIn("FinderSync.signalFailure", errors[0])
+            fixture.write_text(fixture.read_text().replace(".failed })", ".failed }, signalFailure: {})"))
+            self.assertFalse(policy.check_inferred_types(flags))
+
+    def test_zero_argument_finder_construction_uses_live_effects(self) -> None:
+        fixture = self.write("Tests/FinderFileCreator/Implicit.swift", """typealias Creator = FinderSync
+func exercise() {
+    let sync: FinderSync = .init()
+    _ = sync
+    _ = Creator()
+    let create: () -> FinderSync = Creator.init
+    _ = create
+}
+""")
+        folder = ROOT / "Extensions/FinderFileCreator"
+        flags = ["-module-name", "Probe", "-parse-as-library", str(folder / "FinderSync.swift"),
+                 str(folder / "FinderFileCreationIPC.swift"), str(fixture)]
+        with unittest.mock.patch.object(policy, "ROOT", self.root.resolve()):
+            errors = policy.check_inferred_types(flags)
+        self.assertEqual(len(errors), 3, errors)
+        for line in (3, 5, 6):
+            self.assertTrue(any(f"Implicit.swift:{line}:" in error and "FinderSync.init()" in error for error in errors))
+
+    def test_explicit_trailing_handlers_remain_isolated(self) -> None:
+        model = self.write("App/PanelSetup.swift", """class PanelCoordinator {
+    func setupDockPanel(makeTaskbarView: () -> Void = {}, makeDockPanel: () -> Void = {}) {}
+}
+""")
+        fixture = self.write("Tests/FinderFileCreator/Trailing.swift", """func exercise(_ panel: PanelCoordinator) {
+    panel.setupDockPanel(makeTaskbarView: {}) {}
+    _ = FinderSync(targetedURL: { nil }, submit: { _, _ in .failed }) {}
+}
+""")
+        folder = ROOT / "Extensions/FinderFileCreator"
+        flags = ["-module-name", "Probe", "-parse-as-library", str(folder / "FinderSync.swift"),
+                 str(folder / "FinderFileCreationIPC.swift"), str(model), str(fixture)]
+        with unittest.mock.patch.object(policy, "ROOT", self.root.resolve()):
+            self.assertFalse(policy.check_inferred_types(flags))
+        self.assertFalse(policy.check_sources(self.root))
+        fixture.write_text("panel.setupDockPanel {}\n_ = FinderSync(targetedURL: { nil }) { _, _ in .failed }")
+        self.assertEqual(len(policy.check_sources(self.root)), 2)
+
+    def test_screen_defaults_follow_the_resolved_constructor(self) -> None:
+        model = self.write("App/Screen.swift", """import Foundation
+@MainActor final class TaskbarScreenOrchestrator {
+    init(startCoordinator: () -> Bool = { true }, windowAdjustmentEnabled: Bool = true,
+         windowPoller: Int? = nil, makeHeightFallback: (() -> Int)? = nil) {}
+}
+struct SettingsCoordinator {
+    init(defaults: UserDefaults = .standard) {}
+}
+""")
+        fixture = self.write("Tests/Unit/Display.swift", """typealias ScreenSession = TaskbarScreenOrchestrator
+@MainActor func exercise() {
+    let screen: TaskbarScreenOrchestrator = .init()
+    _ = screen
+    _ = ScreenSession(windowAdjustmentEnabled: false)
+    _ = ScreenSession(startCoordinator: { false })
+    _ = ScreenSession(startCoordinator: { false }, windowAdjustmentEnabled: true, windowPoller: 2)
+    _ = ScreenSession(startCoordinator: { false }, windowPoller: nil, makeHeightFallback: { 3 })
+    _ = ScreenSession(startCoordinator: { false }, windowAdjustmentEnabled: false)
+    _ = ScreenSession(startCoordinator: { false }, windowPoller: 2, makeHeightFallback: { 3 })
+    _ = SettingsCoordinator()
+    _ = ScreenSession(startCoordinator: { false }, windowAdjustmentEnabled: true, windowPoller: .none, makeHeightFallback: { 3 })
+    _ = ScreenSession(startCoordinator: { false }, windowAdjustmentEnabled: true, windowPoller: 2, makeHeightFallback: Optional.none)
+    _ = ScreenSession(startCoordinator: { false }, windowPoller: .some(2), makeHeightFallback: Optional.some({ 3 }))
+    let missing: Int? = nil
+    _ = ScreenSession(startCoordinator: { false }, windowPoller: missing, makeHeightFallback: { 3 })
+}
+""")
+        with unittest.mock.patch.object(policy, "ROOT", self.root.resolve()):
+            errors = policy.check_inferred_types(["-module-name", "Probe", "-parse-as-library", str(model), str(fixture)])
+        for line, name in ((3, "startCoordinator"), (5, "startCoordinator"), (6, "windowPoller"),
+                           (7, "makeHeightFallback"), (8, "windowPoller"), (11, "SettingsCoordinator.defaults"),
+                           (12, "windowPoller"), (13, "makeHeightFallback"), (16, "windowPoller")):
+            with self.subTest(line=line):
+                self.assertTrue(any(f"Display.swift:{line}:" in error and name in error for error in errors), errors)
+        for line in (9, 10, 14):
+            self.assertFalse(any(f"Display.swift:{line}:" in error for error in errors), errors)
+
     def test_apps_requires_exact_shared_view_sources(self) -> None:
         app = str(self.write("Modules/Apps/View.swift", ""))
         hierarchy = str(self.write("UI/ViewHierarchy.swift", ""))

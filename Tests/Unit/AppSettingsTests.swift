@@ -32,7 +32,7 @@ final class SettingsCoordinatorTests: XCTestCase {
 
     func testLaunchStateWaitsForTheServiceAndTracksItsChanges() async {
         let launch = LaunchServiceStub(state: .off)
-        let coordinator = SettingsCoordinator(launchAtLoginService: launch)
+        let coordinator = SettingsCoordinator(launchAtLoginService: launch, defaults: TaskbarMemoryDefaults())
 
         XCTAssertNil(coordinator.launchAtLoginState)
         let firstRefreshAccepted = await coordinator.refreshLaunchAtLoginState()
@@ -48,7 +48,7 @@ final class SettingsCoordinatorTests: XCTestCase {
     func testLaunchFailureLeavesTheServiceStateOff() async {
         let launch = LaunchServiceStub(state: .off)
         launch.setError = TestError.failed
-        let coordinator = SettingsCoordinator(launchAtLoginService: launch)
+        let coordinator = SettingsCoordinator(launchAtLoginService: launch, defaults: TaskbarMemoryDefaults())
 
         guard case .failure = coordinator.setLaunchAtLogin(true) else {
             return XCTFail("expected failure")
@@ -62,7 +62,7 @@ final class SettingsCoordinatorTests: XCTestCase {
     func testLaunchSuccessWaitsForActualApprovalState() async {
         let launch = LaunchServiceStub(state: .off)
         launch.stateAfterSet = .requiresApproval
-        let coordinator = SettingsCoordinator(launchAtLoginService: launch)
+        let coordinator = SettingsCoordinator(launchAtLoginService: launch, defaults: TaskbarMemoryDefaults())
 
         guard case .success = coordinator.setLaunchAtLogin(true) else {
             return XCTFail("expected success")
@@ -76,7 +76,7 @@ final class SettingsCoordinatorTests: XCTestCase {
     func testOlderLaunchRefreshCannotOverwriteNewerResult() async {
         let reader = ControlledLaunchStateReader()
         let launch = ControlledLaunchService(reader: reader)
-        let coordinator = SettingsCoordinator(launchAtLoginService: launch)
+        let coordinator = SettingsCoordinator(launchAtLoginService: launch, defaults: TaskbarMemoryDefaults())
 
         let older = Task { await coordinator.refreshLaunchAtLoginState() }
         await reader.waitForReadCount(1)
@@ -95,7 +95,7 @@ final class SettingsCoordinatorTests: XCTestCase {
     func testCancelledRefreshDoesNotPublishAResult() async {
         let reader = ControlledLaunchStateReader()
         let launch = ControlledLaunchService(reader: reader)
-        let coordinator = SettingsCoordinator(launchAtLoginService: launch)
+        let coordinator = SettingsCoordinator(launchAtLoginService: launch, defaults: TaskbarMemoryDefaults())
         let refresh = Task { await coordinator.refreshLaunchAtLoginState() }
         await reader.waitForReadCount(1)
         refresh.cancel()
@@ -107,14 +107,14 @@ final class SettingsCoordinatorTests: XCTestCase {
 
     func testLaunchApprovalCanOpenSystemSettings() {
         let launch = LaunchServiceStub(state: .requiresApproval)
-        let coordinator = SettingsCoordinator(launchAtLoginService: launch)
+        let coordinator = SettingsCoordinator(launchAtLoginService: launch, defaults: TaskbarMemoryDefaults())
         coordinator.openLoginItemsSettings()
         XCTAssertEqual(launch.settingsOpenCount, 1)
     }
 
     func testDisablingLoginInvalidatesTheFormerOnState() async {
         let launch = LaunchServiceStub(state: .on)
-        let coordinator = SettingsCoordinator(launchAtLoginService: launch)
+        let coordinator = SettingsCoordinator(launchAtLoginService: launch, defaults: TaskbarMemoryDefaults())
         _ = await coordinator.refreshLaunchAtLoginState()
         XCTAssertEqual(coordinator.launchAtLoginState, .on)
         guard case .success = coordinator.setLaunchAtLogin(false) else {
@@ -216,7 +216,7 @@ final class StatusMenuControllerTests: XCTestCase {
     private func makeController(item: StatusItem, launch: any LaunchAtLoginServicing,
                                 modules: [DeskMoteModuleToggle] = [],
                                 quit: @escaping @MainActor () -> Void = {}) -> StatusMenuController {
-        let coordinator = SettingsCoordinator(launchAtLoginService: launch)
+        let coordinator = SettingsCoordinator(launchAtLoginService: launch, defaults: TaskbarMemoryDefaults())
         return StatusMenuController(settingsCoordinator: coordinator,
                                     statusItem: item, modules: modules, quit: quit)
     }
@@ -348,7 +348,7 @@ final class StatusMenuControllerTests: XCTestCase {
         let item = StatusItem()
         let suite = "DeskMote.ModuleMenuTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        defer { defaults.removePersistentDomain(forName: suite) }
         var starts = 0
         var stops = 0
         let input = DeskMoteModuleToggle(
@@ -379,7 +379,7 @@ final class StatusMenuControllerTests: XCTestCase {
     func testDeniedPermissionDoesNotPersistAndSuccessfulActivationRestoresOnNextLaunch() throws {
         let suite = "DeskMote.ModuleToggleTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        defer { defaults.removePersistentDomain(forName: suite) }
         var access = false
         var attempts: [Bool] = []
         var stops = 0
@@ -516,7 +516,7 @@ final class StatusMenuControllerTests: XCTestCase {
     func testFnCommandRestoresSilentlyOnceTheAppIsReady() throws {
         let suite = "DeskMote.FnCommandRestoreTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(true, forKey: "deskmote.module.fn-command")
         var appReady = false
         var starts: [Bool] = []
@@ -544,7 +544,7 @@ final class StatusMenuControllerTests: XCTestCase {
     func testUnavailableRestoredModuleStartsOnTheNextSelection() throws {
         let suite = "DeskMote.ModuleRestoreTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(true, forKey: "deskmote.module.test-restore")
         var starts: [Bool] = []
         let input = DeskMoteModuleToggle(id: "test-restore", title: "Input", defaults: defaults, start: { prompt in
@@ -562,7 +562,7 @@ final class StatusMenuControllerTests: XCTestCase {
         let item = StatusItem()
         let suite = "DeskMote.ModuleFailureTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        defer { defaults.removePersistentDomain(forName: suite) }
         var starts = 0
         let input = DeskMoteModuleToggle(id: "test-failure", title: "Input", defaults: defaults, start: { _ in
             starts += 1
@@ -704,7 +704,7 @@ final class StatusMenuControllerTests: XCTestCase {
         let reader = ControlledLaunchStateReader()
         let launch = ControlledLaunchService(reader: reader)
         let item = StatusItem()
-        let settings = SettingsCoordinator(launchAtLoginService: launch)
+        let settings = SettingsCoordinator(launchAtLoginService: launch, defaults: TaskbarMemoryDefaults())
         let controller = StatusMenuController(settingsCoordinator: settings, statusItem: item)
         let menu = try XCTUnwrap(item.menu)
         await reader.waitForReadCount(1)
