@@ -1916,11 +1916,28 @@ final class TaskbarRendererTests: XCTestCase {
         XCTAssertEqual(button.indicator.frame.size, CGSize(width: 4, height: 2))
     }
 
-    private func animatedIndicator(appearance: NSAppearance.Name) throws -> (NSPanel, TaskbarButtonView) {
+    @MainActor
+    private final class DisplayFrames: NSObject {
+        private(set) var timestamp: CFTimeInterval?
+
+        @objc func tick(_ link: CADisplayLink) { timestamp = link.timestamp }
+
+        func next(until deadline: ContinuousClock.Instant) async throws {
+            let previous = timestamp
+            while timestamp == previous, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(3))
+            }
+            _ = try XCTUnwrap(timestamp != previous ? timestamp : nil, "No new display frame during indicator measurement")
+        }
+    }
+
+    private func withAnimatedIndicator(appearance: NSAppearance.Name,
+                                       verify: (NSPanel, TaskbarButtonView, DisplayFrames) async throws -> Void) async throws {
         _ = NSApplication.shared
         let panel = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 280, height: 56),
                             styleMask: .borderless, backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
+        defer { panel.close() }
         let content = NSView(frame: CGRect(x: 0, y: 0, width: 280, height: 56))
         panel.contentView = content
         let button = TaskbarButtonView(frame: CGRect(x: 10, y: 2, width: 140, height: 28))
@@ -1930,7 +1947,15 @@ final class TaskbarRendererTests: XCTestCase {
         button.layoutSubtreeIfNeeded()
         panel.display()
         CATransaction.flush()
-        return (panel, button)
+        let screen = try XCTUnwrap(panel.screen ?? NSScreen.main)
+        let frames = DisplayFrames()
+        let link = screen.displayLink(target: frames, selector: #selector(DisplayFrames.tick(_:)))
+        link.add(to: .main, forMode: .common)
+        defer { link.invalidate() }
+        try await frames.next(until: .now + .seconds(1))
+        XCTAssertFalse(panel.isVisible)
+        XCTAssertFalse(panel.isKeyWindow)
+        try await verify(panel, button, frames)
     }
 
     private func indicatorPixels(_ button: TaskbarButtonView, scale: CGFloat) throws -> (frame: CGRect, color: NSColor) {
@@ -1953,7 +1978,8 @@ final class TaskbarRendererTests: XCTestCase {
         return (CGRect(x: CGFloat(first) / scale, y: 1, width: CGFloat(last - first + 1) / scale, height: 2), color)
     }
 
-    private func indicatorTransition(_ button: TaskbarButtonView, active: Bool, scale: CGFloat) async throws -> [(frame: CGRect, color: NSColor)] {
+    private func indicatorTransition(_ button: TaskbarButtonView, frames: DisplayFrames, active: Bool,
+                                     scale: CGFloat) async throws -> [(frame: CGRect, color: NSColor)] {
         let targetWidth: CGFloat = active ? 11 : 4
         let targetColor: NSColor = active ? .controlAccentColor : .secondaryLabelColor
         button.isActiveWindow = active
@@ -1964,7 +1990,7 @@ final class TaskbarRendererTests: XCTestCase {
             button.layoutSubtreeIfNeeded()
             samples.append(try indicatorPixels(button, scale: scale))
             if button.indicator.frame.width == targetWidth && button.indicator.fillColor == targetColor { break }
-            try await Task.sleep(for: .milliseconds(3))
+            try await frames.next(until: deadline)
         } while ContinuousClock.now < deadline
         XCTAssertEqual(button.indicator.frame.width, targetWidth)
         XCTAssertEqual(button.indicator.fillColor, targetColor)
@@ -1974,92 +2000,103 @@ final class TaskbarRendererTests: XCTestCase {
     func testRenderedIndicatorExpandsAndContractsAroundTheIconWithoutSliding() async throws {
         for appearance: NSAppearance.Name in [.aqua, .darkAqua] {
             for scale: CGFloat in [1, 2] {
-                let (panel, button) = try animatedIndicator(appearance: appearance)
-                defer { panel.close() }
-                for active in [true, false] {
-                    let startWidth: CGFloat = active ? 4 : 11
-                    let endWidth: CGFloat = active ? 11 : 4
-                    let start = try indicatorPixels(button, scale: scale)
-                    XCTAssertEqual(start.frame.width, startWidth, accuracy: 1 / scale)
-                    let samples = try await indicatorTransition(button, active: active, scale: scale)
-                    let widths = samples.map(\.frame.width)
-                    for sample in samples {
-                        XCTAssertEqual(sample.frame.midX, 14, accuracy: 0.5 / scale,
-                                       "Rendered center at active=\(active), scale=\(scale)")
-                        XCTAssertGreaterThanOrEqual(sample.frame.minX, 8.5 - 0.5 / scale)
-                        XCTAssertLessThanOrEqual(sample.frame.maxX, 19.5 + 0.5 / scale)
+                try await withAnimatedIndicator(appearance: appearance) { panel, button, frames in
+                    for active in [true, false] {
+                        let startWidth: CGFloat = active ? 4 : 11
+                        let endWidth: CGFloat = active ? 11 : 4
+                        let start = try indicatorPixels(button, scale: scale)
+                        XCTAssertEqual(start.frame.width, startWidth, accuracy: 1 / scale)
+                        let samples = try await indicatorTransition(button, frames: frames, active: active, scale: scale)
+                        let widths = samples.map(\.frame.width)
+                        for sample in samples {
+                            XCTAssertEqual(sample.frame.midX, 14, accuracy: 0.5 / scale,
+                                           "Rendered center at active=\(active), scale=\(scale)")
+                            XCTAssertGreaterThanOrEqual(sample.frame.minX, 8.5 - 0.5 / scale)
+                            XCTAssertLessThanOrEqual(sample.frame.maxX, 19.5 + 0.5 / scale)
+                        }
+                        XCTAssertEqual(try XCTUnwrap(widths.first), startWidth, accuracy: 1 / scale)
+                        XCTAssertEqual(try XCTUnwrap(widths.last), endWidth, accuracy: 1 / scale)
+                        XCTAssertTrue(widths.contains { $0 > 4 + 0.5 / scale && $0 < 11 - 0.5 / scale })
+                        for (previous, next) in zip(widths, widths.dropFirst()) {
+                            if active { XCTAssertGreaterThanOrEqual(next, previous) }
+                            else { XCTAssertLessThanOrEqual(next, previous) }
+                        }
                     }
-                    XCTAssertEqual(try XCTUnwrap(widths.first), startWidth, accuracy: 1 / scale)
-                    XCTAssertEqual(try XCTUnwrap(widths.last), endWidth, accuracy: 1 / scale)
-                    XCTAssertTrue(widths.contains { $0 > 4 + 0.5 / scale && $0 < 11 - 0.5 / scale })
-                    for (previous, next) in zip(widths, widths.dropFirst()) {
-                        if active { XCTAssertGreaterThanOrEqual(next, previous) }
-                        else { XCTAssertLessThanOrEqual(next, previous) }
-                    }
+                    XCTAssertFalse(panel.isVisible)
                 }
-                XCTAssertFalse(panel.isVisible)
             }
         }
     }
 
     func testRenderedIndicatorChangesColorDuringTheCenteredExpansion() async throws {
         for appearance: NSAppearance.Name in [.aqua, .darkAqua] {
-            let (panel, button) = try animatedIndicator(appearance: appearance)
-            defer { panel.close() }
-            let gray = try indicatorPixels(button, scale: 2).color
-            let samples = try await indicatorTransition(button, active: true, scale: 2)
-            let initial = try XCTUnwrap(samples.first).color
-            let blue = try XCTUnwrap(samples.last).color
-            func distance(_ a: NSColor, _ b: NSColor) -> CGFloat {
-                abs(a.redComponent - b.redComponent) + abs(a.greenComponent - b.greenComponent)
-                    + abs(a.blueComponent - b.blueComponent) + abs(a.alphaComponent - b.alphaComponent)
+            try await withAnimatedIndicator(appearance: appearance) { panel, button, frames in
+                let gray = try indicatorPixels(button, scale: 2).color
+                let samples = try await indicatorTransition(button, frames: frames, active: true, scale: 2)
+                let initial = try XCTUnwrap(samples.first).color
+                let blue = try XCTUnwrap(samples.last).color
+                func distance(_ a: NSColor, _ b: NSColor) -> CGFloat {
+                    abs(a.redComponent - b.redComponent) + abs(a.greenComponent - b.greenComponent)
+                        + abs(a.blueComponent - b.blueComponent) + abs(a.alphaComponent - b.alphaComponent)
+                }
+                XCTAssertLessThan(distance(initial, gray), 0.05)
+                XCTAssertTrue(samples.contains { distance($0.color, gray) > 0.05 && distance($0.color, blue) > 0.05 })
+                XCTAssertGreaterThan(distance(blue, gray), 0.1)
+                XCTAssertFalse(panel.isVisible)
             }
-            XCTAssertLessThan(distance(initial, gray), 0.05)
-            XCTAssertTrue(samples.contains { distance($0.color, gray) > 0.05 && distance($0.color, blue) > 0.05 })
-            XCTAssertGreaterThan(distance(blue, gray), 0.1)
+        }
+    }
+
+    private func sampleExpandingIndicator(_ button: TaskbarButtonView, frames: DisplayFrames) async throws -> CGFloat {
+        button.isActiveWindow = true
+        let deadline = ContinuousClock.now + .seconds(1)
+        repeat {
+            try await frames.next(until: deadline)
+        } while button.indicator.frame.width <= 5 && ContinuousClock.now < deadline
+        let width = try indicatorPixels(button, scale: 2).frame.width
+        XCTAssertGreaterThan(button.indicator.frame.width, 4)
+        XCTAssertLessThan(button.indicator.frame.width, 11)
+        XCTAssertGreaterThan(width, 4)
+        XCTAssertLessThan(width, 11)
+        return width
+    }
+
+    func testRenderedIndicatorRetargetsFromItsCurrentSizeWithoutAJump() async throws {
+        try await withAnimatedIndicator(appearance: .darkAqua) { panel, button, frames in
+            let before = try await sampleExpandingIndicator(button, frames: frames)
+            let samples = try await indicatorTransition(button, frames: frames, active: false, scale: 2)
+            XCTAssertEqual(try XCTUnwrap(samples.first).frame.width, before, accuracy: 0.5)
+            for sample in samples {
+                XCTAssertEqual(sample.frame.midX, 14, accuracy: 0.25)
+                XCTAssertLessThanOrEqual(sample.frame.width, before + 0.5)
+            }
+            for (previous, next) in zip(samples, samples.dropFirst()) {
+                XCTAssertLessThanOrEqual(next.frame.width, previous.frame.width)
+            }
+            XCTAssertEqual(try XCTUnwrap(samples.last).frame.width, 4, accuracy: 0.5)
+            try await Task.sleep(for: .seconds(TaskbarMotion.buttonTransition))
+            try await frames.next(until: .now + .seconds(1))
+            XCTAssertEqual(try indicatorPixels(button, scale: 2).frame.width, 4, accuracy: 0.5)
             XCTAssertFalse(panel.isVisible)
         }
     }
 
-    func testRenderedIndicatorRetargetsFromItsCurrentSizeWithoutAJump() async throws {
-        let (panel, button) = try animatedIndicator(appearance: .darkAqua)
-        defer { panel.close() }
-        button.isActiveWindow = true
-        let deadline = ContinuousClock.now + .seconds(1)
-        while button.indicator.frame.width <= 5, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(3))
-        }
-        let before = try indicatorPixels(button, scale: 2)
-        XCTAssertGreaterThan(button.indicator.frame.width, 4)
-        XCTAssertLessThan(button.indicator.frame.width, 11)
-        let samples = try await indicatorTransition(button, active: false, scale: 2)
-        XCTAssertEqual(try XCTUnwrap(samples.first).frame.width, before.frame.width, accuracy: 0.5)
-        for sample in samples {
-            XCTAssertEqual(sample.frame.midX, 14, accuracy: 0.25)
-            XCTAssertLessThanOrEqual(sample.frame.width, before.frame.width + 0.5)
-        }
-        XCTAssertEqual(try XCTUnwrap(samples.last).frame.width, 4, accuracy: 0.5)
-        XCTAssertFalse(panel.isVisible)
-    }
-
     func testReduceMotionCancelsAnInFlightIndicatorTransition() async throws {
-        let (panel, button) = try animatedIndicator(appearance: .aqua)
-        defer { panel.close() }
-        button.isActiveWindow = true
-        let deadline = ContinuousClock.now + .seconds(1)
-        while button.indicator.frame.width <= 5, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(3))
+        try await withAnimatedIndicator(appearance: .aqua) { panel, button, frames in
+            _ = try await sampleExpandingIndicator(button, frames: frames)
+            button.reduceMotion = { true }
+            button.isActiveWindow = false
+            for _ in 0..<6 {
+                let pixels = try indicatorPixels(button, scale: 2)
+                XCTAssertEqual(pixels.frame.midX, 14, accuracy: 0.25)
+                XCTAssertEqual(pixels.frame.width, 4, accuracy: 0.5)
+                XCTAssertEqual(button.indicator.fillColor, .secondaryLabelColor)
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            try await frames.next(until: .now + .seconds(1))
+            XCTAssertEqual(try indicatorPixels(button, scale: 2).frame.width, 4, accuracy: 0.5)
+            XCTAssertFalse(panel.isVisible)
         }
-        button.reduceMotion = { true }
-        button.isActiveWindow = false
-        for _ in 0..<5 {
-            let pixels = try indicatorPixels(button, scale: 2)
-            XCTAssertEqual(pixels.frame.midX, 14, accuracy: 0.25)
-            XCTAssertEqual(pixels.frame.width, 4, accuracy: 0.5)
-            XCTAssertEqual(button.indicator.fillColor, .secondaryLabelColor)
-            try await Task.sleep(for: .milliseconds(30))
-        }
-        XCTAssertFalse(panel.isVisible)
     }
 
     func testOverflowUsesANativeSymbolButtonAtTheExistingSize() throws {
