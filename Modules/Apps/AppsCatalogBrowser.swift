@@ -42,8 +42,8 @@ final class AppsCatalogNavigation {
     private(set) var category: AppsMenuCategory?
     private var categoryPosition = CGPoint.zero
 
-    func searchFieldChanged() {
-        let newQuery = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    func searchFieldChanged(_ editorText: String? = nil) {
+        let newQuery = (editorText ?? searchField.stringValue).trimmingCharacters(in: .whitespacesAndNewlines)
         guard newQuery != catalog.search.query else { return }
         let changesScreen = catalog.search.query.isEmpty != newQuery.isEmpty
         if catalog.search.query.isEmpty {

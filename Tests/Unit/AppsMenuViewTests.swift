@@ -2942,6 +2942,209 @@ final class AppsMenuViewTests: XCTestCase {
         }
     }
 
+    private final class SearchEditor: NSTextView {
+        var composing = false
+        override func hasMarkedText() -> Bool { composing }
+    }
+
+    private func withSearch(names: [String] = ["Another", "Sample A", "Sample B", "Sample C"],
+                            verify: (AppsMenuView, NSSearchField, SearchEditor, () -> [String]) throws -> Void) async throws {
+        var events: [String] = []
+        let fixture = try makeCatalog(names: names, openApplication: { url, intent in
+            XCTAssertEqual(intent, .foreground)
+            events.append(url.lastPathComponent)
+        })
+        defer { fixture.cleanUp() }
+        _ = await fixture.store.loadCatalog()
+        let frame = CGRect(x: 0, y: 0, width: 642, height: 676)
+        let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
+            frame: frame, store: fixture.store, reduceMotion: { true }) { events.append("dismiss") }
+        view.prepareForPresentation(size: frame.size)
+        defer { view.stopMenuActions() }
+        let field = try XCTUnwrap(descendants(of: view, as: NSSearchField.self).first)
+        let editor = SearchEditor(frame: field.bounds)
+        XCTAssertNil(view.attachedWindow)
+        XCTAssertNil(editor.attachedWindow)
+        try verify(view, field, editor, { events })
+    }
+
+    private func command(_ selector: Selector, in field: NSSearchField, editor: NSTextView) -> Bool {
+        field.delegate?.control?(field, textView: editor, doCommandBy: selector) ?? false
+    }
+
+    func testNativeSearchFieldEditorRoutesReturnToExactlyOneLaunch() async throws {
+        try await withSearch { view, field, _, events in
+            let panel = NSPanel(contentRect: view.bounds, styleMask: [.borderless, .nonactivatingPanel],
+                                backing: .buffered, defer: false)
+            panel.isReleasedWhenClosed = false
+            defer {
+                panel.contentView = nil
+                panel.close()
+            }
+            panel.contentView = view
+            XCTAssertTrue(panel.makeFirstResponder(field))
+            let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+            XCTAssertTrue(editor.isFieldEditor)
+            XCTAssertFalse(panel.isVisible)
+            XCTAssertFalse(panel.isKeyWindow)
+            editor.insertText("sample", replacementRange: editor.selectedRange())
+            XCTAssertEqual(editor.string, "sample")
+            XCTAssertTrue(events().isEmpty)
+            editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            XCTAssertEqual(events(), ["dismiss", "Sample A.app"])
+            XCTAssertFalse(view.acceptsMenuActions)
+            XCTAssertFalse(panel.isVisible)
+            XCTAssertFalse(panel.isKeyWindow)
+        }
+    }
+
+    func testReturnOpensFirstFilteredAppOnceAfterDismissing() async throws {
+        try await withSearch { view, field, editor, events in
+            try editSearch("sample", in: view)
+            editor.string = field.stringValue
+            XCTAssertEqual(view.searchResults.map(\.name), ["Sample A", "Sample B", "Sample C"])
+            XCTAssertTrue(events().isEmpty)
+            XCTAssertTrue(command(#selector(NSResponder.insertNewline(_:)), in: field, editor: editor))
+            XCTAssertEqual(events(), ["dismiss", "Sample A.app"])
+            XCTAssertFalse(view.acceptsMenuActions)
+            _ = command(#selector(NSResponder.insertNewline(_:)), in: field, editor: editor)
+            XCTAssertEqual(events(), ["dismiss", "Sample A.app"])
+        }
+    }
+
+    func testReturnUsesLiveEditorTextBeforeTheFieldChangeArrives() async throws {
+        try await withSearch { view, field, editor, events in
+            try editSearch("sample", in: view)
+            editor.string = " another "
+            XCTAssertTrue(command(#selector(NSResponder.insertNewline(_:)), in: field, editor: editor))
+            XCTAssertEqual(events(), ["dismiss", "Another.app"])
+        }
+    }
+
+    func testSearchDoesNotInterceptOtherEditorCommands() async throws {
+        try await withSearch { view, field, editor, events in
+            try editSearch("sample", in: view)
+            editor.string = "another"
+            let selectors = [#selector(NSResponder.moveDown(_:)), #selector(NSResponder.moveUp(_:)),
+                             #selector(NSResponder.moveLeft(_:)), #selector(NSResponder.moveRight(_:)),
+                             #selector(NSResponder.insertTab(_:)), #selector(NSResponder.cancelOperation(_:)),
+                             #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:))]
+            for selector in selectors {
+                XCTAssertFalse(command(selector, in: field, editor: editor))
+            }
+            XCTAssertEqual(view.searchResults.first?.name, "Sample A")
+            XCTAssertTrue(events().isEmpty)
+            XCTAssertTrue(view.acceptsMenuActions)
+        }
+    }
+
+    func testReturnLeavesMarkedTextToAppKitUntilCompositionEnds() async throws {
+        try await withSearch(names: ["Café", "Café Viewer"]) { view, field, editor, events in
+            try editSearch("cafe\u{301}", in: view)
+            editor.string = field.stringValue
+            editor.composing = true
+            XCTAssertFalse(command(#selector(NSResponder.insertNewline(_:)), in: field, editor: editor))
+            XCTAssertFalse(command(#selector(NSResponder.moveDown(_:)), in: field, editor: editor))
+            editor.composing = false
+            XCTAssertTrue(view.acceptsMenuActions)
+            XCTAssertTrue(events().isEmpty)
+            XCTAssertTrue(command(#selector(NSResponder.insertNewline(_:)), in: field, editor: editor))
+            XCTAssertEqual(events(), ["dismiss", "Café.app"])
+        }
+    }
+
+    func testReturnWithNoResultsNeverOpensThePreviousMatch() async throws {
+        try await withSearch { view, field, editor, events in
+            try editSearch("another", in: view)
+            editor.string = "missing"
+            XCTAssertTrue(command(#selector(NSResponder.insertNewline(_:)), in: field, editor: editor))
+            XCTAssertTrue(view.searchResults.isEmpty)
+            XCTAssertTrue(view.acceptsMenuActions)
+            editor.string = "  "
+            XCTAssertFalse(command(#selector(NSResponder.insertNewline(_:)), in: field, editor: editor))
+            XCTAssertTrue(events().isEmpty)
+        }
+    }
+
+    func testReturnOpensFirstMatchEvenWhenItHasScrolledOutOfTheViewport() async throws {
+        let names = (0..<32).map { "Viewer " + String(("0" + String($0)).suffix(2)) }
+        try await withSearch(names: names) { view, field, editor, events in
+            try editSearch("viewer", in: view)
+            editor.string = field.stringValue
+            let first = try XCTUnwrap(button("Viewer 00", in: view))
+            let scroll = try XCTUnwrap(first.enclosingScrollView)
+            scroll.contentView.scroll(to: CGPoint(x: 0, y: 680))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            XCTAssertNil(button("Viewer 00", in: view))
+            XCTAssertNotNil(button("Viewer 24", in: view))
+            let position = scroll.contentView.bounds.origin
+            XCTAssertTrue(command(#selector(NSResponder.insertNewline(_:)), in: field, editor: editor))
+            XCTAssertEqual(scroll.contentView.bounds.origin, position)
+            XCTAssertEqual(events(), ["dismiss", "Viewer 00.app"])
+        }
+    }
+
+    func testReturnRejectsAnObsoleteSearchResultAfterCatalogRefresh() async throws {
+        try await verifyStaleSearch(removingFirst: true)
+    }
+
+    func testReturnRejectsAStillInstalledResultThatIsNoLongerFirst() async throws {
+        try await verifyStaleSearch(removingFirst: false)
+    }
+
+    private func verifyStaleSearch(removingFirst: Bool) async throws {
+        var now = ContinuousClock.now
+        var opened: [URL] = []
+        let fixture = try makeCatalog(names: ["Bear", "Before", "Beyond"], catalogNow: { now },
+                                      openApplication: { url, _ in opened.append(url) })
+        defer { fixture.cleanUp() }
+        let initial = await fixture.store.loadCatalog()
+        let earlier = try XCTUnwrap(initial.all?.first)
+        let hidden = earlier.url.appendingPathExtension("disabled")
+        try FileManager.default.moveItem(at: earlier.url, to: hidden)
+        now += .seconds(6)
+        _ = await fixture.store.loadCatalog()
+        let frame = CGRect(x: 0, y: 0, width: 642, height: 676)
+        let view = AppsMenuView(observeWorkspace: false, makeMenuItem: TaskbarNativeMenuFactory.actionItem,
+            frame: frame, store: fixture.store, reduceMotion: { true }) { XCTFail("Dismissed stale results") }
+        view.prepareForPresentation(size: frame.size)
+        defer { view.stopMenuActions() }
+        try editSearch("be", in: view)
+        let first = try XCTUnwrap(view.searchResults.first)
+        XCTAssertEqual(first.name, "Before")
+        let field = try XCTUnwrap(descendants(of: view, as: NSSearchField.self).first)
+        let editor = SearchEditor(frame: field.bounds)
+        editor.string = field.stringValue
+        if removingFirst {
+            try FileManager.default.moveItem(at: first.url, to: first.url.appendingPathExtension("disabled"))
+        } else {
+            try FileManager.default.moveItem(at: hidden, to: earlier.url)
+        }
+        now += .seconds(6)
+        let current = await fixture.store.loadCatalog()
+        XCTAssertEqual(current.all?.map(\.name), removingFirst ? ["Beyond"] : ["Bear", "Before", "Beyond"])
+        XCTAssertEqual(current.all?.contains(first), !removingFirst)
+        XCTAssertEqual(view.searchResults.first, first)
+        _ = command(#selector(NSResponder.insertNewline(_:)), in: field, editor: editor)
+        XCTAssertTrue(view.acceptsMenuActions)
+        XCTAssertTrue(opened.isEmpty)
+    }
+
+    func testReturnCannotBypassTheDisabledSearchRow() async throws {
+        try await withSearch { view, field, editor, events in
+            try editSearch("sample", in: view)
+            editor.string = field.stringValue
+            let row = try XCTUnwrap(button("Sample A", in: view))
+            row.isEnabled = false
+            _ = command(#selector(NSResponder.insertNewline(_:)), in: field, editor: editor)
+            XCTAssertTrue(events().isEmpty)
+            XCTAssertTrue(view.acceptsMenuActions)
+            row.isEnabled = true
+            row.performClick(nil)
+            XCTAssertEqual(events(), ["dismiss", "Sample A.app"])
+        }
+    }
+
     func testSearchUsesApplicationRowsAndReclaimsFooterSpace() async throws {
         let fixture = try makeCatalog()
         defer { fixture.cleanUp() }

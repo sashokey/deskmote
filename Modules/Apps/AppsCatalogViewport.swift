@@ -247,6 +247,16 @@ final class AppsSearchResults {
         return catalog.search.currentPage?.layout
     }
 
+    func openFirstResult(from field: NSSearchField) {
+        guard let item = activeSearchLayout?.items.first, case .listApp(let app) = item.role,
+              !document.isHiddenOrHasHiddenAncestor else { return }
+        if let button = searchViewport.button(for: item.identifier) {
+            _ = accessibility.perform(.press, on: button)
+        } else {
+            selectionActions.launch(app, from: field)
+        }
+    }
+
     private func bindSearchItem(_ item: AppsAlphabeticalLayout.Item, reusing old: AppsMenuButton?) -> AppsMenuButton {
         guard case .listApp(let app) = item.role else { preconditionFailure("Search items must represent apps") }
         let button = old ?? AppsMenuButton(title: app.name, buttonTransition: buttonTransition, style: .glassRow) { _ in }

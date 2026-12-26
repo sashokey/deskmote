@@ -25,20 +25,20 @@ final class AppsMenuSelection {
         openApplication(app, from: button)
     }
 
-    func launch(_ app: AppsMenuApplication, from button: AppsMenuButton) {
+    func launch(_ app: AppsMenuApplication, from control: NSControl) {
         guard store.catalogSnapshot?.all?.contains(where: { $0.id == app.id && $0.url == app.url }) == true else { return }
-        openApplication(app, from: button)
+        openApplication(app, from: control)
     }
 
-    func openApplication(_ app: AppsMenuApplication, from button: AppsMenuButton) {
-        guard canSelect(button) else { return }
+    func openApplication(_ app: AppsMenuApplication, from control: NSControl) {
+        guard canSelect(control) else { return }
         store.launcher.launch(app, intent: .foreground, beforeOpening: dismissSelection)
     }
 
-    func canSelect(_ button: AppsMenuButton) -> Bool {
+    func canSelect(_ control: NSControl) -> Bool {
         guard let host else { return false }
-        return commands.isActive && button.isEnabled && !button.isHiddenOrHasHiddenAncestor &&
-            button.isDescendant(of: host) && (folderEditor?.folderGlass.map { button.isDescendant(of: $0) } ?? true)
+        return commands.isActive && control.isEnabled && !control.isHiddenOrHasHiddenAncestor &&
+            control.isDescendant(of: host) && (folderEditor?.folderGlass.map { control.isDescendant(of: $0) } ?? true)
     }
 
     func dismissSelection() {

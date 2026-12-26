@@ -315,6 +315,16 @@ final class AppsMenuView: NSGlassEffectView, NSSearchFieldDelegate {
         if notification.object as? NSSearchField === searchField { navigation.searchFieldChanged() }
     }
 
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard control === searchField, commandSelector == #selector(NSResponder.insertNewline(_:)),
+              !textView.hasMarkedText(), acceptsMenuActions, folderID == nil,
+              searchField.isEnabled, !searchField.isHiddenOrHasHiddenAncestor else { return false }
+        navigation.searchFieldChanged(textView.string)
+        guard !query.isEmpty else { return false }
+        if catalog.snapshot == store.catalogSnapshot { viewport.search.openFirstResult(from: searchField) }
+        return true
+    }
+
     @objc func selectCatalogMode(_ sender: NSMenuItem) {
         guard acceptsMenuActions, !isHiddenOrHasHiddenAncestor, let window = attachedWindow, !window.ignoresMouseEvents,
               query.isEmpty, navigation.alphabetAnchor == nil, folderID == nil,
