@@ -456,7 +456,7 @@ private final class InventorySession {
         let landing = InventoryReadResults(creation: creation, eligibility: eligibility,
                                        focusReads: focusReads, focusTracker: focusTracker,
                                        launches: launches, readScheduler: readScheduler,
-                                       registry: registry, seats: seats)
+                                       registry: registry, scanState: scanState, seats: seats)
         events = InventoryEventReads(captures: captures, finder: finder, focusTracker: focusTracker,
                                      history: history, landing: landing, launches: launches,
                                      probes: probes, processLife: processLife, publication: publication,

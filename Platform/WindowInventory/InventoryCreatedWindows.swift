@@ -86,12 +86,13 @@ final class InventoryReadResults {
     private let launches: InventoryLaunchObservations
     private let readScheduler: InventoryReadScheduler
     private let registry: InventoryProcesses
+    private let scanState: InventoryDiscoveryCache
     private let seats: InventorySeatReconciliation
 
     init(creation: InventoryCreatedWindows, eligibility: InventoryEligibility,
          focusReads: InventoryFocusReads, focusTracker: WindowFocusTracker,
          launches: InventoryLaunchObservations, readScheduler: InventoryReadScheduler,
-         registry: InventoryProcesses, seats: InventorySeatReconciliation) {
+         registry: InventoryProcesses, scanState: InventoryDiscoveryCache, seats: InventorySeatReconciliation) {
         self.creation = creation
         self.eligibility = eligibility
         self.focusReads = focusReads
@@ -99,6 +100,7 @@ final class InventoryReadResults {
         self.launches = launches
         self.readScheduler = readScheduler
         self.registry = registry
+        self.scanState = scanState
         self.seats = seats
     }
 
@@ -127,6 +129,9 @@ final class InventoryReadResults {
             return .reconciled(seatsChanged: reconciled || admitted)
         }
         guard let inventory = result.inventory else { return .skipped }
+        if case .success(let windows) = inventory {
+            scanState.retryOmittedWindows(pid: pid, observed: windows, tracked: app)
+        }
         if request.skipsCGWithoutWindows, result.windows.isEmpty {
             guard case .inventory(.success, let finderRetries) = result, !finderRetries.isEmpty else { return .skipped }
             return .reconciled(seatsChanged: false)

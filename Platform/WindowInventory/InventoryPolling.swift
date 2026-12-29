@@ -36,22 +36,6 @@ final class InventoryPolling {
         self.work = work
     }
 
-    private var onScreenProbes: [pid_t: OnScreenProbe] = [:]
-
-    private struct OnScreenProbe {
-        private static let retryDelays: [TimeInterval] = [0.5, 1, 2, 5]
-        let windows: Set<CGWindowID>
-        let attempt: Int
-        let nextReadAt: TimeInterval
-
-        init(windows: Set<CGWindowID>, previous: Self?, now: TimeInterval) {
-            let lastAttempt = previous?.windows == windows ? previous?.attempt ?? -1 : -1
-            attempt = min(lastAttempt + 1, Self.retryDelays.count - 1)
-            self.windows = windows
-            nextReadAt = now + Self.retryDelays[attempt]
-        }
-    }
-
     func acceptOnScreenInventory(_ snapshot: AppTrackerCGWindowSnapshot, capturedAt: ContinuousClock.Instant) {
         guard work.isActive, scanState.lastOnScreenPollAt.map({ $0 < capturedAt }) ?? true,
               attribution.isInCurrentOverlapEpoch(capturedAt) else { return }
@@ -85,7 +69,6 @@ final class InventoryPolling {
 
     private func clearPollEvidence() {
         attribution.discardAllPending()
-        onScreenProbes.removeAll()
         scanState.clearPollEvidence()
     }
 
@@ -106,14 +89,14 @@ final class InventoryPolling {
                 if decision == .skipMemoized { continue }
             }
             scanState.remember(nil, for: pid)
-            onScreenProbes[pid] = nil
+            scanState.onScreenProbes[pid] = nil
         }
     }
 
     private func probeNewOnScreenWindows(in snapshot: AppTrackerCGWindowSnapshot) {
         let now = source.uptimeProvider()
         var untracked: Set<pid_t> = []
-        var remaining: [pid_t: OnScreenProbe] = [:]
+        var remaining: [pid_t: InventoryDiscoveryCache.OnScreenProbe] = [:]
         if scanState.scanGateEnabled { validatePollExclusions(in: snapshot, now: now) }
         for (pid, ids) in snapshot.windowIDsByPID {
             let app = registry.apps[pid]
@@ -130,7 +113,7 @@ final class InventoryPolling {
                 return app?.shadowTabCgIDs.contains(id) != true && snapshot.isNormalRoot(windowID: id, pid: pid)
             }
             guard !unresolved.isEmpty else { continue }
-            let previous = onScreenProbes[pid]
+            let previous = scanState.onScreenProbes[pid]
             if let previous, previous.windows == unresolved {
                 remaining[pid] = previous
                 if now < previous.nextReadAt { continue }
@@ -145,9 +128,9 @@ final class InventoryPolling {
                       eligibility.isWindowCandidate(running), !eligibility.isTerminatedForAdmission(running) else { continue }
                 untracked.insert(pid)
             }
-            remaining[pid] = OnScreenProbe(windows: unresolved, previous: previous, now: now)
+            remaining[pid] = InventoryDiscoveryCache.OnScreenProbe(windows: unresolved, previous: previous, now: now)
         }
-        onScreenProbes = remaining
+        scanState.onScreenProbes = remaining
         if !untracked.isEmpty { discovery.scanNonAdmittedApps(onScreenPIDs: untracked, poll: snapshot) }
     }
 }

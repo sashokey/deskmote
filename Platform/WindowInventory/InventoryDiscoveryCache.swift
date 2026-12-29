@@ -24,6 +24,30 @@ final class InventoryDiscoveryCache {
 
     private(set) var lastOnScreenPollAt: ContinuousClock.Instant?
 
+    var onScreenProbes: [pid_t: OnScreenProbe] = [:]
+
+    struct OnScreenProbe {
+        private static let retryDelays: [TimeInterval] = [0.5, 1, 2, 5]
+        let windows: Set<CGWindowID>
+        let attempt: Int
+        let nextReadAt: TimeInterval
+
+        init(windows: Set<CGWindowID>, previous: Self?, now: TimeInterval) {
+            let lastAttempt = previous?.windows == windows ? previous?.attempt ?? -1 : -1
+            attempt = min(lastAttempt + 1, Self.retryDelays.count - 1)
+            self.windows = windows
+            nextReadAt = now + Self.retryDelays[attempt]
+        }
+    }
+
+    func retryOmittedWindows(pid: pid_t, observed: [AXWindowSnapshot], tracked: AppEntry? = nil) {
+        guard let probe = onScreenProbes[pid] else { return }
+        let observedIDs = Set(observed.compactMap(\.cgWindowID))
+        if probe.windows.contains(where: { tracked?.windowsByID[$0] == nil && !observedIDs.contains($0) }) {
+            onScreenProbes[pid] = nil
+        }
+    }
+
     func invalidate(_ pid: pid_t) {
         scanDirtyPIDs.insert(pid)
         scanCandidateCache = nil
@@ -50,6 +74,7 @@ final class InventoryDiscoveryCache {
     }
 
     func clearPollEvidence() {
+        onScreenProbes.removeAll()
         scanMemos = scanMemos.filter { $0.value.pollExpiry == nil }
     }
 
@@ -58,12 +83,14 @@ final class InventoryDiscoveryCache {
     }
 
     func forget(_ pid: pid_t) {
+        onScreenProbes[pid] = nil
         scanMemos.removeValue(forKey: pid)
         scanDirtyPIDs.remove(pid)
         scanCandidateCache = nil
     }
 
     func reset() {
+        onScreenProbes.removeAll()
         isScanningCandidates = false
         scanMemos.removeAll()
         scanDirtyPIDs.removeAll()
@@ -251,6 +278,9 @@ final class InventoryDiscovery {
                 isTerminated: eligibility.isTerminatedForAdmission(app),
                 alreadyTracked: registry.apps[entry.pid] != nil
             )
+            if verdict == .skipNoEligible, let rawWindows {
+                scanState.retryOmittedWindows(pid: entry.pid, observed: rawWindows)
+            }
             let windowIDs = cgSnapshot.windowIDsByPID[entry.pid] ?? []
             let parents = ScanProbeGateDecision.parents(for: windowIDs, in: cgSnapshot.parentWindowIDs)
             if verdict == .skipNoEligible, prepared.rawCount > 0, let tickSnapshot = tickSnapshot ?? poll,

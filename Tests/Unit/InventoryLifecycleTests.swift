@@ -2549,7 +2549,7 @@ final class InventoryLifecycleTests: XCTestCase {
         try await assertWindowCreatedPublishesBackgroundWindow(inventory: .omittedWindow)
     }
 
-    func testBackgroundWindowIsRetriedWhenItsNumberStaysOnScreen() async throws {
+    func testNextPollPublishesBackgroundWindowAfterRepeatedSuccessfulOmissions() async throws {
         let pid: pid_t = 515124
         let numbers = Mutex<Set<CGWindowID>>([1001])
         let capture: @Sendable () -> AppTrackerCGWindowSnapshot = {
@@ -2574,14 +2574,14 @@ final class InventoryLifecycleTests: XCTestCase {
             await drainInventory(fixture.tracker)
 
             numbers.withLock { _ = $0.insert(1002) }
-            for _ in 0..<3 {
+            for _ in 0..<6 {
                 fixture.uptime += 0.2
                 try await tick()
             }
             XCTAssertEqual(buttonIDs(), ["cgw-1001"])
 
             fixture.desktop.state.withLock { $0.readback.enumeratedWindows[pid] = [1001, 1002] }
-            fixture.uptime += 0.6
+            fixture.uptime += 0.2
             try await tick()
 
             let id = WindowID(rawValue: "cgw-1002")
@@ -5326,6 +5326,33 @@ extension InventoryLifecycleTests {
         }
         await scan.poll(after: 0.2)
         XCTAssertEqual(scan.tracker.snapshot.windows.values.first?.cgWindowID, 77)
+    }
+
+    func testFirstWindowRetriesOnNextPollOnlyAfterSuccessfulOmission() async {
+        for error: AXError? in [nil, .cannotComplete] {
+            let scan = FloatingWindowScan()
+            defer { scan.tracker.stop() }
+            scan.reader.state.withLock {
+                $0.windowID = nil
+                $0.readError = error
+            }
+            scan.tracker.runAdmissionForTesting(source: "scan", app: scan.app)
+            await drainInventory(scan.tracker)
+            await scan.poll(after: 0.2)
+            let reads = scan.reader.state.withLock { $0.reads }
+            XCTAssertTrue(scan.tracker.snapshot.windows.isEmpty)
+            scan.reader.state.withLock {
+                $0.windowID = 77
+                $0.readError = nil
+            }
+            await scan.poll(after: 0.2)
+            if error != nil {
+                XCTAssertEqual(scan.reader.state.withLock { $0.reads }, reads)
+                XCTAssertTrue(scan.tracker.snapshot.windows.isEmpty)
+                await scan.poll(after: 0.4)
+            }
+            XCTAssertEqual(scan.tracker.snapshot.windows.values.first?.cgWindowID, 77)
+        }
     }
 
     func testEmptyOrUnreadObservationCannotSuppressLateWindowDiscovery() async {
