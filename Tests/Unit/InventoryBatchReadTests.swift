@@ -1221,6 +1221,87 @@ final class AppTrackerPeriodicBatchTests: XCTestCase {
         await waitUntil { !tracker.hasPendingEventReadForTesting(pid: self.pidA) }
     }
 
+    func testPollAlphaRequiresNewerEvidenceFromTheSameOwnerAndKeepsFullSnapshotTime() {
+        let start = ContinuousClock.now
+        func sample(_ pid: pid_t, _ alpha: Double, _ time: ContinuousClock.Instant) -> AppTrackerCGWindowSnapshot {
+            AppTrackerCGWindowSnapshot(allWindowIDs: [cgWindowA], onScreenWindowIDs: [cgWindowA],
+                windowIDsByPID: [pid: [cgWindowA]], alphaByWindowID: [cgWindowA: alpha], capturedAt: time)
+        }
+        let original = sample(pidA, 1, start)
+        let later = start + .milliseconds(200)
+        XCTAssertEqual(original.updatingAlpha(for: pidA, from: sample(pidB, 0, later)), original)
+        XCTAssertEqual(original.updatingAlpha(for: pidA, from: sample(pidA, 0, start)), original)
+        XCTAssertEqual(original.updatingAlpha(for: pidA, from: .failed), original)
+        let updated = original.updatingAlpha(for: pidA, from: sample(pidA, 0, later))
+        XCTAssertEqual(updated.alphaByWindowID[cgWindowA], 0)
+        XCTAssertEqual(updated.capturedAt, start)
+        XCTAssertEqual(original.alphaByWindowID[cgWindowA], 1)
+    }
+
+    func testFocusEventRecoversAfterOnScreenTimeoutsWithoutMorePolling() async throws {
+        let uptime = UptimeBox(value: 1000)
+        let reader = PeriodicBatchReader(resultsByPID: [pidA: .unread(.cannotComplete)])
+        let ids: Set<CGWindowID> = [cgWindowA, cgWindowB]
+        let snapshot = AppTrackerCGWindowSnapshot(allWindowIDs: ids, onScreenWindowIDs: ids,
+            windowIDsByPID: [pidA: ids], alphaByWindowID: [cgWindowA: 1, cgWindowB: 1],
+            parentWindowIDs: [cgWindowA: 0, cgWindowB: 0])
+        let tracker = makeCountingTracker(probeBox: ProbeBox(value: ids), counters: CGCallCounters(),
+            uptime: uptime, reader: reader, table: SnapshotBox(value: snapshot))
+        defer { tracker.stop() }
+        tracker.installFixtureForTesting(makeApp(pid: pidA, cgWindowID: cgWindowA))
+        for elapsed in [0.0, 0.5, 1.5, 3.5, 8.5, 13.5, 60.0] {
+            uptime.value = 1000 + elapsed
+            let sample = CGWindowCapture.timedCapture { snapshot }
+            tracker.acceptOnScreenInventory(sample, capturedAt: try XCTUnwrap(sample.capturedAt))
+            await drainInventory(tracker)
+        }
+        XCTAssertEqual(reader.readCount, 5)
+        reader.setResult(.success([
+            makeSnapshot(pid: pidA, cgWindowID: cgWindowA, title: "Existing"),
+            makeSnapshot(pid: pidA, cgWindowID: cgWindowB, title: "Recovered", element: AXUIElementCreateApplication(pidB))
+        ]), for: pidA)
+        tracker.scheduleEventReadForTesting(pid: pidA, source: .focusChanged)
+        await drainInventory(tracker)
+        XCTAssertEqual(reader.readCount, 6)
+        XCTAssertEqual(tracker.fixtureAppForTesting(pid: pidA)?.windowsByID[cgWindowB]?.title, "Recovered")
+    }
+
+    func testVisiblePollOverridesCachedTransparencyWithoutAnotherFullCapture() async throws {
+        let counters = CGCallCounters()
+        let uptime = UptimeBox(value: 1000)
+        let reader = PeriodicBatchReader(resultsByPID: [pidA: .success([
+            makeSnapshot(pid: pidA, cgWindowID: cgWindowA, title: "Existing"),
+            makeSnapshot(pid: pidA, cgWindowID: cgWindowB, title: "Opening", element: AXUIElementCreateApplication(pidB))
+        ])])
+        let ids: Set<CGWindowID> = [cgWindowA, cgWindowB]
+        func capture(alpha: Double) -> AppTrackerCGWindowSnapshot {
+            AppTrackerCGWindowSnapshot(allWindowIDs: ids, onScreenWindowIDs: ids,
+                windowIDsByPID: [pidA: ids], alphaByWindowID: [cgWindowA: 1, cgWindowB: alpha],
+                parentWindowIDs: [cgWindowA: 0, cgWindowB: 0], capturedAt: .now)
+        }
+        let table = SnapshotBox(value: capture(alpha: 0))
+        let tracker = makeCountingTracker(probeBox: ProbeBox(value: ids), counters: counters,
+                                          uptime: uptime, reader: reader, table: table)
+        defer { tracker.stop() }
+        tracker.installFixtureForTesting(makeApp(pid: pidA, cgWindowID: cgWindowA))
+        tracker.setObserverActiveForTesting(pid: pidA, active: true)
+        await runEventRead(tracker)
+        XCTAssertNil(tracker.fixtureAppForTesting(pid: pidA)?.windowsByID[cgWindowB])
+        XCTAssertEqual(tracker.cgSnapshotCacheForTesting()?.probeIDs, ids)
+
+        uptime.value += 0.173
+        let visible = capture(alpha: 1)
+        table.value = visible
+        tracker.acceptOnScreenInventory(visible, capturedAt: try XCTUnwrap(visible.capturedAt))
+        await drainInventory(tracker)
+        XCTAssertEqual(tracker.fixtureAppForTesting(pid: pidA)?.windowsByID[cgWindowB]?.title, "Opening")
+        XCTAssertEqual(counters.captures, 1)
+        XCTAssertEqual(reader.readCount, 2)
+        await runEventRead(tracker)
+        XCTAssertNotNil(tracker.fixtureAppForTesting(pid: pidA)?.windowsByID[cgWindowB])
+        XCTAssertEqual(counters.captures, 1)
+    }
+
     func testQuietSecondEventReadReusesCachedTable() async {
         let counters = CGCallCounters()
         let tracker = makeCountingTracker(probeBox: ProbeBox(value: [cgWindowA]), counters: counters)

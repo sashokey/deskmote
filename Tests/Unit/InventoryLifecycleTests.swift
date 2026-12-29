@@ -2549,7 +2549,7 @@ final class InventoryLifecycleTests: XCTestCase {
         try await assertWindowCreatedPublishesBackgroundWindow(inventory: .omittedWindow)
     }
 
-    func testNextPollPublishesBackgroundWindowAfterRepeatedSuccessfulOmissions() async throws {
+    func testBackgroundWindowStopsPollingAfterFourRetriesAndAcceptsCreationEvent() async throws {
         let pid: pid_t = 515124
         let numbers = Mutex<Set<CGWindowID>>([1001])
         let capture: @Sendable () -> AppTrackerCGWindowSnapshot = {
@@ -2574,19 +2574,26 @@ final class InventoryLifecycleTests: XCTestCase {
             await drainInventory(fixture.tracker)
 
             numbers.withLock { _ = $0.insert(1002) }
-            for _ in 0..<6 {
-                fixture.uptime += 0.2
+            let initialReads = fixture.inventoryReads
+            let start = fixture.uptime
+            let schedule: [(TimeInterval, Int)] = [
+                (0, 1), (0.2, 1), (0.5, 2), (1.4, 2), (1.5, 3), (3.4, 3), (3.5, 4),
+                (8.4, 4), (8.5, 5), (13.5, 5), (90, 5)
+            ]
+            for (elapsed, expected) in schedule {
+                fixture.uptime = start + elapsed
                 try await tick()
+                XCTAssertEqual(fixture.inventoryReads - initialReads, expected, "After \(elapsed) seconds")
             }
             XCTAssertEqual(buttonIDs(), ["cgw-1001"])
 
             fixture.desktop.state.withLock { $0.readback.enumeratedWindows[pid] = [1001, 1002] }
-            fixture.uptime += 0.2
-            try await tick()
+            let receive = try XCTUnwrap(fixture.receive)
+            receive(fixture.element(for: 1002), kAXWindowCreatedNotification as String)
+            try await waitForLaunch { buttonIDs() == ["cgw-1001", "cgw-1002"] }
 
             let id = WindowID(rawValue: "cgw-1002")
             XCTAssertEqual(try XCTUnwrap(fixture.tracker.snapshot.windows[id]).status, .inactive)
-            try await waitForLaunch { buttonIDs() == ["cgw-1001", "cgw-1002"] }
             XCTAssertTrue(fixture.desktop.state.withLock { $0.processes.activationAttempts.isEmpty })
         }
     }
@@ -5328,7 +5335,7 @@ extension InventoryLifecycleTests {
         XCTAssertEqual(scan.tracker.snapshot.windows.values.first?.cgWindowID, 77)
     }
 
-    func testFirstWindowRetriesOnNextPollOnlyAfterSuccessfulOmission() async {
+    func testFirstWindowRetriesAreBoundedUntilTheWindowReappears() async {
         for error: AXError? in [nil, .cannotComplete] {
             let scan = FloatingWindowScan()
             defer { scan.tracker.stop() }
@@ -5338,19 +5345,21 @@ extension InventoryLifecycleTests {
             }
             scan.tracker.runAdmissionForTesting(source: "scan", app: scan.app)
             await drainInventory(scan.tracker)
-            await scan.poll(after: 0.2)
             let reads = scan.reader.state.withLock { $0.reads }
+            for interval in [0.2, 0.2, 0.4, 1, 2, 5, 5, 60] {
+                await scan.poll(after: interval)
+            }
+            await scan.poll(after: 0.2, snapshot: .failed)
+            await scan.poll(after: 0.2)
+            XCTAssertEqual(scan.reader.state.withLock { $0.reads }, reads + 5)
             XCTAssertTrue(scan.tracker.snapshot.windows.isEmpty)
             scan.reader.state.withLock {
                 $0.windowID = 77
                 $0.readError = nil
             }
+            await scan.poll(after: 0.2, snapshot: .init(allWindowIDs: [], onScreenWindowIDs: [],
+                windowIDsByPID: [:], alphaByWindowID: [:]))
             await scan.poll(after: 0.2)
-            if error != nil {
-                XCTAssertEqual(scan.reader.state.withLock { $0.reads }, reads)
-                XCTAssertTrue(scan.tracker.snapshot.windows.isEmpty)
-                await scan.poll(after: 0.4)
-            }
             XCTAssertEqual(scan.tracker.snapshot.windows.values.first?.cgWindowID, 77)
         }
     }

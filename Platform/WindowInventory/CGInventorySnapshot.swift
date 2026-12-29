@@ -138,7 +138,7 @@ struct AppTrackerCGWindowSnapshot: Equatable {
     let onScreenWindowIDs: Set<CGWindowID>
     let windowIDsByPID: [pid_t: Set<CGWindowID>]
     let ownerPIDByWindowID: [CGWindowID: pid_t]
-    let alphaByWindowID: [CGWindowID: Double]
+    private(set) var alphaByWindowID: [CGWindowID: Double]
     let boundsByWindowID: [CGWindowID: CGRect]
     let belowNormalLayerWindowIDs: Set<CGWindowID>
     let captureFailed: Bool
@@ -185,6 +185,20 @@ struct AppTrackerCGWindowSnapshot: Equatable {
             boundsByWindowID: [:],
             captureFailed: true
         )
+    }
+
+    func updatingAlpha(for pid: pid_t, from poll: Self?) -> Self {
+        guard let poll, !poll.captureFailed, !captureFailed,
+              let capturedAt, let pollTime = poll.capturedAt, pollTime > capturedAt,
+              let ids = poll.windowIDsByPID[pid] else { return self }
+        var updated = self
+        for id in ids {
+            guard poll.onScreenWindowIDs.contains(id), poll.ownerPIDByWindowID[id] == pid,
+                  ownerPIDByWindowID[id] == pid, let alpha = poll.alphaByWindowID[id],
+                  alphaByWindowID[id] != alpha else { continue }
+            updated.alphaByWindowID[id] = alpha
+        }
+        return updated
     }
 
     func isNormalRoot(windowID: CGWindowID, pid: pid_t) -> Bool {

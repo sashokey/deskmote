@@ -70,10 +70,16 @@ final class InventoryReadScheduler {
     private struct InventoryTimeout {
         let identity: ScanAdmissionDecision.ProcessIdentity
         let failures: Int
-        let nextReadUptime: TimeInterval?
+        let nextReadUptime: TimeInterval
+
+        func permitsRead(at now: TimeInterval, isPeriodic: Bool, isWindowEvent: Bool = false) -> Bool {
+            if failures <= InventoryReadScheduler.inventoryRetryDelays.count { return now >= nextReadUptime }
+            return isPeriodic || (isWindowEvent && now >= nextReadUptime)
+        }
     }
 
-    private static let inventoryRetryDelays: [TimeInterval] = [0.5, 1, 2]
+    private nonisolated static let inventoryRetryDelays: [TimeInterval] = [0.5, 1, 2]
+    private static let eventRetryDelay: TimeInterval = 5
 
     private let uptimeProvider: () -> TimeInterval
     private var token: UInt64 = 0
@@ -117,7 +123,7 @@ final class InventoryReadScheduler {
         return (processes ?? Array(trailingEventReads.keys)).filter { pid in
             guard pendingEventReads[pid] == nil, let intent = trailingEventReads[pid],
                   !finderRetryActive(pid) || !intent.createdElements.isEmpty else { return false }
-            return inventoryTimeouts[pid]?.nextReadUptime.map { now >= $0 } ?? true
+            return inventoryTimeouts[pid]?.permitsRead(at: now, isPeriodic: true) ?? true
         }
     }
 
@@ -141,7 +147,8 @@ final class InventoryReadScheduler {
             }
             intent.launchProbe = false
         }
-        let canReadInventory = canRetryInventory(identity: identity, isPeriodic: isPeriodic)
+        let canReadInventory = canRetryInventory(identity: identity, isPeriodic: isPeriodic,
+            isWindowEvent: !incoming.isBackground && incoming.source != .initialEnumeration)
         let isFinder = FinderWindowRules.isFinder(bundleIdentifier: identity.bundleID)
         let hasCreationHints = !intent.createdElements.isEmpty
         let readsCreationDirectly = hasCreationHints && !isFinder && (intent.prioritizesCreationRead || !canReadInventory)
@@ -206,10 +213,10 @@ final class InventoryReadScheduler {
         trailingEventReads[pid] = combined
     }
 
-    func canRetryInventory(identity: ScanAdmissionDecision.ProcessIdentity, isPeriodic: Bool) -> Bool {
+    func canRetryInventory(identity: ScanAdmissionDecision.ProcessIdentity, isPeriodic: Bool,
+                           isWindowEvent: Bool = false) -> Bool {
         guard let timeout = inventoryTimeouts[identity.pid], timeout.identity == identity else { return true }
-        guard let next = timeout.nextReadUptime else { return isPeriodic }
-        return uptimeProvider() >= next
+        return timeout.permitsRead(at: uptimeProvider(), isPeriodic: isPeriodic, isWindowEvent: isWindowEvent)
     }
 
     func recordInventoryResult(_ result: AXWindowReadResult, identity: ScanAdmissionDecision.ProcessIdentity) {
@@ -220,11 +227,12 @@ final class InventoryReadScheduler {
             let failures = inventoryTimeouts[identity.pid].flatMap {
                 $0.identity == identity ? $0.failures : nil
             } ?? 0
-            let delay = Self.inventoryRetryDelays.indices.contains(failures) ? Self.inventoryRetryDelays[failures] : nil
+            let delay = Self.inventoryRetryDelays.indices.contains(failures)
+                ? Self.inventoryRetryDelays[failures] : Self.eventRetryDelay
             inventoryTimeouts[identity.pid] = InventoryTimeout(
                 identity: identity,
                 failures: min(failures + 1, Self.inventoryRetryDelays.count + 1),
-                nextReadUptime: delay.map { uptimeProvider() + $0 }
+                nextReadUptime: uptimeProvider() + delay
             )
         }
     }

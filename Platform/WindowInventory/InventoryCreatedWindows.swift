@@ -108,7 +108,7 @@ final class InventoryReadResults {
         pid: pid_t,
         request: PendingEventRead,
         result: EventAXRead,
-        cgSnapshot: AppTrackerCGWindowSnapshot,
+        cgSnapshot originalSnapshot: AppTrackerCGWindowSnapshot,
         absenceEvidence: [AbsentSeatProbeEvidence] = []
     ) -> EventReadLanding {
         guard let pending = readScheduler.finish(pid: pid, token: request.token) else { return .staleToken }
@@ -117,6 +117,7 @@ final class InventoryReadResults {
         if let inventory = result.inventory { readScheduler.recordInventoryResult(inventory, identity: request.identity) }
         guard !pending.isSuperseded,
               registry.mutationGenerations[pid, default: 0] == request.mutationGeneration else { return .skipped }
+        let cgSnapshot = originalSnapshot.updatingAlpha(for: pid, from: scanState.lastOnScreenPoll)
         if case .created(let windows, _) = result {
             let reconciled = !request.intent.prioritizesCreationRead && seats.reconcileSeats(
                 pid: pid, cgSnapshot: cgSnapshot, now: Date(),
@@ -129,9 +130,6 @@ final class InventoryReadResults {
             return .reconciled(seatsChanged: reconciled || admitted)
         }
         guard let inventory = result.inventory else { return .skipped }
-        if case .success(let windows) = inventory {
-            scanState.retryOmittedWindows(pid: pid, observed: windows, tracked: app)
-        }
         if request.skipsCGWithoutWindows, result.windows.isEmpty {
             guard case .inventory(.success, let finderRetries) = result, !finderRetries.isEmpty else { return .skipped }
             return .reconciled(seatsChanged: false)

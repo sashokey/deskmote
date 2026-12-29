@@ -23,6 +23,7 @@ final class InventoryDiscoveryCache {
     private(set) var pollRevision: UInt64 = 0
 
     private(set) var lastOnScreenPollAt: ContinuousClock.Instant?
+    private(set) var lastOnScreenPoll: AppTrackerCGWindowSnapshot?
 
     var onScreenProbes: [pid_t: OnScreenProbe] = [:]
 
@@ -30,21 +31,16 @@ final class InventoryDiscoveryCache {
         private static let retryDelays: [TimeInterval] = [0.5, 1, 2, 5]
         let windows: Set<CGWindowID>
         let attempt: Int
-        let nextReadAt: TimeInterval
+        let nextReadAt: TimeInterval?
 
         init(windows: Set<CGWindowID>, previous: Self?, now: TimeInterval) {
-            let lastAttempt = previous?.windows == windows ? previous?.attempt ?? -1 : -1
-            attempt = min(lastAttempt + 1, Self.retryDelays.count - 1)
             self.windows = windows
-            nextReadAt = now + Self.retryDelays[attempt]
-        }
-    }
-
-    func retryOmittedWindows(pid: pid_t, observed: [AXWindowSnapshot], tracked: AppEntry? = nil) {
-        guard let probe = onScreenProbes[pid] else { return }
-        let observedIDs = Set(observed.compactMap(\.cgWindowID))
-        if probe.windows.contains(where: { tracked?.windowsByID[$0] == nil && !observedIDs.contains($0) }) {
-            onScreenProbes[pid] = nil
+            if let previous, previous.windows == windows {
+                attempt = previous.attempt + 1
+            } else {
+                attempt = 0
+            }
+            nextReadAt = Self.retryDelays.indices.contains(attempt) ? now + Self.retryDelays[attempt] : nil
         }
     }
 
@@ -68,13 +64,14 @@ final class InventoryDiscoveryCache {
 
     func finishScan() { isScanningCandidates = false }
 
-    func recordPoll(at time: ContinuousClock.Instant?) {
+    func recordPoll(_ snapshot: AppTrackerCGWindowSnapshot?, at time: ContinuousClock.Instant?) {
+        lastOnScreenPoll = snapshot
         pollRevision &+= 1
         lastOnScreenPollAt = time
     }
 
     func clearPollEvidence() {
-        onScreenProbes.removeAll()
+        lastOnScreenPoll = nil
         scanMemos = scanMemos.filter { $0.value.pollExpiry == nil }
     }
 
@@ -90,6 +87,8 @@ final class InventoryDiscoveryCache {
     }
 
     func reset() {
+        lastOnScreenPoll = nil
+        lastOnScreenPollAt = nil
         onScreenProbes.removeAll()
         isScanningCandidates = false
         scanMemos.removeAll()
@@ -278,9 +277,6 @@ final class InventoryDiscovery {
                 isTerminated: eligibility.isTerminatedForAdmission(app),
                 alreadyTracked: registry.apps[entry.pid] != nil
             )
-            if verdict == .skipNoEligible, let rawWindows {
-                scanState.retryOmittedWindows(pid: entry.pid, observed: rawWindows)
-            }
             let windowIDs = cgSnapshot.windowIDsByPID[entry.pid] ?? []
             let parents = ScanProbeGateDecision.parents(for: windowIDs, in: cgSnapshot.parentWindowIDs)
             if verdict == .skipNoEligible, prepared.rawCount > 0, let tickSnapshot = tickSnapshot ?? poll,

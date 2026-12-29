@@ -39,7 +39,7 @@ final class InventoryPolling {
     func acceptOnScreenInventory(_ snapshot: AppTrackerCGWindowSnapshot, capturedAt: ContinuousClock.Instant) {
         guard work.isActive, scanState.lastOnScreenPollAt.map({ $0 < capturedAt }) ?? true,
               attribution.isInCurrentOverlapEpoch(capturedAt) else { return }
-        scanState.recordPoll(at: capturedAt)
+        scanState.recordPoll(snapshot, at: capturedAt)
         guard !snapshot.captureFailed else {
             clearPollEvidence()
             return
@@ -63,7 +63,8 @@ final class InventoryPolling {
     }
 
     func resetOnScreenInventory() {
-        scanState.recordPoll(at: nil)
+        scanState.recordPoll(nil, at: nil)
+        scanState.onScreenProbes.removeAll()
         clearPollEvidence()
     }
 
@@ -116,7 +117,7 @@ final class InventoryPolling {
             let previous = scanState.onScreenProbes[pid]
             if let previous, previous.windows == unresolved {
                 remaining[pid] = previous
-                if now < previous.nextReadAt { continue }
+                guard let nextReadAt = previous.nextReadAt, now >= nextReadAt else { continue }
             }
             if let app {
                 let identity = registry.processIdentity(pid: pid, bundleID: app.bundleIdentifier)
