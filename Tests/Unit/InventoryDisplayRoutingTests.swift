@@ -527,6 +527,23 @@ final class AppTrackerDisplayAttributionTests: XCTestCase {
         XCTAssertNil(tracker.fixtureAppForTesting(pid: pid)?.windowsByID[cgWindow]?.borderlessFullscreenFrame)
     }
 
+    func testCrossDisplayMoveCanContinueWhileTheWindowSizeStabilizes() {
+        let tracker = makeTracker()
+        defer { tracker.stop() }
+        tracker.installFixtureForTesting(makeApp(displayUUID: "A"))
+        let resized = CGRect(x: 1250, y: 120, width: 420, height: 300)
+        let moved = resized.offsetBy(dx: 100, dy: 20)
+        for frame in [frameOnB, resized] {
+            XCTAssertFalse(tracker.refreshDisplayAttributionFromCGForTesting(
+                cgSnapshot: cgSnapshot(bounds: [cgWindow: frame])))
+        }
+        XCTAssertTrue(tracker.refreshDisplayAttributionFromCGForTesting(
+            cgSnapshot: cgSnapshot(bounds: [cgWindow: moved])))
+        let window = tracker.fixtureAppForTesting(pid: pid)?.windowsByID[cgWindow]
+        XCTAssertEqual(window?.displayUUID, "B")
+        XCTAssertEqual(window?.confirmedCGDisplayBounds, moved)
+    }
+
     func testATickDuringTheMinimizeAnimationDoesNotMoveTheSeat() {
         let tracker = makeTracker()
         tracker.installFixtureForTesting(makeApp(displayUUID: "A"))
@@ -978,7 +995,14 @@ extension AppTrackerDisplayAttributionTests {
         try await exerciseMinimizeRestore(deliverOldPoll: true)
     }
 
-    private func exerciseMinimizeRestore(deliverOldPoll: Bool) async throws {
+    func testMinimizeAnimationCrossingToTheDockOnAnotherDisplayKeepsTheOriginalButton() async throws {
+        try await exerciseMinimizeRestore(deliverOldPoll: false, animationFrames: [
+            CGRect(x: 1080, y: 220, width: 500, height: 320),
+            CGRect(x: 1720, y: 460, width: 250, height: 60)
+        ])
+    }
+
+    private func exerciseMinimizeRestore(deliverOldPoll: Bool, animationFrames: [CGRect] = []) async throws {
         let fixture = try await makePollingFixture()
         let actions = DisplayMovementActions()
         let runtime = AppRuntime(tracker: DisplayMovementInventory(tracker: fixture.tracker), actionExecutor: actions)
@@ -1028,6 +1052,10 @@ extension AppTrackerDisplayAttributionTests {
         let identity = try XCTUnwrap(StripItem.openWindows(from: runtime.snapshot).first?.spaceIdentity)
 
         let action = try XCTUnwrap(runtime.snapshot.windows[fixture.id]?.actionIdentity)
+        for frame in animationFrames {
+            poll(fixture.tracker, frame: frame)
+            XCTAssertEqual(fixture.tracker.snapshot.windows[fixture.id]?.displayUUID, "A")
+        }
         let beforeMinimizing = ContinuousClock.now
         if deliverOldPoll { poll(fixture.tracker, frame: frameOnB, at: beforeMinimizing) }
         let oldSnapshotTime = ContinuousClock.now

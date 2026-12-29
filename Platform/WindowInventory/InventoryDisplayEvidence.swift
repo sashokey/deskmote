@@ -27,11 +27,12 @@ final class InventoryDisplayEvidence {
         let seatCreatedAt: Date
         let actionTargetID: UUID?
         let key: String
+        let size: CGSize
         let capturedAt: ContinuousClock.Instant?
 
         func confirms(_ prior: Self) -> Bool {
             guard pid == prior.pid, seatCreatedAt == prior.seatCreatedAt,
-                  actionTargetID == prior.actionTargetID, key == prior.key else { return false }
+                  actionTargetID == prior.actionTargetID, key == prior.key, size == prior.size else { return false }
             guard let earlier = prior.capturedAt else { return true }
             return capturedAt.map { $0 > earlier } == true
         }
@@ -191,7 +192,7 @@ final class InventoryDisplayEvidence {
                 }
                 let evidence = CGDisplayEvidence(pid: pid, seatCreatedAt: seat.createdAt,
                                                  actionTargetID: seat.actionTarget?.id, key: key,
-                                                 capturedAt: cgSnapshot.capturedAt)
+                                                 size: rect.size, capturedAt: cgSnapshot.capturedAt)
                 guard let prior = pendingCGDisplayKeys[cgID], evidence.confirms(prior) else {
                     pending[cgID] = evidence
                     if onScreenPoll, seat.displayOverlap != nil {
